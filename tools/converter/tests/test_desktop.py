@@ -2,6 +2,7 @@
 
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -452,6 +453,10 @@ def test_api_completions_are_stateless_and_share_loaded_worker(desktop, model):
     assert metrics_events[0]["output_tokens"] == 4
     assert metrics_events[0]["input_tokens_per_second"] == 100.0
     assert metrics_events[0]["output_tokens_per_second"] == 50.0
+    assert metrics_events[0]["model_id"] == identifier
+    assert isinstance(metrics_events[0]["response_seconds"], (int, float))
+    assert math.isfinite(metrics_events[0]["response_seconds"]) and metrics_events[0]["response_seconds"] >= 0
+    assert "questions" not in metrics_events[0]
     assert "text" not in metrics_events[0]
     desktop.dispatch({"command": "generate", "text": "synthetic desktop request"})
     finish(desktop)
@@ -2326,9 +2331,22 @@ def test_api_prepares_generation_and_next_decision_restores_scoring(desktop, mod
     generation = desktop.worker
     desktop.dispatch(decision_command())
     finish(desktop)
+    decision_events = events(desktop)
+    result_index = next(i for i, event in enumerate(decision_events) if event["event"] == "decision")
+    decision_metrics_index = next(i for i, event in enumerate(decision_events) if event["event"] == "decision_metrics")
+    last_status = next(
+        event
+        for event in reversed(decision_events[: min(result_index, decision_metrics_index)])
+        if event["event"] == "status"
+    )
+    assert last_status["state"] == "deciding"
     assert generation.process.poll() is not None
     assert desktop.active_mode == "decision" and desktop.playground_mode == "decision"
     assert any(e["event"] == "decision" for e in events(desktop))
+    metrics = next(e for e in events(desktop) if e["event"] == "decision_metrics")
+    assert metrics["model_id"] == identifier
+    assert metrics["input_tokens"] > 0 and metrics["questions"] == 1
+    assert isinstance(metrics["response_seconds"], (int, float)) and metrics["response_seconds"] >= 0
     # Discovery prepares a generation worker too, so first-time Pi setup works.
     assert desktop.api_models()[0]["id"]
     assert desktop.api_status()["model_loaded"] is True
@@ -3499,7 +3517,7 @@ def test_local_registration_is_private_atomic_persistent_and_deduplicated(deskto
 
 
 def test_generation_metrics_history_reset_and_stop(desktop, model):
-    running(desktop, model)
+    identifier = running(desktop, model)
     process = desktop.worker.process
     desktop.dispatch({"command": "generate", "text": "synthetic request"})
     finish(desktop)
@@ -3510,6 +3528,10 @@ def test_generation_metrics_history_reset_and_stop(desktop, model):
     metrics_event = next(e for e in events(desktop) if e["event"] == "metrics")
     assert metrics_event["input_tokens"] == 20
     assert metrics_event["output_tokens"] == 4
+    assert metrics_event["model_id"] == identifier
+    assert isinstance(metrics_event["response_seconds"], (int, float))
+    assert math.isfinite(metrics_event["response_seconds"]) and metrics_event["response_seconds"] >= 0
+    assert "questions" not in metrics_event
     assert "text" not in metrics_event
     assert len(desktop.messages) == 3
     assert "synthetic request" not in desktop.registry.read_text()

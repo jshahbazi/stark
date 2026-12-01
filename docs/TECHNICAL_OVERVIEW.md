@@ -104,6 +104,8 @@ Two Python projects exist: `tools/converter/pyproject.toml` is the product packa
 
 Events to the app: `models` (the library), `model_families` (shared structural registry in `report`), `model_support` (metadata verdict in `report` with the matching `request_id`), `status` (`state` and `message`), `progress` (download and conversion bytes), `installed`, `ready` (worker limits after `run`), `configured`, `reply`, `decision`, `connection` (the API base URL and key), and `error` with a fixed message. The backend fences every command and request with an epoch that changes when a model is stopped or replaced, so a late reply from a previous worker is discarded. Chat and API requests share one FIFO queue in front of the single worker.
 
+Successful Playground and local API decisions emit `decision_metrics` with the internal `model_id`, `response_seconds`, `input_tokens` and `questions`. Counts cover all questions in that request. The generation `metrics` event also carries `model_id` and `response_seconds` alongside its token counts and native timings. The desktop backend measures elapsed time from handling the request through the model result, including any API queue wait. Both metrics events carry only the identifier and measurements.
+
 Catalogue replies use `model_catalog` with `request_id`, `family_id` and a
 schema-1 `report`. Each report echoes its requested `offset`; `next_offset` is an
 advancing candidate position when `has_more` is true, otherwise null. Continuation
