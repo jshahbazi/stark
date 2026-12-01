@@ -2,6 +2,8 @@
 
 [Look up research and speed changes by model](../MODEL_RESEARCH.md), including benchmark comparisons and branch-only attempts. The [source index](source-index.md) groups individual reports by family and topic.
 
+- [20261201-INKCTX-01 · Inkling 2 Mini tool-loop replay in MLX-Serve](2026-12-01-inkling-mini-mlx-serve-tool-loop.md) reproduces the same repeated call with the prefix cache disabled on a 58,396-token input.
+
 - [20261125-CTX-01 · Shared load-time generation context sizing](2026-11-25-shared-generation-context-sizing.md) records the engine policy, artifact-bound checks and retained per-request admission.
 
 - [20261124-INKBUDGET-01 through -03 · Inkling 2 Mini thinking budget](../archive/runs/2026-11-24-inkling-thinking-budget.md) tracks the reasoning limit and answer reserve with DSpark on and off, and the adoption of the 1,024-token Playground default.
