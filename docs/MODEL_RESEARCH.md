@@ -4,7 +4,7 @@ Start with the model below to see what changed, how much time it saved or cost, 
 
 | Model or question | Where to look |
 | --- | --- |
-| Qwen3.8-Flash-Next, Lily Q4-XL, Pipe and official mixed packs | [Decode, prefill, MTP, cache and startup changes](model-experiments/speed-flash-next.md) · [October optimization history](benchmarks/QWEN38_OPTIMIZATION_HISTORY.md) · [All indexed Flash-Next reports](model-experiments/source-index.md#qwen38-flash-next-and-lily) |
+| Qwen3.8-Flash-Next, Lily Q4-XL, Pipe and official mixed packs | [Decode, prefill, MTP, cache and startup changes](model-experiments/speed-flash-next.md) · [SQ4 and INT8 expert experiments](benchmarks/2026-12-02-lily-sq4-and-int8-prefill.md) · [October optimization history](benchmarks/QWEN38_OPTIMIZATION_HISTORY.md) · [All indexed Flash-Next reports](model-experiments/source-index.md#qwen38-flash-next-and-lily) |
 | Dense Qwen3.8-27B, Jundot oQ4e MTP | [Packing, draft depth, idle wake and image-loaded parity](model-experiments/speed-qwen.md#dense-qwen38-27b) · [Kernel and scheduling decisions](benchmarks/2026-11-06-qwen38-27b-approaches.md) |
 | Qwen2, Qwen3, Qwen3.5 dense and 35B-A3B MoE | [GGUF prefill, prefix reuse, engine comparisons and image-loaded text](model-experiments/speed-qwen.md) · [Admission, vision, tools and artifact records](model-experiments/source-index.md#dense-qwen-qwen-moe-and-gguf) |
 | GLM-5.3-Flash | [GGUF prefill, decode and EXL3 results](model-experiments/speed-other-families.md#glm-53-flash) · [Branch kernel, memory and image experiments](model-experiments/branch-research.md#glm-53-flash) |

@@ -37,6 +37,7 @@ For before/after results, use the [family speed histories](../MODEL_RESEARCH.md)
 
 ### Native decode, kernels and engine comparisons
 
+- [Lily Q4-XL SQ4 and INT8 prefill experiments](../benchmarks/2026-12-02-lily-sq4-and-int8-prefill.md) · Native diagnostics, 2026-12-02, attempts 20261202-LILYSQ4-01–05, LILYPREFILL-01–03, and LILYINT8-01–02
 - [Flash-Next expert gate/up and shared-down experiment](../benchmarks/2026-11-07-flashnext-moe-projections.md) · Benchmark, 2026-11-07
 - [Flash-Next optimization pilot](../benchmarks/2026-11-07-flashnext-optimization-pilot.md) · Benchmark, 2026-11-07
 - [Flash-Next sustained throughput and idle wake diagnosis](../benchmarks/2026-11-07-flashnext-sustained-diagnosis.md) · Benchmark, 2026-11-07
