@@ -28,6 +28,8 @@ engine diagnostic) and is not a standard result. Reports dated before
 
 ## Current result
 
+**Lily Q4-XL grouped expert diagnostics (2026-12-02).** SQ4 improved isolated prefill in one load order. Direct SQ4 decode, both SQ4-prefill/packed-decode hybrids, two packed tile changes, and INT8 activations on stock Q4 all failed to justify adopting a new path. The 4K stage sample and the conditions for reopening an attempt are in the [dated benchmark record](2026-12-02-lily-sq4-and-int8-prefill.md). These are native diagnostics.
+
 **Inkling 2 Mini native worker (2026-11-21).** The source-aligned M5 Max worker reached **683.34 tok/s greedy and 685.31 tok/s seeded sampled** for cold 4K prefill on the original checkpoint, with vision and DSpark resident and drafting off. It won all 16 matched pairs. Useful decode fell from 33.26 to 31.38 tok/s greedy and from 32.09 to 30.31 tok/s sampled, within the original decode ceilings. All 16 pinned stock-schedule F32 logit vectors matched. The final study supersedes the [512-row worker screen](2026-11-21-inkling-mini-native-worker.md#packed-512-row-prefill) for the eligible source-aligned text path. [Final 4K worker results](2026-11-21-inkling-mini-native-worker.md#source-aligned-m5-max-prefill) · [Speed history](../model-experiments/speed-inkling.md)
 
 **Inkling 2 Mini short-prefix projection (2026-11-21).** Matching the pinned MLX attention-gate projection fixed the last short control. Short and 4K connected slice parity passed, with a 0.965 median paired 4K wall ratio. [Short-prefix projection and budget](2026-11-21-inkling-mini-short-projection.md)

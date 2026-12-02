@@ -2,6 +2,8 @@
 
 [Look up research and speed changes by model](../MODEL_RESEARCH.md), including benchmark comparisons and branch-only attempts. The [source index](source-index.md) groups individual reports by family and topic.
 
+- [20261202-LILYSQ4-01–05, LILYPREFILL-01–03, and LILYINT8-01–02 · Lily SQ4 and INT8 prefill](../benchmarks/2026-12-02-lily-sq4-and-int8-prefill.md) records the isolated SQ4 gain, the rejected decode and hybrid paths, exact packed tile controls, the stock 4K stage profile, and the slower stock-Q4 INT8 activation path. Keep stock on the measured M5 Max setup.
+
 - [20261125-CTX-01 · Shared load-time generation context sizing](2026-11-25-shared-generation-context-sizing.md) records the engine policy, artifact-bound checks and retained per-request admission.
 
 - [20261124-INKBUDGET-01 through -03 · Inkling 2 Mini thinking budget](../archive/runs/2026-11-24-inkling-thinking-budget.md) tracks the reasoning limit and answer reserve with DSpark on and off, and the adoption of the 1,024-token Playground default.

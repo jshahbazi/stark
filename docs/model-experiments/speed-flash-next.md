@@ -44,3 +44,16 @@ For bottleneck selection, the [November round profile](2026-11-19-lily-mtp-round
 | Lily hybrid. Signal the GPU queue every 500 ms while idle | First sample after 10 s idle | About 1.07 → 0.30 s. Decode held steady | Adopted. Separately, same-binary decode fell from 95.4 tok/s after quiet waits to 85.5 tok/s back to back. The sustained limiter was unresolved. [Idle-wake fix](../benchmarks/2026-11-07-flashnext-idle-wake-fix.md), [sustained diagnosis](../benchmarks/2026-11-07-flashnext-sustained-diagnosis.md), [cross-backend control](../benchmarks/2026-11-08-cross-backend-idle-wake.md) |
 
 The [image-loaded text MTP qualification](../archive/runs/2026-11-08-lily-vision-text-mtp.md) covers early cache, text-speed and image-transition controls. The later [schedule and prefix-reuse gate](2026-11-19-lily-mtp-selector-prefix-reuse.md) covers 77 checks for the new default at 8,192 context tokens with short outputs. For unmeasured, deferred and artifact-specific work, use the [model experiment ledger](README.md).
+
+## SQ4 and INT8 expert experiments
+
+December 2 diagnostics used Lily Q4-XL revision `0f94842e` on M5 Max 128 GiB with fresh prompts and target-only greedy decode. Keep stock packed Q4 with BF16 expert prefill on this setup. The [dated benchmark record](../benchmarks/2026-12-02-lily-sq4-and-int8-prefill.md) binds all results to their builds, timing boundaries, quality checks, and revisit criteria.
+
+| Change | Result | Decision |
+| --- | --- | --- |
+| Refitted SQ4, layer 0 and all-layer prefill | Layer replay 1.15–1.21× faster at 512–4K. Isolated full prefill 1.14–1.26× faster with one load order. | Diagnostic only. The second packed control in the later request study beat both hybrids on first token for all five prompts. |
+| Direct SQ4 decode | 69.83 → 66.74 tok/s over 768 matched continuation steps from packed-prefilled states. | Rejected. |
+| Full SQ4 prefill then packed reload | 20.06 s versus 7.18–7.68 s at 4K and 384 output tokens, including a 10.90 s handoff. | Rejected on this host. |
+| Eight resident SQ4 prefill layers, packed decode | 7.51 s on the same request, within packed variation. Peak physical footprint 70.01 → 80.75 GiB. | Rejected on this host. |
+| Exact packed tile prefetch and narrowing | 128-wide tile tied or slowed median layer replay. The 64-wide tile lost all 54 pairs. | Rejected. |
+| INT8 activations with stock packed Q4, packed decode | First token +36.2% at 4K and +30.8% at 8K by median pair. Metal allocation fell 76.25 MiB at first token. Peak process footprint did not fall in isolated controls. | Rejected. |
