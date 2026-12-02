@@ -364,6 +364,10 @@ def valid_reuse(reply, input_tokens, chunk_tokens=1024, subchunk_tokens=None):
     )
 
 
+def request_timing(model_id, started):
+    return {"model_id": model_id, "response_seconds": time.monotonic() - started}
+
+
 def metrics(reply):
     fields = {
         key: metric(reply, key)
@@ -461,7 +465,7 @@ class Desktop:
     ``check_model_source``, ``cancel_model_source_check``, ``catalog``, ``catalog_search``,
     ``catalog_cancel``, ``install_catalog``, ``remove_model``) and receives
     one JSON event per line on ``output`` (``models``, ``status``, ``progress``,
-    ``installed``, ``ready``, ``configured``, ``reply``, ``decision``, ``connection``,
+    ``installed``, ``ready``, ``configured``, ``reply``, ``decision``, ``decision_metrics``, ``connection``,
     ``error``, ``model_families``, ``model_support``, ``model_catalog``,
     ``model_removed``, ``model_remove_error``). One worker is loaded at a
     time, under ``self.lock``. ``self.epoch`` increases whenever the model is
@@ -603,6 +607,7 @@ class Desktop:
                     "ready",
                     "reply",
                     "decision",
+                    "decision_metrics",
                     "error",
                     "installed",
                     "install_cancelled",
@@ -630,6 +635,16 @@ class Desktop:
 
     def status(self, state, message, epoch=None):
         self.emit("status", epoch, state=state, message=message)
+
+    def emit_decision_metrics(self, epoch, started, input_tokens, questions):
+        """Emit validated, content-free timing and usage for a successful decision."""
+        self.emit(
+            "decision_metrics",
+            epoch,
+            **request_timing(self.active_model, started),
+            input_tokens=input_tokens,
+            questions=questions,
+        )
 
     def library(self):
         with self.lock:
@@ -2936,6 +2951,7 @@ class Desktop:
             epoch, identifier = self.epoch, self.active_model
             previous_worker = self.worker
             owned_slot = self.job is None
+            previous_status = self.current_state, self.current_status
             self.job = current
             self.status(
                 "loading",
@@ -2977,9 +2993,13 @@ class Desktop:
                     self.job = None
                     self.api_condition.notify_all()
                 if epoch == self.epoch:
-                    self.status(
-                        "ready" if self.worker else "error", "Ready" if self.worker else "Model stopped", epoch
-                    )
+                    if self.worker and not owned_slot:
+                        # The Playground decision that requested the switch still owns this slot.
+                        self.status(*previous_status, epoch)
+                    else:
+                        self.status(
+                            "ready" if self.worker else "error", "Ready" if self.worker else "Model stopped", epoch
+                        )
 
     def settings_summary(self):
         # Prompts stay in memory; acknowledgements contain limits and capabilities.
@@ -3184,6 +3204,7 @@ class Desktop:
             self.chat_cache_scope = secrets.token_hex(16)
 
     def generate(self, epoch, text, reference=None, request_id=None):
+        started = time.monotonic()
         with self.lock:
             if epoch != self.epoch:
                 return
@@ -3272,7 +3293,7 @@ class Desktop:
                 self.messages = [*candidate, assistant]
                 self.image_identity = identity
             fields = metrics(reply)
-            self.emit("metrics", epoch, **fields)
+            self.emit("metrics", epoch, **request_timing(self.active_model, started), **fields)
             self.emit(
                 "reply",
                 epoch,
@@ -3966,6 +3987,7 @@ class Desktop:
         overflow or oversized worker request (400), or a worker fault (503, after which the worker is closed
         and the app shows the model as stopped).
         """
+        started = time.monotonic()
         cancelled = cancelled or threading.Event()
         self.ensure_runtime(
             "chat", cancelled=cancelled, model_id=payload.get("model") if isinstance(payload, dict) else None
@@ -4089,7 +4111,7 @@ class Desktop:
                     raise cancellation_error(cancelled)
                 # Generation finished; its counts and timings stay valid even
                 # when the reply then fails tool parsing or client delivery.
-                self.emit("metrics", epoch, **metrics(reply))
+                self.emit("metrics", epoch, **request_timing(identifier, started), **metrics(reply))
                 message, finish_reason = (
                     parse_tool_output(
                         reply["text"],
@@ -4197,6 +4219,7 @@ class Desktop:
                 pass
 
     def decide(self, epoch, text, question, answers, reference=None, request_id=None):
+        started = time.monotonic()
         with self.lock:
             if epoch != self.epoch:
                 return
@@ -4249,6 +4272,7 @@ class Desktop:
             if epoch != self.epoch or self.worker is not worker:
                 return
             self.emit("decision", epoch, **reply, **({"request_id": request_id} if request_id else {}))
+            self.emit_decision_metrics(epoch, started, reply["input_tokens"], 1)
             self.status("ready", "Ready", epoch)
 
     def monitor(self):

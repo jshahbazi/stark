@@ -319,6 +319,11 @@ struct InstalledModel: Identifiable, Equatable {
 
     var displayName: String { ModelsInventory.readableName(name, display: display) }
 
+    // JevK5 uses the Qwen text runtime for both scoring and generation.
+    var prefersDecisionMetrics: Bool {
+        decisionOnly || source == "huggingface:alibiserikbay/JevK5" || display?.groupID == "repo:alibiserikbay/JevK5"
+    }
+
     init(id: String, name: String, path: String, apiID: String, isAvailable: Bool = true, display: InstalledModelDisplay? = nil,
          artifactMode: ModelArtifactMode? = .text, removal: InstalledModelRemoval? = nil, source: String? = nil,
          decisionOnly: Bool = false) {
@@ -346,6 +351,38 @@ struct DecisionResult {
     let probabilities: [Double]
     let choiceIndex: Int
     var choice: String { answers[choiceIndex] }
+}
+
+struct RequestMetrics {
+    enum Work: Equatable {
+        case questions(Int)
+        case outputTokens(Int)
+    }
+
+    let responseSeconds: Double
+    let inputTokens: Int
+    let work: Work
+
+    init?(_ event: [String: Any]) {
+        guard let seconds = GenerationTimingProgress.seconds(event["response_seconds"]),
+              let tokens = GenerationTimingProgress.count(event["input_tokens"]) else { return nil }
+        switch event["event"] as? String {
+        case "decision_metrics":
+            guard let count = GenerationTimingProgress.count(event["questions"]), count > 0 else { return nil }
+            work = .questions(count)
+        case "metrics":
+            guard let count = GenerationTimingProgress.count(event["output_tokens"]) else { return nil }
+            work = .outputTokens(count)
+        default: return nil
+        }
+        responseSeconds = seconds
+        inputTokens = tokens
+    }
+
+    static func duration(_ seconds: Double) -> String {
+        if seconds < 1 { return String(format: "%.0f ms", seconds * 1000) }
+        return GenerationTimingProgress.duration(seconds)
+    }
 }
 
 struct ChatOptions {
@@ -1542,6 +1579,7 @@ final class EngineController: ObservableObject {
     @Published var loadedID = "" {
         didSet {
             if loadedID != oldValue {
+                lastRequestMetrics = nil
                 supportsMTP = false; mtpEnabled = false
                 supportsThinkingBudget = false; defaultThinkingBudgetTokens = nil; options.thinkingBudgetTokens = nil
                 pendingOptions = nil; pendingOptionsModelID = nil
@@ -1556,7 +1594,9 @@ final class EngineController: ObservableObject {
                 supportsMTP = false; mtpEnabled = false
                 supportsThinkingBudget = false; defaultThinkingBudgetTokens = nil
             }
-            if ["idle", "error", "stopping", "loading"].contains(state) { decisionModel = false; decisionCalibrated = false }
+            if ["idle", "error", "stopping", "loading"].contains(state) {
+                decisionModel = false; decisionCalibrated = false; lastRequestMetrics = nil
+            }
             if ["idle", "error", "stopping", "loading"].contains(state) { pendingOptions = nil; pendingOptionsModelID = nil }
             if state != "generating" {
                 generationProgress = nil
@@ -1604,6 +1644,7 @@ final class EngineController: ObservableObject {
     @Published var decisionQuestion = ""
     @Published var decisionAnswers = "Yes, No"
     @Published private(set) var decisionResult: DecisionResult?
+    @Published private(set) var lastRequestMetrics: RequestMetrics?
     @Published var finishReason = ""
     @Published private(set) var replyHasNoAnswer = false
     @Published var inputSpeed: Double?
@@ -1801,6 +1842,14 @@ final class EngineController: ObservableObject {
         return model
     }
     var selectedDecisionOnly: Bool { models.first { $0.id == selectedID }?.decisionOnly == true }
+    var showsDecisionMetrics: Bool {
+        if let loadedMode { return loadedMode == .decision || activeModel?.prefersDecisionMetrics == true }
+        guard let model = startableModel else { return mode == .decision }
+        if model.prefersDecisionMetrics { return true }
+        if model.artifactMode == .visionLanguage { return false }
+        if let stoppedModel, stoppedModel.id == model.id { return stoppedModel.mode == .decision }
+        return mode == .decision
+    }
     var selectedChatOnly: Bool { models.first { $0.id == selectedID }?.artifactMode == .visionLanguage }
     var canUseChatMode: Bool { !selectedDecisionOnly && !(loadedID == selectedID && decisionModel) }
     var canUseDecisionMode: Bool { !selectedChatOnly && !(loadedID == selectedID && supportsImages && !decisionModel) }
@@ -2200,7 +2249,18 @@ final class EngineController: ObservableObject {
             }
             applyMetrics(event)
         case "metrics":
+            if let modelID = event["model_id"] as? String {
+                guard modelID == loadedID, !loadedID.isEmpty, loadedMode != nil,
+                      !["idle", "loading", "stopping", "error"].contains(state) else { return }
+                if activeModel?.prefersDecisionMetrics == true, let metrics = RequestMetrics(event) {
+                    lastRequestMetrics = metrics
+                }
+            }
             applyMetrics(event)
+        case "decision_metrics":
+            guard loadedMode == .decision, state == "deciding", !loadedID.isEmpty,
+                  event["model_id"] as? String == loadedID, let metrics = RequestMetrics(event) else { return }
+            lastRequestMetrics = metrics
         case "generation_progress":
             guard loadedMode == .chat, state == "generating", let id = event["id"] as? String,
                   !loadedID.isEmpty, event["model"] as? String == loadedID,
@@ -3179,7 +3239,7 @@ final class EngineController: ObservableObject {
     func reset() {
         guard !busy else { return }
         errorMessage = nil
-        if send(["command": "reset"]) { clearConversation(); clearDecision(); draft = "" }
+        if send(["command": "reset"]) { clearConversation(); clearDecision(); lastRequestMetrics = nil; draft = "" }
     }
 
     func stop() {
@@ -3320,14 +3380,43 @@ struct StatusLine: View {
     }
 }
 
-struct SpeedView: View {
+struct ModelMetricsView: View {
     @ObservedObject var engine: EngineController
     var body: some View {
+        Group {
+            if engine.showsDecisionMetrics { decision }
+            else { generation }
+        }
+        .padding(12)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var decision: some View {
+        let metrics = engine.lastRequestMetrics
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Last request").font(.caption.weight(.medium))
+            HStack(alignment: .top, spacing: 12) {
+                metric("Response time", metrics.map { RequestMetrics.duration($0.responseSeconds) })
+                metric("Input tokens", metrics?.inputTokens.formatted())
+                switch metrics?.work {
+                case .questions(let count):
+                    metric("Questions scored", count.formatted())
+                case .outputTokens(let count):
+                    metric("Output tokens", count.formatted())
+                case nil:
+                    metric(engine.mode == .decision || engine.selectedDecisionOnly ? "Questions scored" : "Output tokens", nil)
+                }
+            }
+        }
+        .help("The last completed request from the Playground or a connected application. Response time includes preparation, inference and any API queue wait. For scored requests, input tokens are summed across all questions.")
+    }
+
+    private var generation: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                metric("Input", engine.readoutInputSpeed)
+                metric("Input", engine.readoutInputSpeed.map { String(format: "%.1f", $0) }, unit: "tok/s")
                 Divider().frame(height: 40)
-                metric("Output", engine.readoutOutputSpeed)
+                metric("Output", engine.readoutOutputSpeed.map { String(format: "%.1f", $0) }, unit: "tok/s")
             }
             // Every row is always present, so the panel keeps its size as requests start and finish.
             VStack(alignment: .leading, spacing: 4) {
@@ -3345,21 +3434,20 @@ struct SpeedView: View {
                 }
             }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         }
-        .padding(12)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
         .help("The running request, or else the last one, from the Playground or a connected application. Input uses time to first token, including setup. Output measures subsequent sampled tokens. While a request runs, Time compares elapsed time with an estimate that adjusts as tokens arrive. A dash means no measurement is available.")
     }
     private func detail(_ title: String, _ value: String?) -> some View {
         Text(title + ": " + (value ?? "—"))
     }
-    private func metric(_ title: String, _ value: Double?) -> some View {
+    private func metric(_ title: String, _ value: String?, unit: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.caption).foregroundStyle(.secondary)
             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(value.map { String(format: "%.1f", $0) } ?? "—").font(.title3.monospacedDigit().weight(.medium))
-                Text("tok/s").font(.caption).foregroundStyle(.secondary)
+                Text(value ?? "—").font(.title3.monospacedDigit().weight(.medium))
+                if let unit { Text(unit).font(.caption).foregroundStyle(.secondary) }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
     }
 }
 
@@ -3379,6 +3467,7 @@ struct MenuView: View {
     let manage: () -> Void
     let console: () -> Void
     let connection: () -> Void
+    var metricsLayoutChanged: () -> Void = {}
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 10) {
@@ -3406,7 +3495,7 @@ struct MenuView: View {
                     } ?? "Choose a model first")
                 Button("Stop model", action: engine.stop).disabled(!engine.canStopCurrentModel)
             }.controlSize(.small)
-            if interface.mode == .advanced && engine.mode == .chat { SpeedView(engine: engine) }
+            if interface.mode == .advanced { ModelMetricsView(engine: engine) }
             Divider()
             Button(interface.mode == .beginner ? "Adjust Setup" : "Connect to...", action: connection)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -3417,6 +3506,7 @@ struct MenuView: View {
                 Button("Quit") { NSApplication.shared.terminate(nil) }.buttonStyle(.link)
             }.font(.caption)
         }.padding(18).frame(width: 350)
+            .onChange(of: engine.showsDecisionMetrics) { metricsLayoutChanged() }
     }
 }
 
@@ -4536,7 +4626,10 @@ struct PlaygroundView: View {
                 Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
             if engine.mode == .chat { ChatContentView(engine: engine) }
-            else { DecisionView(engine: engine) }
+            else {
+                ModelMetricsView(engine: engine)
+                DecisionView(engine: engine)
+            }
         }.padding(20).frame(minWidth: 500, minHeight: 720)
             .onChange(of: engine.selectedID) { engine.clearDecision() }
     }
@@ -4648,7 +4741,7 @@ struct ChatContentView: View {
                 Button("New Chat") { engine.reset(); composerFocused = true }
                     .disabled(engine.busy || !engine.hasConversation || engine.loadedID != engine.selectedID)
             }
-            SpeedView(engine: engine)
+            ModelMetricsView(engine: engine)
             GeometryReader { viewport in
                 ScrollViewReader { scroll in
                     ScrollView {
@@ -4833,7 +4926,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             engine: engine, updater: updater, interface: interface,
             manage: { [weak self] in self?.showModels() },
             console: { [weak self] in self?.showPrompt() },
-            connection: { [weak self] in self?.showConnection() })
+            connection: { [weak self] in self?.showConnection() },
+            metricsLayoutChanged: { [weak self] in
+                DispatchQueue.main.async { self?.resizeMenuForUpdate() }
+            })
             .onChange(of: interface.mode) { [weak self] _, _ in
                 self?.interfaceDidChange()
                 DispatchQueue.main.async { self?.resizeMenuForUpdate() }

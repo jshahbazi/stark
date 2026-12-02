@@ -2,6 +2,7 @@
 
 import json
 import threading
+import time
 
 from .chat import ChatCancelled
 from .decision import DecisionInputError
@@ -45,6 +46,7 @@ def parse_decision_request(payload, encoder):
 
 def run_decision(desktop, payload, cancelled):
     """Admit one complete decision without switching models or Playground mode."""
+    started = time.monotonic()
     # Imported here to keep Desktop's transport and worker modules independent.
     from .desktop import api_model_id, cancellation_error
 
@@ -74,6 +76,8 @@ def run_decision(desktop, payload, cancelled):
                 raise APIError(503, "Model changed or stopped during this request.", "model_changed")
             if cancelled.is_set():
                 raise cancellation_error(cancelled)
+            usage = result["usage"]
+            desktop.emit_decision_metrics(epoch, started, usage["input_tokens"], usage["sequences"])
         return {"model": public_id, **result}
     except DecisionInputError:
         raise APIError(400, "Decision exceeds its input, image or memory limits.", "invalid_request") from None

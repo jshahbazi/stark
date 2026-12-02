@@ -1,6 +1,7 @@
 """Desktop native-Decision routing and private attachment lifecycle controls."""
 
 import base64
+import http.client
 import io
 import json
 import math
@@ -208,6 +209,22 @@ def test_prepared_local_import_and_decision_native_ready(desktop):
     assert not ready["tools"] and not ready["mtp"]["supported"]
 
 
+def test_native_playground_decision_publishes_content_free_metrics(desktop):
+    instance, _ = desktop
+    identifier = run(instance)
+    instance.dispatch(request(text="synthetic state"))
+    finish(instance)
+
+    metrics = next(x for x in events(instance) if x["event"] == "decision_metrics")
+    assert metrics["model_id"] == identifier
+    assert isinstance(metrics["response_seconds"], (int, float)) and metrics["response_seconds"] >= 0
+    assert metrics["input_tokens"] > 0
+    assert metrics["questions"] == 1
+    assert set(metrics) == {"event", "model_id", "response_seconds", "input_tokens", "questions"}
+    assert "synthetic state" not in json.dumps(metrics)
+    assert "Which option?" not in json.dumps(metrics)
+
+
 def test_prepared_regular_import_keeps_its_family_name(desktop, artifact):
     instance, _ = desktop
     config = json.loads((artifact / "config.json").read_text())
@@ -296,6 +313,48 @@ def test_api_decision_supports_all_question_types_and_preserves_order(desktop):
     assert result["usage"]["input_tokens"] > 0
 
 
+def test_api_multi_question_decision_publishes_metrics_without_changing_body(desktop):
+    instance, _ = desktop
+    identifier = run(instance)
+    key = "a" * 64
+    questions = {
+        "binary": {"type": "noul", "instructions": "private binary instructions"},
+        "rank": {"type": "choice", "instructions": "private ranking instructions", "criteria": {"z": None, "a": None}},
+    }
+    instance.start_api(key, port=0)
+    payload = api_request(state="private state", model=api_model_id(instance.models[0]), questions=questions)
+    connection = http.client.HTTPConnection("127.0.0.1", instance.api_port, timeout=3)
+    try:
+        connection.request(
+            "POST",
+            "/v1/decisions",
+            json.dumps(payload),
+            {"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+        )
+        response = connection.getresponse()
+        status, result = response.status, json.loads(response.read())
+    finally:
+        connection.close()
+        instance.api.close()
+
+    assert status == 200
+    assert set(result) == {"model", "answers", "usage"}
+    assert result["model"] == api_model_id(instance.models[0])
+    assert list(result["answers"]) == list(questions)
+    assert result["usage"]["sequences"] == 2
+    assert result["usage"]["input_tokens"] > 0
+    metrics = next(x for x in events(instance) if x["event"] == "decision_metrics")
+    assert metrics["model_id"] == identifier
+    assert isinstance(metrics["response_seconds"], (int, float)) and metrics["response_seconds"] >= 0
+    assert metrics["input_tokens"] == result["usage"]["input_tokens"]
+    assert metrics["questions"] == 2
+    assert set(metrics) == {"event", "model_id", "response_seconds", "input_tokens", "questions"}
+    encoded = json.dumps(metrics)
+    assert "private state" not in encoded
+    assert "private binary instructions" not in encoded
+    assert "private ranking instructions" not in encoded
+
+
 def test_api_decision_images_are_staged_and_cleaned(desktop):
     instance, _ = desktop
     run(instance)
@@ -323,6 +382,7 @@ def test_api_decision_invalid_request_preserves_worker(desktop, payload):
     assert error.value.status == 400
     assert instance.worker is worker and worker.process.poll() is None
     assert instance.job is None and instance.api_queue == []
+    assert not [x for x in events(instance) if x["event"] == "decision_metrics"]
 
 
 def test_api_decision_wrong_model_preserves_worker(desktop):

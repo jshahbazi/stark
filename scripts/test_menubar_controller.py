@@ -667,6 +667,79 @@ extension EngineController {
             engine.draft = "synthetic prompt"
             engine.generate(); _ = command()
             return engine.readoutIsLive && engine.readoutOutputSpeed == nil && engine.readoutPrompt == nil
+        case "decision-metrics-readout":
+            let decider = InstalledModel(id: "decider", name: "Decider", path: "/private/decider",
+                                         apiID: "owner/decider", decisionOnly: true)
+            let jev = InstalledModel(id: "jev", name: "JevK5", path: "/private/jev", apiID: "owner/JevK5",
+                                     source: "huggingface:alibiserikbay/JevK5")
+            let lookalike = InstalledModel(id: "lookalike", name: "JevK5 Qwen", path: "/private/lookalike",
+                                           apiID: "owner/JevK5-Qwen", source: "huggingface:other/JevK5-Qwen")
+            engine.models = [jev, lookalike, decider]
+            engine.selectedID = decider.id
+            engine.mode = .chat
+            engine.state = "idle"
+            guard engine.showsDecisionMetrics else { return false }
+
+            // Decision-only models retain their scored request metrics and millisecond formatting.
+            engine.loadedID = decider.id; engine.loadedMode = .decision; engine.mode = .decision
+            engine.state = "deciding"
+            let scored: [String: Any] = ["event": "decision_metrics", "model_id": decider.id,
+                "response_seconds": 0.125, "input_tokens": 240, "questions": 3]
+            engine.apply(scored)
+            guard engine.lastRequestMetrics?.responseSeconds == 0.125,
+                  engine.lastRequestMetrics?.inputTokens == 240,
+                  engine.lastRequestMetrics?.work == .questions(3),
+                  RequestMetrics.duration(0.125) == "125 ms",
+                  RequestMetrics.duration(1) == "1.0 s" else { return false }
+            var stale = scored; stale["model_id"] = "other"
+            stale["questions"] = 7
+            engine.apply(stale)
+            var malformed = scored; malformed["response_seconds"] = -1.0
+            malformed["questions"] = 9
+            engine.apply(malformed)
+            guard engine.lastRequestMetrics?.work == .questions(3) else { return false }
+            engine.decisionText = "edited context"
+            guard engine.lastRequestMetrics?.work == .questions(3) else { return false }
+            engine.apply(["event": "status", "state": "loading", "message": "Loading model…"])
+            guard engine.lastRequestMetrics == nil else { return false }
+
+            // JevK5 is source-identified in Chat and still uses the ordinary generation readout.
+            engine.selectedID = jev.id; engine.mode = .chat
+            engine.loadedID = jev.id; engine.loadedMode = .chat; engine.state = "generating"
+            let generation: [String: Any] = ["event": "metrics", "model_id": jev.id,
+                "response_seconds": 0.42, "input_tokens": 10, "output_tokens": 2,
+                "input_tokens_per_second": 20.0, "output_tokens_per_second": 4.0,
+                "prefill_seconds": 0.5, "generation_seconds": 1.0]
+            engine.apply(generation)
+            guard engine.lastRequestMetrics?.responseSeconds == 0.42,
+                  engine.lastRequestMetrics?.inputTokens == 10,
+                  engine.lastRequestMetrics?.work == .outputTokens(2),
+                  engine.inputTokens == 10, engine.outputTokens == 2, engine.outputSpeed == 4.0 else { return false }
+
+            // Switching modes preserves the model-specific readout for scored and external API requests.
+            engine.apply(["event": "status", "state": "ready", "message": "Ready"])
+            guard engine.readoutPrompt == "10", engine.readoutOutputSpeed == 4.0 else { return false }
+            engine.changeMode(.decision)
+            guard engine.mode == .decision, engine.state == "loading" else { return false }
+            engine.apply(["event": "ready", "mode": "decision", "model_id": jev.id])
+            engine.state = "deciding"
+            var jevScored = scored; jevScored["model_id"] = jev.id
+            engine.apply(jevScored)
+            guard engine.lastRequestMetrics?.work == .questions(3) else { return false }
+            engine.state = "ready"
+            let externalGeneration = generation.merging(["response_seconds": 0.7, "input_tokens": 20,
+                                                         "output_tokens": 5]) { _, new in new }
+            engine.apply(externalGeneration)
+            guard engine.mode == .decision, engine.lastRequestMetrics?.responseSeconds == 0.7,
+                  engine.lastRequestMetrics?.work == .outputTokens(5) else { return false }
+
+            // A similar display name from another source does not select JevK5's readout.
+            engine.loadedID = ""
+            engine.loadedMode = nil
+            engine.selectedID = lookalike.id
+            engine.state = "idle"
+            engine.mode = .chat
+            return !engine.showsDecisionMetrics
         case "generation-progress-request-and-lifecycle":
             engine.mode = .chat; engine.loadedMode = .chat; engine.draft = "synthetic prompt"
             engine.generate()
@@ -3321,6 +3394,9 @@ class ControllerLifecycleTests(unittest.TestCase):
 
     def test_readout_keeps_fixed_rows_and_follows_the_running_request(self):
         self.exercise("generation-readout")
+
+    def test_decision_metrics_are_validated_retained_and_cleared_by_lifecycle(self):
+        self.exercise("decision-metrics-readout")
 
     def test_blocked_keychain_read_keeps_main_loop_usable_and_admission_bounded(self):
         self.exercise("api-blocked-read-keeps-main-loop-usable")
