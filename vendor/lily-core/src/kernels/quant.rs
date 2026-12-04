@@ -845,7 +845,7 @@ pub fn gemv_quant_logits_rows_decode_exact(
     );
     let (m, n, k) = (x.shape()[0], w.out_features(), w.in_features());
     ensure!(
-        (1..=4).contains(&m)
+        (1..=crate::qwen4exp::QWEN4_HOST_VERIFY_ROWS).contains(&m)
             && x.shape()[1] == k
             && y.dtype() == DType::F32
             && y.numel() == m * n,
@@ -868,6 +868,7 @@ pub fn gemv_quant_logits_rows_decode_exact(
             2 => "official_head_qmv_exact_rows2_q4_g64_bf16_values_f32",
             3 => "official_head_qmv_exact_rows3_q4_g64_bf16_values_f32",
             4 => "official_head_qmv_exact_rows4_q4_g64_bf16_values_f32",
+            5 => "official_head_qmv_exact_rows5_q4_g64_bf16_values_f32",
             _ => unreachable!(),
         };
         let pipeline = ctx.pipeline_with_math_mode(
@@ -925,8 +926,9 @@ fn gemv_quant_logits_q8_rows_candidate(
         "Q8 head candidate requires BF16 [m,K]"
     );
     let rows = x.shape()[0];
+    let max_rows = if reuse_weights { crate::qwen4exp::QWEN4_HOST_VERIFY_ROWS } else { 4 };
     ensure!(
-        (1..=4).contains(&rows)
+        (1..=max_rows).contains(&rows)
             && n > 0
             && k > 0
             && x.shape()[1] == k
@@ -946,6 +948,7 @@ fn gemv_quant_logits_q8_rows_candidate(
         2 => "official_head_q8_generic_exact_rows2_bf16_values_f32",
         3 => "official_head_q8_generic_exact_rows3_bf16_values_f32",
         4 => "official_head_q8_generic_exact_rows4_bf16_values_f32",
+        5 => "official_head_q8_generic_exact_rows5_bf16_values_f32",
         _ => unreachable!(),
     };
     // Ordinary Q8 GEMV uses PlatformDefault. Its dot expression must not

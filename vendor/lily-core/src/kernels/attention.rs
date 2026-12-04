@@ -681,7 +681,7 @@ pub fn k_norm_rope_scatter_decode_with_bias<'c>(
     }
 }
 
-/// Decode arithmetic over one to four query rows in one dispatch. Each
+/// Decode arithmetic over a short query batch in one dispatch. Each
 /// threadgroup retains the single-row norm reduction and BF16 boundaries.
 #[allow(clippy::too_many_arguments)]
 pub fn q_norm_rope_split_decode_rows(
@@ -700,7 +700,7 @@ pub fn q_norm_rope_split_decode_rows(
     ensure!(q.shape().len() == 3, "query rows require [M, heads, D]");
     let (m, heads, d) = (q.shape()[0], q.shape()[1], q.shape()[2]);
     ensure!(
-        (1..=4).contains(&m) && heads > 0 && d == 256,
+        (1..=crate::qwen4exp::QWEN4_HOST_VERIFY_ROWS).contains(&m) && heads > 0 && d == 256,
         "unsupported query row geometry"
     );
     ensure!(rot <= d && rot.is_multiple_of(2), "invalid rotary dimension");
@@ -734,8 +734,8 @@ pub fn q_norm_rope_split_decode_rows(
     )
 }
 
-/// Decode K normalization, rotary rounding and cache quantization over up
-/// to four independent positions. The original cache format is retained.
+/// Decode K normalization, rotary rounding and cache quantization over a
+/// short batch of independent positions. The original cache format is retained.
 #[allow(clippy::too_many_arguments)]
 pub fn k_norm_rope_scatter_decode_rows<'c>(
     ctx: &MetalContext,
@@ -757,7 +757,7 @@ pub fn k_norm_rope_scatter_decode_rows<'c>(
         "unsupported key row geometry"
     );
     let m = k.numel() / (heads * d);
-    ensure!((1..=4).contains(&m), "unsupported key row count");
+    ensure!((1..=crate::qwen4exp::QWEN4_HOST_VERIFY_ROWS).contains(&m), "unsupported key row count");
     ensure!(
         base_pos.checked_add(m).is_some_and(|end| end <= max_seq),
         "key position boundary"

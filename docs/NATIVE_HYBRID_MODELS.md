@@ -15,7 +15,11 @@ in [Ripple setup and limits](RIPPLE.md).
 
 For the released Qwen4-35B-A3B, select **Qwen4-35B-A3B oQ4e MTP** in Model
 Catalog. The prepared weights retain the vision tower and the native draft
-head. See the [Qwen4 artifact record](model-experiments/2026-12-03-qwen4-35b-a3b.md)
+head. With an admitted head, text generation defaults to two drafts. Use the
+native worker's `mtp_drafts` field for an explicit depth up to four. Image
+requests run with drafting off. Existing prepared artifacts receive the text
+default when loaded by the updated worker. See the
+[Qwen4 artifact record](model-experiments/2026-12-03-qwen4-35b-a3b.md)
 for the import command, model-bound checks and outstanding qualification gates.
 
 Inkling 2 Mini uses a separate native Rust/Metal path. Choose **Inkling 2 Mini**

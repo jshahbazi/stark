@@ -111,8 +111,7 @@ const QSA_QUERY_BATCH: usize = 256;
 /// session's footprint follows its length.
 const CAPACITY_STEP: usize = 8192;
 
-/// Most draft tokens a speculative step may verify at once (the spec scratch
-/// is sized for it).
+/// Most draft tokens the device-selected verifier supports.
 pub const MAX_DRAFTS: usize = 3;
 /// Prefill passes of more rows than this are gated
 /// ([`crate::metal::ComputePass::gate_host_waits`]); the others route as
@@ -123,6 +122,11 @@ const GATED_PREFILL_ROWS: usize = MAX_DRAFTS + 1;
 // Every verify pass (MAX_DRAFTS + 1 rows) and every draft-head batch takes
 // the fused hyper-connection read.
 const _: () = assert!(MAX_DRAFTS < HC_FUSED_MAX_ROWS);
+
+/// The exact host path uses model-specific verifier kernels.
+pub(super) fn host_verify_rows(cfg: &Qwen4ExpConfig) -> usize {
+    moe_dims(cfg).decode_exact_rows()
+}
 
 /// How the batched (multi-row) graph is encoded: the serial encoder orders
 /// every dispatch implicitly; the concurrent one runs a dependency level's
@@ -1124,9 +1128,6 @@ impl Scratch {
     }
 }
 
-/// Rows a verify pass can hold: the pending token plus the drafts.
-pub(super) const VERIFY_ROWS: usize = MAX_DRAFTS + 1;
-
 /// What a verify pass records so a draft pass can roll the recurrent state
 /// back to the accepted prefix, plus the draft head's small buffers.
 pub(super) struct SpecScratch {
@@ -1137,31 +1138,31 @@ pub(super) struct SpecScratch {
     /// pass this holds the pre-verify state that replay rollback reruns the
     /// accepted rows from. No per-row states are kept.
     pub(super) gdn_shadow: Vec<Tensor>,
-    /// Per GDN layer: bf16 `[VERIFY_ROWS * (C + 2H)]`, the verified rows'
+    /// Per GDN layer: bf16 `[rows * (C + 2H)]`, the verified rows'
     /// recurrence inputs (convolved q/k/v rows, then the `a` rows, then the
     /// `b` rows) for replay; see [`SpecScratch::replay_rows`].
     pub(super) gdn_replay: Vec<Tensor>,
-    /// bf16 `[VERIFY_ROWS, H*128]`: where a replay's discarded row outputs go.
+    /// bf16 `[rows, H*128]`: where a replay's discarded row outputs go.
     pub(super) gdn_replay_sink: Tensor,
     /// Per GDN layer: F32 `[MAX_DRAFTS, H, 128, 128]`, the state after each
     /// verified row but the last. Only the GPU-sampled legacy path
     /// (`verify`, `BatchMode::Verify`) uses it, so it is allocated on its
     /// first use and is empty otherwise.
     pub(super) mid: Vec<Tensor>,
-    /// Per GDN layer: bf16 `[MAX_DRAFTS + 1, C]`, the verified rows' conv inputs.
+    /// Per GDN layer: bf16 `[rows, C]`, the verified rows' conv inputs.
     pub(super) conv_in: Vec<Tensor>,
-    /// bf16 `[MAX_DRAFTS + 1, G*H]`: the PLE conv inputs.
+    /// bf16 `[rows, G*H]`: the PLE conv inputs.
     pub(super) ple_conv_in: Option<Tensor>,
-    /// F32 `[MAX_DRAFTS + 1, vocab]`.
+    /// F32 `[rows, vocab]`.
     pub(super) logits: Tensor,
-    /// U32 `[MAX_DRAFTS + 1]`: the trunk's draw per verified row.
+    /// U32 `[rows]`: the trunk's draw per verified row.
     pub(super) verify_tokens: Tensor,
-    /// U32 `[MAX_DRAFTS]`: the draft head's proposals.
+    /// U32 `[rows - 1]`: the draft head's proposals.
     pub(super) draft_tokens: Tensor,
     /// The distributions the proposals were drawn from under a sampling
     /// request (one slot per draft), for the verify pass's speculative draws.
     pub(super) dists: DraftDists,
-    /// U32 `[MAX_DRAFTS + 1]`: host-written tokens for the head's catch-up rows.
+    /// U32 `[rows]`: host-written tokens for the head's catch-up rows.
     pub(super) mtp_ids: Tensor,
     /// U32 control block the GPU fills with the accepted count and what
     /// follows from it (`kernels::spec`), read by the draft pass's dispatches.
@@ -1179,7 +1180,7 @@ impl SpecScratch {
             .iter()
             .filter(|t| matches!(t, super::config::LayerType::LinearAttention))
             .count();
-        let rows = VERIFY_ROWS;
+        let rows = host_verify_rows(cfg);
         Ok(Self {
             gdn_shadow: (0..gdn_layers)
                 .map(|_| {
@@ -1209,12 +1210,16 @@ impl SpecScratch {
                 .transpose()?,
             logits: Tensor::zeros(ctx, &[rows, cfg.vocab_size], DType::F32)?,
             verify_tokens: Tensor::zeros(ctx, &[rows], DType::U32)?,
-            draft_tokens: Tensor::zeros(ctx, &[MAX_DRAFTS], DType::U32)?,
+            draft_tokens: Tensor::zeros(ctx, &[rows - 1], DType::U32)?,
             dists: DraftDists::new(ctx, MAX_DRAFTS)?,
             mtp_ids: Tensor::zeros(ctx, &[rows], DType::U32)?,
             ctrl: Tensor::zeros(ctx, &[ctrl_words(MAX_DRAFTS)], DType::U32)?,
             chain_in: Tensor::zeros(ctx, &[1, cfg.hc_width()], DType::BF16)?,
         })
+    }
+
+    pub(super) fn verify_rows(&self) -> usize {
+        self.verify_tokens.numel()
     }
 
     /// GDN layer `gdn_index`'s replay inputs for the first `m` verified rows:
@@ -1226,11 +1231,12 @@ impl SpecScratch {
         c: usize,
         heads: usize,
     ) -> Result<(Tensor, Tensor, Tensor)> {
-        ensure!((1..=VERIFY_ROWS).contains(&m), "replay rows {m}");
+        let capacity = self.verify_rows();
+        ensure!((1..=capacity).contains(&m), "replay rows {m}");
         let rows = &self.gdn_replay[gdn_index];
         let qkv = rows.view(0, &[m, c])?;
-        let a = rows.view(VERIFY_ROWS * c, &[m, heads])?;
-        let b = rows.view(VERIFY_ROWS * (c + heads), &[m, heads])?;
+        let a = rows.view(capacity * c, &[m, heads])?;
+        let b = rows.view(capacity * (c + heads), &[m, heads])?;
         Ok((qkv, a, b))
     }
 
@@ -2315,7 +2321,7 @@ impl Qwen4ExpModel {
         rows: usize,
     ) -> Result<EncodedPass<'a>> {
         ensure!(
-            row < rows && rows <= MAX_DRAFTS + 1,
+            row < rows && rows <= host_verify_rows(&self.config),
             "invalid host verify capture row"
         );
         let spec = s
@@ -2766,11 +2772,8 @@ impl Qwen4ExpModel {
             pass.gate_host_waits();
         }
         if verify {
-            ensure!(
-                m <= MAX_DRAFTS + 1,
-                "verify batch of {m} rows exceeds {}",
-                MAX_DRAFTS + 1
-            );
+            let max_rows = if profile_exact { host_verify_rows(cfg) } else { MAX_DRAFTS + 1 };
+            ensure!(m <= max_rows, "verify batch of {m} rows exceeds {max_rows}");
         }
         let spec = if verify { s.spec.as_ref() } else { None };
         let vision = match mode {
@@ -4171,10 +4174,10 @@ impl Qwen4ExpModel {
                 idx.block_topk(),
             )?;
             pass.level_barrier(&[&ps.qsa.sel, &ps.qsa.n_sel])?;
-            // VerifyHost has at most four rows: this is the ordinary split
-            // kernel and split/head-group plan for each query, never tensor
-            // SDPA or the large-query route.
-            qsa::qsa_attention(
+            // Preserve the singleton split and head grouping even when all
+            // five verifier rows lie beyond the dense-attention boundary.
+            let plan = qsa::SparseSplitPlan::for_rows(1, nq / cfg.num_key_value_heads);
+            qsa::qsa_attention_with(
                 ctx,
                 pass,
                 &queries,
@@ -4189,6 +4192,7 @@ impl Qwen4ExpModel {
                 idx.compress_ratio,
                 base,
                 self.attn_scale,
+                plan,
             )?;
             pass.level_barrier(&[&outputs])?;
         }
@@ -5116,7 +5120,7 @@ impl Qwen4ExpModel {
                         // shadow before the first row).
                         let (qkv_rows, a_rows, b_rows) = capture.spec.replay_rows(
                             gdn_index,
-                            VERIFY_ROWS,
+                            capture.spec.verify_rows(),
                             width,
                             s.a.numel(),
                         )?;

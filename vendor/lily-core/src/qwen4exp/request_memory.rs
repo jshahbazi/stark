@@ -93,8 +93,9 @@ fn moe(s: &mut Inventory, c: &Qwen4ExpConfig, m: u128, prefill: bool) -> Option<
     s.add(&[m], 4, 1)?;
     s.add(&[65536], 2, 1)?;
     if prefill {
-        s.add(&[m.min(4), e], 4, 1)?;
-        s.add(&[m.min(4)], 4, 1)?;
+        let decode_rows = m.min(host_verify_rows(c) as u128);
+        s.add(&[decode_rows, e], 4, 1)?;
+        s.add(&[decode_rows], 4, 1)?;
         s.add(&[e + 1], 4, 4)?;
         s.add(&[routed], 4, 1)?;
         // ceil(S/tile_rows) + min(E,S) <= S + min(E,S).
@@ -190,6 +191,7 @@ fn scratch(
     .max()?;
     s.add(&[largest_projection], 2, 1)?;
     if mtp {
+        let verify_rows = host_verify_rows(c) as u128;
         let gdn = c
             .layer_types
             .iter()
@@ -212,22 +214,22 @@ fn scratch(
         // conv rollback inputs; one replay output sink.
         s.add(
             &[
-                (MAX_DRAFTS + 1) as u128 * (conv + 2 * c.linear_num_value_heads as u128),
+                verify_rows * (conv + 2 * c.linear_num_value_heads as u128),
             ],
             2,
             gdn,
         )?;
         s.add(
             &[
-                (MAX_DRAFTS + 1) as u128,
+                verify_rows,
                 c.linear_num_value_heads as u128 * GDN_HEAD_DIM as u128,
             ],
             2,
             1,
         )?;
-        s.add(&[(MAX_DRAFTS + 1) as u128, conv], 2, gdn)?;
-        s.add(&[(MAX_DRAFTS + 1) as u128, c.hc_width() as u128], 2, 1)?;
-        s.add(&[(MAX_DRAFTS + 1) as u128, c.vocab_size as u128], 4, 1)?;
+        s.add(&[verify_rows, conv], 2, gdn)?;
+        s.add(&[verify_rows, c.hc_width() as u128], 2, 1)?;
+        s.add(&[verify_rows, c.vocab_size as u128], 4, 1)?;
         s.add(&[4 * 1024 * 1024], 1, 1)?;
     }
     if rows == 0 {
@@ -394,7 +396,7 @@ fn additional_request_memory(
     let capacity = round_capacity(capacity).ok()?;
     let resident_capacity = round_capacity(resident.scratch_capacity).ok()?;
     let rows = input_tokens
-        .max(if mtp { MAX_DRAFTS + 1 } else { 1 })
+        .max(if mtp { host_verify_rows(c) } else { 1 })
         .min(prefill_chunk)
         .checked_next_power_of_two()?
         .min(prefill_chunk);
@@ -556,7 +558,7 @@ fn request_inventory(
         state.add(&[c.hidden_size as u128, c.hc_count as u128], 2, 3)?;
     }
     let rows = input_tokens
-        .max(if mtp { MAX_DRAFTS + 1 } else { 1 })
+        .max(if mtp { host_verify_rows(c) } else { 1 })
         .min(prefill_chunk)
         .checked_next_power_of_two()?
         .min(prefill_chunk);
@@ -812,6 +814,18 @@ mod tests {
             + align(rows * cfg.vocab_size as u128 * 4)
             + 4 * 1024 * 1024;
         assert_eq!(with - without, expected);
+    }
+
+    #[test]
+    fn qwen4_five_row_verify_fits_the_singleton_sparse_attention_plan() {
+        let mut cfg = geometry();
+        assert_eq!(host_verify_rows(&cfg), 4);
+        cfg.hidden_size = 2048;
+        let rows = host_verify_rows(&cfg);
+        assert_eq!(rows, 5);
+        let (k, ratio) = (cfg.indexer.block_topk(), cfg.indexer.compress_ratio);
+        let split = qsa::SparseSplitPlan::for_rows(1, cfg.num_attention_heads / cfg.num_key_value_heads);
+        assert!(qsa::split_scratch_slots(rows, k, ratio) >= rows * split.splits(k, ratio));
     }
 
     #[test]

@@ -60,7 +60,7 @@ use crate::tensor::Tensor;
 
 use super::model::{
     AttnPos, BatchMode, DecodeState, LayerState, MAX_DRAFTS, Qwen4ExpModel, Scratch,
-    SpecPending, VERIFY_ROWS,
+    SpecPending,
 };
 use super::ngram::NgramHasher;
 
@@ -597,7 +597,7 @@ impl Qwen4ExpModel {
         pass.set_label("draft");
         if let Some(rollback) = rollback {
             let (accepted, m) = rollback.rows();
-            ensure!(accepted + 1 < m && m <= VERIFY_ROWS, "invalid GDN rollback");
+            ensure!(accepted + 1 < m && m <= sp.verify_rows(), "invalid GDN rollback");
             let heads = cfg.linear_num_value_heads;
             let per_state = heads * GDN_HEAD_DIM * GDN_HEAD_DIM;
             let mut gdn_index = 0usize;

@@ -1,6 +1,6 @@
 # Model-family support and installation preflight
 
-**Qwen4-35B-A3B (experimental).** In Model Catalog, select **Qwen4-35B-A3B oQ4e MTP** to prepare the pinned MLX Community weights with the vision tower and draft head. The import reads 35.22 GB of source shards and writes 35.35 GB of prepared shards. The model runs locally. Natural-text agreement and four-slot solo performance have open qualification gates. [Commands and measured results](model-experiments/2026-12-03-qwen4-35b-a3b.md)
+**Qwen4-35B-A3B (experimental).** In Model Catalog, select **Qwen4-35B-A3B oQ4e MTP** to prepare the pinned MLX Community weights with the vision tower and draft head. The import reads 35.22 GB of source shards and writes 35.35 GB of prepared shards. Text generation defaults to two drafts and image requests use zero. The artifact passed its natural-text MLX agreement gate. Four-slot solo timing remains open. [Preparation and commands](model-experiments/2026-12-03-qwen4-35b-a3b.md) · [MLX agreement](model-experiments/2026-12-04-qwen4-mlx-agreement.md) · [Draft-depth measurements](benchmarks/2026-12-04-qwen4-sushi-fixed-corpus.md)
 
 Stark uses one family registry for conversion and native-preparation coverage, intended application
 modes and early installation checks. The converter CLI and **Model Catalog**

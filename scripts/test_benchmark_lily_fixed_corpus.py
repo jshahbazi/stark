@@ -106,7 +106,8 @@ def test_prose_decode_is_capped_at_128():
 def test_depths_options_and_arms_are_validated():
     assert bench.parse_depths("off,1,2,3") == ["off", "1", "2", "3"]
     assert bench.parse_depths("0,default") == ["off", "default"]
-    for bad in ("4", "1,1", "", "x"):
+    assert bench.parse_depths("default,2,3,4") == ["default", "2", "3", "4"]
+    for bad in ("5", "1,1", "", "x"):
         with pytest.raises(bench.BenchError):
             bench.parse_depths(bad)
     assert bench.parse_request_options(['mtp_policy="adaptive"', "draft_budget=4"]) == {
@@ -125,9 +126,10 @@ class FakeWorker:
 
     instances: list = []
 
-    def __init__(self, executable, model, timeout, *, early_stop_every=0, ready=None):
+    def __init__(self, executable, model, timeout, *, early_stop_every=0, max_drafts=3, ready=None):
         self.requests = []
         self.early_stop_every = early_stop_every
+        self.max_drafts = max_drafts
         self.generated = 0
         self.closed = False
         self.process = Namespace(pid=None)
@@ -138,7 +140,7 @@ class FakeWorker:
         return self._ready or {
             "ready": True, "mode": "text-generation-v1", "vocab_size": 151936, "max_context_tokens": 262144,
             "eos_token_ids": [151645], "prefix_cache": {"enabled": True, "chunk_tokens": 2048},
-            "mtp": {"supported": True, "max_drafts": 3}, "image_input": dict(bench.EXPECTED_IMAGE_READY),
+            "mtp": {"supported": True, "max_drafts": self.max_drafts}, "image_input": dict(bench.EXPECTED_IMAGE_READY),
         }
 
     def request(self, payload):
@@ -217,6 +219,19 @@ def test_extra_request_options_pass_through_and_default_depth_omits_drafts(tmp_p
     generates = [r for r in FakeWorker.instances[-1].requests if r["operation"] == "generate"]
     assert all(r["mtp_policy"] == "adaptive" and "mtp_drafts" not in r for r in generates)
     assert report["protocol"]["request_options"] == {"mtp_policy": "adaptive"}
+
+
+def test_four_drafts_require_a_worker_that_advertises_support(tmp_path):
+    args = make_args(tmp_path, arms="code", depths="4")
+    with pytest.raises(bench.BenchError, match="depth_exceeds_worker_limit"):
+        bench.run(args, worker_factory=FakeWorker)
+
+    def worker_with_four_drafts(*args):
+        return FakeWorker(*args, max_drafts=4)
+
+    report = bench.run(args, worker_factory=worker_with_four_drafts)
+    measured = [sample for sample in report["samples"] if not sample.get("warmup")]
+    assert len(measured) == 3 and all(sample["valid"] and sample["mtp"]["drafts"] == 4 for sample in measured)
 
 
 def test_early_eos_stops_are_counted_and_invalid(tmp_path):

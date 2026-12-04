@@ -11,6 +11,7 @@ use crate::kernels::elementwise::{
 };
 use crate::kernels::{moe, official_q8_projection, quant, skinny};
 use crate::metal::{ComputePass, MetalContext};
+use crate::qwen4exp::QWEN4_HOST_VERIFY_ROWS;
 use crate::tensor::{DType, Tensor};
 use crate::weights::{LinearWeights, MoeWeights};
 
@@ -257,6 +258,12 @@ pub(crate) fn prefix_rows(t: &Tensor, m: usize) -> Result<Tensor> {
     t.view(0, &shape)
 }
 
+impl MoeDims {
+    pub(crate) fn decode_exact_rows(&self) -> usize {
+        if self.qwen4_source_router { QWEN4_HOST_VERIFY_ROWS } else { 4 }
+    }
+}
+
 impl PrefillMoeScratch {
     /// Capacity-sized buffers for chunks of up to `m` rows.
     pub fn new(ctx: &MetalContext, dims: &MoeDims, m: usize) -> Result<Self> {
@@ -273,6 +280,7 @@ impl PrefillMoeScratch {
         // Tail chunks have S < E: bounding the partial-tile term by min(E, S)
         // keeps the sentinel share sane on short tails.
         let cap = s_total.div_ceil(alloc_tile.rows()) + e.min(s_total);
+        let exact_rows = m.min(dims.decode_exact_rows());
         Ok(Self {
             router_logits: Tensor::zeros(ctx, &[m, e], bf)?,
             shared_out: Tensor::zeros(ctx, &[m, h], bf)?,
@@ -282,8 +290,8 @@ impl PrefillMoeScratch {
             } else {
                 None
             },
-            decode_router_logits: Tensor::zeros(ctx, &[m.min(4), e], DType::F32)?,
-            decode_shared_gate: Tensor::zeros(ctx, &[m.min(4)], DType::F32)?,
+            decode_router_logits: Tensor::zeros(ctx, &[exact_rows, e], DType::F32)?,
+            decode_shared_gate: Tensor::zeros(ctx, &[exact_rows], DType::F32)?,
             indices: Tensor::zeros(ctx, &[m, k], u32t)?,
             slots: Tensor::zeros(ctx, &[m, k], u32t)?,
             scores: Tensor::zeros(ctx, &[m, k], DType::F32)?,
@@ -334,13 +342,14 @@ impl PrefillMoeScratch {
             let words_per_tile = t.numel() / self.tile_capacity;
             t.view(0, &[cap * words_per_tile])
         };
+        let exact_rows = m.min(self.decode_shared_gate.numel());
         Ok(Self {
             router_logits: prefix_rows(&self.router_logits, m)?,
             shared_out: prefix_rows(&self.shared_out, m)?,
             shared_gate: prefix_rows(&self.shared_gate, m)?,
             sigmoid_table: self.sigmoid_table.clone(),
-            decode_router_logits: prefix_rows(&self.decode_router_logits, m.min(4))?,
-            decode_shared_gate: prefix_rows(&self.decode_shared_gate, m.min(4))?,
+            decode_router_logits: prefix_rows(&self.decode_router_logits, exact_rows)?,
+            decode_shared_gate: prefix_rows(&self.decode_shared_gate, exact_rows)?,
             indices: prefix_rows(&self.indices, m)?,
             slots: prefix_rows(&self.slots, m)?,
             scores: prefix_rows(&self.scores, m)?,
@@ -948,7 +957,8 @@ pub(crate) fn prefill_moe_decode_exact_with_injection(
     injection: Option<moe::HcInjection<'_>>,
 ) -> Result<bool> {
     let m = io.x.shape()[0];
-    ensure!((1..=4).contains(&m), "decode-exact MoE supports 1..4 rows");
+    let max_rows = dims.decode_exact_rows();
+    ensure!((1..=max_rows).contains(&m), "decode-exact MoE supports 1..={max_rows} rows");
     if dims.official_mlx_rounding {
         ensure!(injection.is_none(), "official exact MoE keeps HC injection separate");
         prefill_moe_official_decode_exact(ctx, pass, dims, w, io, ms)?;

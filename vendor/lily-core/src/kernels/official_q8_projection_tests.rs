@@ -38,7 +38,7 @@ fn official_q8_stock_signed_offset_guard_rejects_without_allocating() {
 #[ignore = "requires physical Metal; Qwen4 shared decode/verify projection parity"]
 fn qwen4_shared_projections_preserve_independent_decode_rows() -> Result<()> {
     let ctx = MetalContext::new()?;
-    let rows = 4;
+    let rows = crate::qwen4exp::QWEN4_HOST_VERIFY_ROWS;
     for (k, n) in [(2048, 1), (2048, 1024), (512, 2048)] {
         let (weight, _) = fixture(&ctx, k, n, 64)?;
         let values: Vec<f32> = (0..rows * k)

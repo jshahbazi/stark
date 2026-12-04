@@ -672,6 +672,13 @@ control and end-to-end output hashes) is recorded in the attempt records.
 
 ### Released Qwen4-35B-A3B
 
+Stark’s host verifier for this model accepts four head proposals in one
+round. The pending token and four proposals share a five-row target pass.
+The local changes size scratch and the request memory estimate for those
+rows, preserve singleton sparse-attention reductions, and replay the accepted
+recurrent prefix on rollback. The text worker selects two proposals by
+default. [Fixed-depth measurements](../../docs/benchmarks/2026-12-04-qwen4-sushi-fixed-corpus.md)
+
 Stark extends the existing Qwen4Exp graph for the released 40-layer MoE geometry and prepared oQ4e weights. The local changes cover config validation, BF16 router dispatch and the vision patch layout. Release-specific arithmetic follows the published MLX-VLM residual mixing and GDN convolution rounding, with a local Metal implementation of the MLX BF16 router's softmax, ordered selection and normalization. The release config, source weights, reference revisions, alternative arithmetic and validation are recorded in [20261203-QWEN4-01 through -05](../../docs/model-experiments/2026-12-03-qwen4-35b-a3b.md).
 
 The released Qwen4 recurrence in `src/kernels/metal/gdn.metal` follows the

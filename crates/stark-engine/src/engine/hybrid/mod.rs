@@ -520,10 +520,14 @@ impl Model {
         ))
     }
 
-    /// A model-specific default established by the explicitly selected stage.
+    /// The default draft depth for the loaded model and execution path.
     pub fn default_mtp_drafts(&self) -> u32 {
         #[cfg(all(feature = "glm-exl3", target_os = "macos", target_arch = "aarch64"))]
         if let Forward::GlmExl3(model) = &self.forward {
+            return model.default_mtp_drafts();
+        }
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        if let Forward::Lily(model) = &self.forward {
             return model.default_mtp_drafts();
         }
         0

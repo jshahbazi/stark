@@ -1498,7 +1498,7 @@ impl Qwen4ExpConfig {
     }
 
     /// The released 35B MoE is the only admitted variant at this width.
-    pub(super) fn qwen4_moe(&self) -> bool {
+    pub fn qwen4_moe(&self) -> bool {
         self.hidden_size == 2048
     }
 

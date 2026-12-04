@@ -53,7 +53,7 @@ CHUNK_BYTES = 24 * 1024
 PROSE_DECODE_CAP = 128
 DEFAULT_RUNGS = "4k,8k"
 DEFAULT_DEPTHS = "off,1,2,3"
-MAX_DRAFTS = 3
+MAX_DRAFTS = 4
 ARMS = ("code", "prose")
 MASK64 = (1 << 64) - 1
 
@@ -562,6 +562,10 @@ def run(args: argparse.Namespace, worker_factory=None, host_sampler_factory=None
         if args.require_lily_image and (not isinstance(image, dict) or any(
                 image.get(k) != v for k, v in EXPECTED_IMAGE_READY.items())):
             raise BenchError("required_image_ready_missing")
+        mtp = ready.get("mtp")
+        draft_limit = _count(mtp.get("max_drafts")) if isinstance(mtp, dict) else None
+        if draft_limit is not None and any(depth.isdigit() and int(depth) > draft_limit for depth in depths):
+            raise BenchError("depth_exceeds_worker_limit")
         eos_ids = [t for t in ready.get("eos_token_ids", []) if type(t) is int]
         vocab_size = ready.get("vocab_size") if type(ready.get("vocab_size")) is int else 1 << 31
         prefix_enabled = isinstance(ready.get("prefix_cache"), dict) and ready["prefix_cache"].get("enabled") is True
@@ -673,7 +677,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--prose-corpus", type=Path, help="UTF-8 public-domain text for the prose arm")
     p.add_argument("--rungs", default=DEFAULT_RUNGS, help="4k or multiples of 8k up to 128k (default 4k,8k)")
     p.add_argument("--tokens", type=int, default=256, help="decoded tokens per sample; prose decodes at most 128")
-    p.add_argument("--depths", default=DEFAULT_DEPTHS, help="off, 1, 2, 3 or default (worker's own policy)")
+    p.add_argument("--depths", default=DEFAULT_DEPTHS,
+                   help=f"off, 1 through {MAX_DRAFTS}, or default (worker's own policy)")
     p.add_argument("--request-option", action="append", metavar="KEY=JSON",
                    help="extra generate field sent on every request, for example a draft selector")
     p.add_argument("--prefix", default="scoped", choices=("scoped", "fresh"),

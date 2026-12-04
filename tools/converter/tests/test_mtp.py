@@ -30,6 +30,23 @@ def test_loaded_model_capabilities_select_its_recommended_depth_and_return_owned
     assert mtp_capabilities({"mtp": raw})["operations"] == ["generate"]
 
 
+def test_qwen4_admits_its_two_draft_default_with_a_four_draft_limit():
+    raw = descriptor(max_drafts=4, default_drafts=2, verification="qwen4-batched-decode-exact-v1")
+    assert mtp_capabilities({"mtp": raw}) == raw
+    assert default_mtp_enabled(raw)
+    assert resolve_mtp(True, raw) == 2
+    assert resolve_mtp(True, raw, {"mode": "stochastic"}) == 2
+    assert resolve_mtp(False, raw) == 0
+    for changes in (
+        {"verification": "batched-decode-exact-v1"},
+        {"sampling": "approximate"},
+        {"max_drafts": 3},
+        {"recommended_drafts": 3},
+        {"default_drafts": 4},
+    ):
+        assert mtp_capabilities({"mtp": dict(raw, **changes)})["supported"] is False
+
+
 def test_inkling_retains_the_one_draft_exact_target_draw_contract():
     raw = descriptor(
         max_drafts=1,

@@ -118,11 +118,14 @@ fn official_q8_head_verifier_rows_match_ordinary_bytes() -> Result<()> {
     let mut compared_values = 0;
     for (n, k) in [(17, 128), (256, 2560)] {
         let w = weights(&ctx, n, k)?;
-        for rows in 1..=4 {
+        for rows in 1..=crate::qwen4exp::QWEN4_HOST_VERIFY_ROWS {
             let x = input(&ctx, rows, k)?;
             let reference = Tensor::zeros(&ctx, &[rows, n], DType::F32)?;
             run_gpu_seconds(&ctx, &w, &x, &reference, None)?;
             for reuse in [false, true] {
+                if !reuse && rows > 4 {
+                    continue;
+                }
                 let (storage, candidate) = guarded_output(&ctx, rows, n)?;
                 run_gpu_seconds(&ctx, &w, &x, &candidate, Some(reuse))?;
                 exact(&candidate, &reference)?;

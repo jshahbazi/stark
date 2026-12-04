@@ -3258,6 +3258,48 @@ def test_mtp_api_overrides_are_request_local_and_streaming_uses_same_selection(d
         assert request.call_args_list[-1].args[0]["mtp_drafts"] == 0
 
 
+def test_qwen4_mtp_default_and_persisted_opt_out_reach_generation(desktop, model, mtp_executable):
+    config = json.loads((model / "config.json").read_text())
+    capability = {
+        "supported": True,
+        "max_drafts": 4,
+        "recommended_drafts": 2,
+        "default_drafts": 2,
+        "sampling": "exact-rejection-v1",
+        "verification": "qwen4-batched-decode-exact-v1",
+        "operations": ["generate"],
+    }
+    config["fixture_mtp"] = capability
+    (model / "config.json").write_text(json.dumps(config))
+    desktop.executable = mtp_executable
+    identifier = running(desktop, model)
+    assert desktop.api_models()[0]["capabilities"]["mtp"] == capability
+    assert desktop.api_status()["defaults"]["mtp"] is True
+    assert "mtp_enabled" not in desktop.models[0]
+    payload = {"messages": [{"role": "user", "content": "fixture"}]}
+    with patch.object(desktop.worker, "request", wraps=desktop.worker.request) as request:
+        desktop.dispatch({"command": "generate", "text": "fixture"})
+        finish(desktop)
+        assert request.call_args_list[-1].args[0]["mtp_drafts"] == 2
+        for override, expected in (({}, 2), ({"mtp": False}, 0), ({}, 2)):
+            desktop.api_complete({**payload, **override}, on_delta=lambda _: None)
+            assert request.call_args_list[-1].args[0]["mtp_drafts"] == expected
+
+    set_mtp(desktop, identifier, False)
+    desktop.stop(quiet=True)
+    replacement = Desktop(mtp_executable, desktop.data_dir, io.StringIO(), timeout=2)
+    try:
+        replacement.dispatch({"command": "run", "model_id": identifier})
+        finish(replacement)
+        assert replacement.api_status()["defaults"]["mtp"] is False
+        with patch.object(replacement.worker, "request", wraps=replacement.worker.request) as request:
+            for override, expected in (({}, 0), ({"mtp": True}, 2), ({}, 0)):
+                replacement.api_complete({**payload, **override})
+                assert request.call_args_list[-1].args[0]["mtp_drafts"] == expected
+    finally:
+        replacement.stop(quiet=True)
+
+
 def test_unsupported_mtp_is_rejected_without_touching_worker_and_false_is_compatible(desktop, model):
     from stark_convert.local_api import APIError
 

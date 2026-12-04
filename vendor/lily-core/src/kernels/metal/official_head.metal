@@ -409,3 +409,4 @@ kernel void official_head_qmv_exact_rows##M##_q4_g64_bf16_values_f32( \
 OFFICIAL_HEAD_EXACT_ROWS(2)
 OFFICIAL_HEAD_EXACT_ROWS(3)
 OFFICIAL_HEAD_EXACT_ROWS(4)
+OFFICIAL_HEAD_EXACT_ROWS(5)

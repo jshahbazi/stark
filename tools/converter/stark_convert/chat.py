@@ -1281,8 +1281,7 @@ def run_chat(args, worker):
         raise ChatError("MTP is unavailable for image requests.")
     capabilities = mtp_capabilities(ready)
     if mtp_enabled is None:
-        # Draft by default when the loaded worker does so (Inkling's multi-row
-        # verifier); image requests and older workers stay off.
+        # Follow the loaded worker's text default and keep image requests off.
         mtp_enabled = image_path is None and default_mtp_enabled(capabilities)
     try:
         drafts = resolve_mtp(mtp_enabled, capabilities)

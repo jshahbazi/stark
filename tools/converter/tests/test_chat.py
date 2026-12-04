@@ -939,6 +939,22 @@ def test_cli_drafts_by_default_through_the_inkling_verifier_and_respects_opt_out
     assert generated[0]["mtp_drafts"] == expected
 
 
+@pytest.mark.parametrize("enabled, expected", [(None, 2), (True, 2), (False, 0)])
+def test_cli_uses_qwen4_worker_default_and_respects_opt_out(model, enabled, expected):
+    worker = FakeWorker()
+    ready = {
+        **worker.read(),
+        "mtp": mtp_descriptor(
+            max_drafts=4, recommended_drafts=2, default_drafts=2, verification="qwen4-batched-decode-exact-v1"
+        ),
+    }
+    with patch("sys.stdin", io.StringIO("synthetic turn\n/exit\n")), patch.object(worker, "read", return_value=ready):
+        assert run_chat(options(model, mtp=enabled), worker) == 0
+    generated = [r for r in worker.requests if r["operation"] == "generate"]
+    assert len(generated) == 1
+    assert generated[0]["mtp_drafts"] == expected
+
+
 def test_cli_default_keeps_mtp_off_for_workers_without_a_draft_default(model):
     worker = MtpWorker()
     with patch("sys.stdin", io.StringIO("synthetic turn\n/exit\n")):
