@@ -25,6 +25,9 @@ use stark_lily_core::{
 
 use super::{Error, MtpSampler, MtpStats, Result, profile};
 
+#[path = "lily_batch_validation.rs"]
+pub(super) mod batch_validation;
+
 const INITIAL_CONTEXT_CAPACITY: usize = 16_384;
 const AUXILIARY_INITIAL_CONTEXT: usize = 256;
 

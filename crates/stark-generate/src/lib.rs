@@ -17,4 +17,6 @@ mod model_stops;
 mod native;
 mod prefix_cache;
 pub mod protocol;
+#[cfg(all(feature = "metal", target_os = "macos"))]
+mod qwen4_batch_validation;
 mod text_stop;

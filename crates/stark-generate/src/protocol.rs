@@ -13,6 +13,7 @@ struct Arguments {
     staging: Option<PathBuf>,
     prefix_cache: bool,
     validation_gemma_text_only: bool,
+    validation_qwen4_batch: bool,
 }
 
 fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, &'static str> {
@@ -28,6 +29,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, &'st
         staging: None,
         prefix_cache: false,
         validation_gemma_text_only: false,
+        validation_qwen4_batch: false,
     };
     while let Some(flag) = args.next() {
         if flag == OsStr::new("--vision-staging-root") && parsed.staging.is_none() {
@@ -40,9 +42,19 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, &'st
             && !parsed.validation_gemma_text_only
         {
             parsed.validation_gemma_text_only = true;
+        } else if cfg!(all(feature = "metal", target_os = "macos"))
+            && flag == OsStr::new("--validation-qwen4-batch")
+            && !parsed.validation_qwen4_batch
+        {
+            parsed.validation_qwen4_batch = true;
         } else {
             return Err("invalid_arguments");
         }
+    }
+    if parsed.validation_qwen4_batch
+        && (parsed.staging.is_some() || parsed.prefix_cache || parsed.validation_gemma_text_only)
+    {
+        return Err("invalid_arguments");
     }
     Ok(parsed)
 }
@@ -223,6 +235,7 @@ pub fn main() {
             staging,
             prefix_cache,
             validation_gemma_text_only,
+            validation_qwen4_batch,
         } = arguments(std::env::args_os().skip(1))?;
         // Validate operator resource policy before model loading allocates native state.
         let _request_budget = stark_resource_budget::Budget::from_environment()?;
@@ -234,6 +247,15 @@ pub fn main() {
             // SAFETY: startup is single-threaded here, and the inherited pipe
             // write FD is transferred exclusively to the sampler.
             _gpu_memory_sampler = unsafe { stark_engine::backends::metal::memory_usage::start_from_environment() };
+            #[cfg(target_os = "macos")]
+            if validation_qwen4_batch {
+                if !lanes.channels.is_empty() || cancellation.is_some() {
+                    return Err("invalid_arguments");
+                }
+                return crate::qwen4_batch_validation::run(&path, _request_budget, &mut output);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = validation_qwen4_batch;
             let media = staging.as_deref().map(crate::media::MediaStore::open).transpose()?;
             #[cfg(all(feature = "hy4", target_os = "macos", target_arch = "aarch64"))]
             if crate::hy4::recognizes(&path) {
@@ -320,7 +342,7 @@ pub fn main() {
         }
         #[cfg(not(feature = "metal"))]
         {
-            let _ = (path, staging, prefix_cache, validation_gemma_text_only);
+            let _ = (path, staging, prefix_cache, validation_gemma_text_only, validation_qwen4_batch);
             Err::<(), _>("native_backend_unavailable")
         }
     }));

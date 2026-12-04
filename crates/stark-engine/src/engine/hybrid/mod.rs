@@ -18,6 +18,8 @@ mod glm_exl3_ffi;
 mod glm_metal;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 mod lily;
+#[cfg(all(feature = "metal", target_os = "macos"))]
+pub use lily::batch_validation::{Qwen4Batch, Qwen4BatchEvent, Qwen4BatchRequest, Qwen4BatchStats};
 pub mod math;
 mod memory;
 pub mod mtp_lookup;
@@ -721,6 +723,18 @@ impl Model {
             return self.image_artifact.is_some() && model.supports_images();
         }
         false
+    }
+
+    /// Text-only, greedy diagnostic on the image-loaded official Qwen4 pack.
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    pub fn qwen4_batch_validation(&mut self, context_tokens: usize) -> Result<Qwen4Batch<'_>> {
+        if self.image_family_profile().map(|(profile, _)| profile) != Some(image::artifact::QWEN4_PROFILE) {
+            return Err(Error::Unsupported("official image-loaded Qwen4 batch validation required"));
+        }
+        let Forward::Lily(model) = &mut self.forward else {
+            return Err(Error::Unsupported("Qwen4 batch validation unavailable"));
+        };
+        Qwen4Batch::new(model, &self.eos, context_tokens)
     }
 
     pub fn image_artifact_identity(&self) -> Option<&crate::engine::vision::VisionArtifactIdentity> {

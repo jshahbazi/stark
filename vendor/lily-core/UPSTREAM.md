@@ -65,6 +65,12 @@ all request state stay thread-local. The resident loader exposes no writable
 weight handles once the graph is published. Auxiliary slots retain the draft
 head and put the vision tower behind the primary slot.
 
+For the four-request decode experiment, Stark's patch to `src/qwen4exp/batch.rs`
+uses the existing serial-equivalent Q8 vocabulary projection across Qwen4 rows.
+The batched graph skips draft-head updates when Qwen4 drafting is disabled.
+The validation worker schedules separate request states through the upstream
+`commit_rows` and `finish_rows` interfaces. [Four-row burst measurement](../../docs/benchmarks/2026-12-04-qwen4-standard.md#qwen4-four-row-decode)
+
 Stark adds an allocation-only text-request inventory in
 `src/qwen4exp/request_memory.rs`, exposed from the loaded model. It uses the
 selected K/V format, loaded draft-head presence, cache growth alignment,

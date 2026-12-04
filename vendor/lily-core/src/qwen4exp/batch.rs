@@ -21,10 +21,10 @@
 //!
 //! The recurrent state is updated in place exactly as by the decode step
 //! (the conv windows shift in place, `conv_slot` stays), so a row's state
-//! afterwards is a decode state like any other. With the draft head loaded,
-//! the head is caught up on every row (the prefill catch-up for a one-token
-//! chunk), so a session can return to speculative decoding afterwards with
-//! complete head caches.
+//! afterwards is a decode state like any other. The draft head catch-up uses
+//! the prefill catch-up for a one-token chunk, so a session can return to
+//! speculative decoding with complete head caches. Qwen4 performs this work
+//! only when drafting is enabled for the request.
 //!
 //! A step is committed without waiting (`commit_rows`) and finished later
 //! (`finish_rows`). The next step over the same rows can be committed in
@@ -38,12 +38,10 @@
 //! the encoding then overlap the previous step's GPU time instead of
 //! following it.
 //!
-//! Numerics: the batched kernels reduce in a different order than the
-//! decode step's GEMVs, so a row agrees with the same session decoded alone
-//! up to bf16 rounding, as a verify row does (`docs/architecture.md`,
-//! "Speculative decoding"; measured in "Continuous batching"). A row never
-//! depends on the rows beside it: that is exact, and tested. A parked step
-//! runs the same kernels in the same order as an unparked one; only where
+//! Qwen4 uses the independent decode projections, including the vocabulary
+//! head. Legacy batched kernels can reduce in a different order than the
+//! decode step's GEMVs. A row never depends on the rows beside it. A parked
+//! step runs the same kernels in the same order as an unparked one; only where
 //! its token ids come from and the wait differ, so it is bit-identical.
 
 use super::*;
@@ -592,20 +590,30 @@ impl Qwen4ExpModel {
             pass.level_barrier(&[&ps.hyper])?;
         }
 
-        // The LM head over every row, then each row's draw with its own
-        // settings, draw index and slot sampler (no two rows share one, so
-        // the draws run in one level).
+        // Project the vocabulary for every row before drawing with each
+        // request's own sampler settings and scratch.
         self.hc_read_shared_decode(ctx, pass, &self.weights.final_mixer, &ps.hyper, s, ps)?;
         let logits = bs.logits.view(0, &[m, vocab])?;
-        crate::moe_ffn::project_lm_logits(
-            ctx,
-            pass,
-            &ps.hc.mixed,
-            &self.weights.lm_head,
-            &logits,
-            &s.dequant,
-            self.config.bf16_head_values(),
-        )?;
+        if cfg.qwen4_moe() {
+            quant::gemv_quant_logits_rows_decode_exact(
+                ctx,
+                pass,
+                &self.weights.lm_head,
+                &ps.hc.mixed,
+                &logits,
+                cfg.bf16_head_values(),
+            )?;
+        } else {
+            crate::moe_ffn::project_lm_logits(
+                ctx,
+                pass,
+                &ps.hc.mixed,
+                &self.weights.lm_head,
+                &logits,
+                &s.dequant,
+                cfg.bf16_head_values(),
+            )?;
+        }
         pass.level_barrier(&[&logits])?;
         for (r, row) in rows.iter().enumerate() {
             sample_f32(
@@ -620,7 +628,9 @@ impl Qwen4ExpModel {
         }
         pass.level_barrier(&[draws])?;
 
-        if let Some(mtp) = &self.weights.mtp {
+        if (self.mtp_enabled || !cfg.qwen4_moe())
+            && let Some(mtp) = &self.weights.mtp
+        {
             self.mtp_rows(ctx, pass, mtp, rows, s, ps, ids)?;
         }
         Ok(())

@@ -854,7 +854,7 @@ fn valid_ids(
     ids.iter().all(|id| (*id as usize) < vocab_size)
 }
 
-fn write_reply(
+pub(crate) fn write_reply(
     writer: &mut impl Write,
     value: &impl Serialize,
 ) -> Result<(), &'static str> {
