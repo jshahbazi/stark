@@ -1,4 +1,4 @@
-//! Private full-vocabulary transport for compare_glm_prefill_readouts.py.
+//! Private full-vocabulary transport for hybrid model quality comparisons.
 //! Readouts go only to an inherited anonymous pipe, never files or terminals.
 
 use std::{
@@ -35,8 +35,9 @@ fn pipe(fd: i32) -> Result<BufWriter<File>, &'static str> {
 
 fn run() -> Result<(), &'static str> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if args.len() != 4 {
-        return Err("expected model, corpus, comma-separated lengths and pipe descriptor");
+    let with_images = args.get(4).is_some_and(|flag| flag == "--with-images");
+    if args.len() != 4 && !(args.len() == 5 && with_images) {
+        return Err("expected model, corpus, comma-separated lengths, pipe descriptor and optional --with-images");
     }
     let lengths: Vec<usize> = args[2]
         .split(',')
@@ -53,7 +54,16 @@ fn run() -> Result<(), &'static str> {
     }
     let text = std::str::from_utf8(&corpus).map_err(|_| "corpus is not UTF-8")?;
     let _activity = InferenceActivity::begin().map_err(|_| "activity assertion failed")?;
-    let mut model = Model::load(Path::new(&args[0])).map_err(|_| "model admission failed")?;
+    let path = Path::new(&args[0]);
+    let mut model = if with_images {
+        Model::load_with_image_support(path, true)
+    } else {
+        Model::load(path)
+    }
+    .map_err(|_| "model admission failed")?;
+    if with_images && !model.supports_images() {
+        return Err("requested image tower was not loaded");
+    }
     let encoded = model.tokenizer().encode(text, false).map_err(|_| "corpus tokenization failed")?;
     if encoded.is_empty() || lengths.iter().any(|&length| length + 4 > model.max_context_length() as usize) {
         return Err("invalid corpus or context capacity");

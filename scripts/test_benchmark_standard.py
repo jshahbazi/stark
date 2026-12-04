@@ -380,6 +380,20 @@ def test_llama_cpp_metrics_name_the_same_phase_boundaries(monkeypatch):
     }
 
 
+def test_native_prefill_requires_real_prefill_even_without_a_decode_counter(monkeypatch):
+    def reply(metric):
+        return io.BytesIO(f"{metric} 1.2\n".encode())
+
+    monkeypatch.setattr(bench, "http_request", lambda *_: reply(bench.PREFILL_METRIC))
+    assert bench.native_metrics(1234, native_decode_metric=False) == {bench.PREFILL_METRIC: 1.2}
+    with pytest.raises(bench.BenchError, match="native_metrics_missing"):
+        bench.native_metrics(1234)
+    monkeypatch.setattr(bench, "http_request", lambda *_: reply(bench.DECODE_METRIC))
+    with pytest.raises(bench.BenchError, match="native_metrics_missing"):
+        bench.native_metrics(1234, native_decode_metric=False)
+
+
+
 @pytest.mark.parametrize(
     ("old", "new", "error"),
     [
@@ -1892,6 +1906,12 @@ def test_quality_report_is_reduced_to_numbers_and_fixed_codes():
     }
     assert PROMPT_SENTINEL not in json.dumps(clean)
     assert bench.normalize_quality(clean) == clean
+    qwen4 = {
+        **clean,
+        "reference": {"path": "mlx-vlm"},
+        "candidate": {"path": "image-loaded-serial"},
+    }
+    assert bench.normalize_quality(qwen4) == qwen4
     example = bench.normalize_quality(bench.QUALITY_SCHEMA_EXAMPLE)
     assert (
         example["metrics"]["top1_agreement"]["strata"] == []
@@ -2235,3 +2255,102 @@ def test_quality_attach_pools_judges_and_binds_to_the_timed_artifact(layout, cap
     out = io.StringIO()
     assert bench.main(["quality", "schema"], out=out) == 0
     assert json.loads(out.getvalue())["schema"] == bench.QUALITY_SCHEMA
+
+
+def test_exact_prefill_without_native_decode_metric_keeps_real_prefill_rates(
+    monkeypatch, tmp_path
+):
+    native_values = iter((10.0, 12.0))
+    decode_metric_options = []
+
+    def metrics(_port, *, native_decode_metric):
+        decode_metric_options.append(native_decode_metric)
+        return {bench.PREFILL_METRIC: next(native_values)}
+
+    monkeypatch.setattr(
+        bench,
+        "native_metrics",
+        metrics,
+    )
+    monkeypatch.setattr(
+        bench,
+        "fetch",
+        lambda *_args: {"tokens": list(range(bench.EXACT_PREFILL_TOKENS))},
+    )
+    monkeypatch.setattr(
+        bench,
+        "completion",
+        lambda *_args: {
+            "prompt_tokens": bench.EXACT_PREFILL_TOKENS,
+            "generated_tokens": bench.EXACT_PREFILL_CAP,
+            "cached_tokens": 0,
+            "client_ttft_s": 0.5,
+            "client_wall_s": 0.6,
+            "client_delivery_s": 0.1,
+            "client_useful_decode_tok_s": 70.0,
+            "finish_reason": "length",
+        },
+    )
+    receipts = bench.Receipts(tmp_path)
+
+    bench.exact_prefill(
+        1234,
+        "fixture-model",
+        receipts,
+        corpus=lambda _seed: "fixture corpus",
+        warmups=0,
+        repeats=1,
+        tokens=bench.EXACT_PREFILL_TOKENS,
+        native_decode_metric=False,
+    )
+
+    row = bench.read_jsonl(tmp_path / "prefill-8800.jsonl")[0]
+    assert row["valid"] is True
+    assert row["native_prefill_s"] == 2.0
+    assert row["native_prefill_tok_s"] == bench.EXACT_PREFILL_TOKENS / 2.0
+    assert row["client_prompt_tok_s"] == bench.EXACT_PREFILL_TOKENS / 0.5
+    assert row["native_decode_s"] is None
+    assert decode_metric_options == [False, False]
+
+
+def test_burst_without_native_decode_metric_keeps_prefill_and_wall_rate(
+    monkeypatch, tmp_path
+):
+    native_values = iter((10.0, 12.0))
+    decode_metric_options = []
+
+    def metrics(_port, *, native_decode_metric):
+        decode_metric_options.append(native_decode_metric)
+        return {bench.PREFILL_METRIC: next(native_values)}
+
+    monkeypatch.setattr(bench, "native_metrics", metrics)
+    monkeypatch.setattr(
+        bench,
+        "completion",
+        lambda *_args: {
+            "prompt_tokens": 9,
+            "generated_tokens": 3,
+            "cached_tokens": 0,
+            "finish_reason": "length",
+        },
+    )
+    receipts = bench.Receipts(tmp_path)
+
+    bench.burst(
+        1234,
+        "fixture-model",
+        receipts,
+        width=1,
+        cap=3,
+        warmups=0,
+        repeats=1,
+        native_decode_metric=False,
+    )
+
+    row = bench.read_jsonl(tmp_path / "burst.jsonl")[0]
+    assert row["valid"] is True
+    assert row["native_prefill_request_seconds_sum"] == 2.0
+    assert row["native_decode_request_seconds_sum"] is None
+    assert row["wall_s"] > 0
+    assert row["aggregate_tok_s"] == 3 / row["wall_s"]
+    assert decode_metric_options == [False, False]

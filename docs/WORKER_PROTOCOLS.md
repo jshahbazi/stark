@@ -207,6 +207,9 @@ when it admits auxiliaries, with a capacity for each accepted group.
 `4294967295` indicates an undeclared capacity and requires the worker's
 request context planner. Hy4 Sushi STQ also accepts the legacy
 `STARK_HY4_LANE_FDS` flag and reports `hy4_lane_context_tokens` in that mode.
+A verified Qwen4-35B-A3B oQ4e-MTP launch can append up to 12 groups through
+`STARK_QWEN4_GENERATION_LANE_FDS` using the same descriptor order. This preserves
+the ordinary lane list for workers that recognize only the first four slots.
 A worker advertises the initialized prefix of auxiliary slots and closes
 unused groups at startup. Each admitted slot publishes its own readiness and uses the same JSON request and response shapes with text and
 request-local cancellation. The desktop continues to use the primary slot for
@@ -214,8 +217,22 @@ image transactions. Each slot has its own mutable inference state.
 Only the primary slot supports retained prefixes across requests. Lily
 auxiliary text slots attach the shared weight residency to their own Metal
 queues and admit context growth from live headroom minus active reservations.
-All slots
-stop when the owning desktop closes the worker process.
+All slots stop when the owning Desktop closes the worker process.
+
+Primary readiness can advertise `qwen4_batch_rows` when the loaded Qwen4
+worker can advance two or more admitted lanes in one model step. This capacity
+includes the primary. Request context and live memory affect admission. For
+eligible greedy requests, omitting both `mtp` and `mtp_drafts` allows the
+worker to select shared target decode on overlap. A request that switches from
+the default draft depth reports `drafts: 0`, `requested_drafts` and
+`fallback_reason: "concurrent_batch"` in its MTP acknowledgement. Readiness
+`qwen4_batch_peer_hint: true` also allows Desktop to send `qwen4_batch_peer: true`
+on an eligible request after another compatible lane has been reserved. The
+worker checks draft policy, sampling, and prefix reuse before using the hint.
+It still dispatches each step using the rows that actually arrive. Native terminal
+replies can include `qwen4_batch_steps_by_rows`, a histogram of this request's
+decode steps by model-forward width. Each participating request counts a shared
+step once.
 
 Image readiness describes implemented functionality and loaded identity. Its `qualified: false` field leaves the evidence decision to the host. A matching [execution catalog](../tools/converter/stark_convert/vision_runtime_qualifications.json) record enables the exact schema-2 tuple as `reference_verified`. The [family path](VISION_FAMILY_CONTRACT.md) enables an admitted compatible model as `locally_tested` after bounded automatic execution checks. Both bind all five artifact-file hashes, the worker hash observed before launch and checked again at readiness, the Metal device and macOS version; local receipts additionally bind the actual family/version, admitted vocabulary, checker and Python dependency identities. Current readers accept fixed version-1 and config-derived version-2 families; older readers reject the unknown version-2 profile. [Generation](GENERATION.md#image-qualification) defines the evidence levels and scope.
 

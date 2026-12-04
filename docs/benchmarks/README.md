@@ -28,6 +28,14 @@ engine diagnostic) and is not a standard result. Reports dated before
 
 ## Current result
 
+- [Qwen4-35B-A3B oQ4e-MTP standard benchmark](2026-12-04-qwen4-standard.md) compares the two-draft Stark server and MLX-VLM on the same weights. It covers the context ladder, exact prefill and a 16-request burst with drafting off. The [four-slot follow-up](2026-12-04-qwen4-standard.md#qwen4-four-slot-burst) measures the same burst through Stark Desktop’s shared-weight scheduler. The [batched-decode experiment](2026-12-04-qwen4-standard.md#qwen4-four-row-decode) advances four independent requests in each model step. The [16-row experiment](2026-12-04-qwen4-standard.md#qwen4-sixteen-row-decode) runs all 16 requests in one decode step. The [Desktop follow-up](../model-experiments/2026-12-04-qwen4-desktop-batching.md) verifies live batching through the normal chat endpoint and repeats the raw burst on its native lanes.
+
+- [Qwen4-35B-A3B oQ4e streaming API benchmark](2026-12-04-qwen4-quick-server.md) measures cold time to first text and streaming decode for code and prose on an M5 Max.
+
+- [Qwen4 on the Sushi fixed-corpus benchmark](2026-12-04-qwen4-sushi-fixed-corpus.md) measures Stark on seeded code and natural prose with zero, two, three and four drafts, alongside Sushi's published results.
+
+- [Qwen4 oQ4e versus Lily Q4-XL](2026-12-04-qwen4-lily.md) compares image-loaded prefill and decode on the same release worker and natural token sequences. Worker diagnostic, 2026-12-04.
+
 **Lily Q4-XL grouped expert diagnostics (2026-12-02).** SQ4 improved isolated prefill in one load order. Direct SQ4 decode, both SQ4-prefill/packed-decode hybrids, two packed tile changes, and INT8 activations on stock Q4 all failed to justify adopting a new path. The 4K stage sample and the conditions for reopening an attempt are in the [dated benchmark record](2026-12-02-lily-sq4-and-int8-prefill.md). These are native diagnostics.
 
 **Inkling 2 Mini native worker (2026-11-21).** The source-aligned M5 Max worker reached **683.34 tok/s greedy and 685.31 tok/s seeded sampled** for cold 4K prefill on the original checkpoint, with vision and DSpark resident and drafting off. It won all 16 matched pairs. Useful decode fell from 33.26 to 31.38 tok/s greedy and from 32.09 to 30.31 tok/s sampled, within the original decode ceilings. All 16 pinned stock-schedule F32 logit vectors matched. The final study supersedes the [512-row worker screen](2026-11-21-inkling-mini-native-worker.md#packed-512-row-prefill) for the eligible source-aligned text path. [Final 4K worker results](2026-11-21-inkling-mini-native-worker.md#source-aligned-m5-max-prefill) · [Speed history](../model-experiments/speed-inkling.md)

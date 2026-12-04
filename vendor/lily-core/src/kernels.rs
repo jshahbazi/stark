@@ -15,6 +15,7 @@ pub(crate) mod official_q8_projection;
 pub mod ple;
 pub mod qsa;
 pub mod quant;
+pub(crate) mod qwen4_qmm;
 pub mod sample;
 pub mod skinny;
 pub mod spec;

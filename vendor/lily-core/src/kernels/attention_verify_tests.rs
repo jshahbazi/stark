@@ -39,7 +39,7 @@ fn verifier_query_key_rows_match_decode_bytes() -> Result<()> {
     let nq = 16;
     let kvh = 2;
     let norm = Tensor::from_f32_as_bf16(&ctx, &values(d, &mut seed, 0), &[d])?;
-    for m in 1..=4 {
+    for m in 1..=crate::qwen4exp::QWEN4_HOST_VERIFY_ROWS {
         for pos in [0usize, 2047, 4095, 16380] {
             for style in 0..4 {
                 let rot = if style % 2 == 0 { 64 } else { 256 };

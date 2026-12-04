@@ -157,7 +157,7 @@ A report in the slot schema `stark-benchmark-quality-v1` (print it with `quality
 | `corpus.rows`, `corpus.inputs` | How many next-token positions were compared, over how many inputs. Pooling adds them up |
 | `corpus.prompt_tokens`, `corpus.context`, `corpus.window` | The geometry, kept when every pooled input has the same |
 | `corpus.kind`, `corpus.sha256` | `natural-text` or `synthetic`, and the hash of the private token file. Given at attach time |
-| `reference.path`, `candidate.path` | `exact` or `default`: which execution path each side used |
+| `reference.path`, `candidate.path` | Execution path on each side. In-engine probes use `exact` or `default`. The Qwen4 cross-engine probe uses `mlx-vlm` and `image-loaded-serial`. |
 | `metrics.next_token_accuracy.reference`, `.candidate` | Share of positions where each side's top token is the text's actual next token |
 | `metrics.top1_agreement.all` | Share of positions where both sides choose the same top token |
 | `metrics.top1_agreement.strata[]` | The same, restricted to positions where the reference's top probability is at least a threshold (`reference_top1_probability_min`, `rows`, `agreement`) |
@@ -181,6 +181,8 @@ From the repository root. `BENCH` stands for `uv run --project tools/converter -
 | `BENCH quality attach --run RUN --arm ARM --report FILE [--report FILE ...] --candidate-artifact DIR --corpus-kind natural-text` | Pools and judges the probe's reports and fills the arm's quality slot |
 
 Prerequisites: `stark-generate` and `stark-template` built with Rust 1.98.1 (`cargo +1.98.1 build --release --locked -p stark-generate`, and `-p stark-template`), the artifacts, the reference engine binary and packs, an llmprobe 0.6.18 checkout with `node_modules` and the receipt patch bundled, and Node.js 22.19 or newer.
+
+To reproduce the pinned client, check out the [upstream llmprobe repository](https://github.com/ddalcu/llmprobe) at commit `c0d8447bac906c4ea409fbad91babc0d3af7e341` (tag `v0.6.18`), apply [`llmprobe-0.6.18-receipts.patch`](../scripts/benchmark_profiles/llmprobe-0.6.18-receipts.patch), then run `npm ci --ignore-scripts --no-audit --no-fund` and `npm run build:cli`. The upstream checkout carries Apache-2.0 `LICENSE` and `NOTICE` files; retain them with the checkout. The patch changes only `src/bench/index.ts`. The resulting file must have SHA-256 `0936b4756578f713b85af025f78a0b00f78dc11e709e4041f929238f18b03600`, and `bin/dist/llmprobe.mjs` must have SHA-256 `5013dcfadcee02e6cdcd9dc210697acc90ad15e0f9c9984de41a1b2c3dcf0276`.
 
 The standard run for Inkling 2 Mini, with the original checkpoint and the 8-bit artifact on Stark and on MLX-Serve:
 
@@ -271,7 +273,7 @@ What a profile for the other native families still needs, because it could not b
 
 ### Adding a reference engine
 
-A reference engine is a subclass of `ServerEngine` in the tool with one required method, `command`, which returns the server's full argument list for a session, and an optional `console`, which keeps numeric lines from its console output. Startup polling, the private home directory, the startup tail on failure and shutdown are shared. Register it in `ENGINES` and declare a `[[reference]]` block for it in a profile. The server must provide `/v1/models`, `/tokenize`, the chat completions route the client uses, streamed `/v1/completions` that accepts token-ID prompts and reports usage, and `/metrics` with prefill and decode phase-time counters. The test `test_a_new_reference_engine_is_an_adapter_and_a_profile_block` does exactly this with a fixture server.
+A reference engine is a subclass of `ServerEngine` in the tool with one required method, `command`, which returns the server's full argument list for a session, and an optional `console`, which keeps numeric lines from its console output. Startup polling, the private home directory, the startup tail on failure and shutdown are shared. Register it in `ENGINES` and declare a `[[reference]]` block for it in a profile. The server must provide `/v1/models`, `/tokenize`, the chat completions route the client uses, streamed `/v1/completions` that accepts token-ID prompts and reports usage, and `/metrics` with a native prefill phase-time counter. The eight-token prefill and burst receipts also record native decode seconds when the engine exposes a decode counter. An adapter for an engine without that counter sets `native_decode_metric = False`; the receipt records `null`. Every scored decode rate uses the client's stream clock. The test `test_a_new_reference_engine_is_an_adapter_and_a_profile_block` exercises the interface with a fixture server.
 
 ## How the older benchmark scripts relate
 

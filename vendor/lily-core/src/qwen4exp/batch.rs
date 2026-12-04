@@ -5,12 +5,11 @@
 //! Row `r` is one session's token at that session's own position. The rows
 //! sit at `r * width` of the batched scratch (`PrefillScratch::rows(m)`, as
 //! in a verify pass), and every part of the graph that does not touch
-//! per-session state runs once over all rows with the kernels the verify
-//! pass runs at 2 to 4 rows: the projections (skinny GEMMs), the fused
-//! small-batch hyper-connection reads, the injects, the norms, the small-m
-//! MoE and the LM head. What reads or writes a session's state (the GDN
-//! state and conv window, the PLE conv window, the attention and indexer
-//! caches, the position and rope delta, the draw with the row's own sampler
+//! per-session state runs over all rows in the same pass. This covers the
+//! projections, hyper-connection reads, injects, norms, MoE and LM head.
+//! What reads or writes a session's state (the GDN state and conv window,
+//! the PLE conv window, the attention and indexer caches, the position and
+//! rope delta, the draw with the row's own sampler
 //! settings and penalty counts) is the decode step's own kernel dispatched
 //! once per row with that row's buffers: Metal 4 binds every dispatch
 //! through its own argument table entries, so per-row cache pointers need no
@@ -21,10 +20,10 @@
 //!
 //! The recurrent state is updated in place exactly as by the decode step
 //! (the conv windows shift in place, `conv_slot` stays), so a row's state
-//! afterwards is a decode state like any other. With the draft head loaded,
-//! the head is caught up on every row (the prefill catch-up for a one-token
-//! chunk), so a session can return to speculative decoding afterwards with
-//! complete head caches.
+//! afterwards is a decode state like any other. The draft head catch-up uses
+//! the prefill catch-up for a one-token chunk, so a session can return to
+//! speculative decoding with complete head caches. Qwen4 performs this work
+//! only when drafting is enabled for the request.
 //!
 //! A step is committed without waiting (`commit_rows`) and finished later
 //! (`finish_rows`). The next step over the same rows can be committed in
@@ -38,17 +37,19 @@
 //! the encoding then overlap the previous step's GPU time instead of
 //! following it.
 //!
-//! Numerics: the batched kernels reduce in a different order than the
-//! decode step's GEMVs, so a row agrees with the same session decoded alone
-//! up to bf16 rounding, as a verify row does (`docs/architecture.md`,
-//! "Speculative decoding"; measured in "Continuous batching"). A row never
-//! depends on the rows beside it: that is exact, and tested. A parked step
-//! runs the same kernels in the same order as an unparked one; only where
+//! Qwen4 uses the independent decode projections, including the vocabulary
+//! head. Legacy batched kernels can reduce in a different order than the
+//! decode step's GEMVs. A row never depends on the rows beside it. A parked
+//! step runs the same kernels in the same order as an unparked one; only where
 //! its token ids come from and the wait differ, so it is bit-identical.
 
+use super::super::QWEN4_MAX_BATCH_ROWS;
 use super::*;
 use crate::engine::{BatchRow, CountsSlot, RowKey, RowsInFlight, RowsStepTiming};
 use crate::metal::{PassTiming, host_secs};
+
+// Shared attention and GDN projections use the prefill projection stack.
+const _: () = assert!(QWEN4_MAX_BATCH_ROWS <= skinny::DENSE_SMALLM_THRESHOLD);
 
 /// Per-slot and per-row buffers of a batched decode step, allocated by the
 /// first one.
@@ -97,20 +98,31 @@ impl<'t> AttnRow<'t> {
 }
 
 impl Qwen4ExpModel {
-    /// Rows a batched decode step takes: the fused small-batch
-    /// hyper-connection read's limit (`HC_FUSED_MAX_ROWS`). None under the
-    /// expert cache, whose MoE path and one-session budget are not built for
-    /// it.
-    pub(super) fn batch_rows(&self) -> usize {
-        if self.expert_cache_stats().is_some() { 0 } else { HC_FUSED_MAX_ROWS }
+    /// Configure the shared Qwen4 decoder or validation worker while the model is
+    /// idle. The model starts with a four-row capacity.
+    pub fn set_qwen4_batch_capacity(&mut self, rows: usize) -> Result<()> {
+        ensure!(
+            self.config.qwen4_moe()
+                && self.expert_cache_stats().is_none()
+                && matches!(rows, HC_FUSED_MAX_ROWS | QWEN4_MAX_BATCH_ROWS),
+            "unsupported Qwen4 batch capacity {rows}"
+        );
+        self.batch_rows = rows;
+        Ok(())
     }
 
-    fn ensure_batch_scratch(&self, ctx: &MetalContext, s: &mut Scratch) -> Result<()> {
-        if s.batch.is_some() {
+    /// Rows allowed in one decode pass. Batched decode requires resident
+    /// experts. The default width also bounds Lily's fused HC read.
+    pub(super) fn batch_rows(&self) -> usize {
+        if self.expert_cache_stats().is_some() { 0 } else { self.batch_rows }
+    }
+
+    pub(super) fn ensure_batch_scratch(&self, ctx: &MetalContext, s: &mut Scratch) -> Result<()> {
+        let slots = self.batch_rows().max(1);
+        if s.batch.as_ref().is_some_and(|batch| batch.rows.len() >= slots) {
             return Ok(());
         }
         let cfg = &self.config;
-        let slots = self.batch_rows().max(1);
         let (nq, hd) = (cfg.num_attention_heads, cfg.head_dim);
         // Dense decode only ever runs up to the indexer's dense limit.
         let splits = sdpa_split_scratch_splits(cfg.indexer.dense_limit());
@@ -124,6 +136,11 @@ impl Qwen4ExpModel {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        if let Some(previous) = &s.batch {
+            for (new, old) in rows.iter().zip(&previous.rows) {
+                new.sampler.copy_counts_from(&old.sampler)?;
+            }
+        }
         s.batch = Some(BatchScratch {
             rows,
             logits: Tensor::zeros(ctx, &[slots, cfg.vocab_size], DType::F32)?,
@@ -195,6 +212,10 @@ impl Qwen4ExpModel {
         ensure!(
             (1..=slots).contains(&m),
             "a batched decode step takes 1 to {slots} rows, got {m}"
+        );
+        ensure!(
+            m <= HC_FUSED_MAX_ROWS || !self.mtp_enabled,
+            "wide Qwen4 decode requires drafting off"
         );
         for (r, row) in rows.iter().enumerate() {
             let state = &*row.state;
@@ -517,7 +538,7 @@ impl Qwen4ExpModel {
                 }
                 self.ple_rows(ctx, pass, w, p, rows, &ps.hyper, s)?;
             }
-            self.hc_read_batched(ctx, pass, &layer.attn_hc, &ps.hyper, s, ps)?;
+            self.hc_read_shared_decode(ctx, pass, &layer.attn_hc, &ps.hyper, s, ps)?;
             match &layer.mixer {
                 Mixer::Gdn(w) => self.gdn_rows(ctx, pass, w, li, rows, s, ps)?,
                 Mixer::Attn(w) => {
@@ -552,13 +573,13 @@ impl Qwen4ExpModel {
                 &ps.hc.inj,
                 h,
                 g,
-                self.config.official_mlx_rounding(),
+                self.hc_round_injection(),
                 self.hc_primitive_sigmoid(&layer.attn_hc, ps.m),
                 self.hc_injection_kind(&layer.attn_hc, ps.m),
             )?;
             pass.level_barrier(&[&ps.hyper])?;
 
-            self.hc_read_batched(ctx, pass, &layer.mlp_hc, &ps.hyper, s, ps)?;
+            self.hc_read_shared_decode(ctx, pass, &layer.mlp_hc, &ps.hyper, s, ps)?;
             prefill_moe(
                 ctx,
                 pass,
@@ -574,6 +595,7 @@ impl Qwen4ExpModel {
                     dequant: &s.dequant,
                 },
                 &ps.moe,
+                SharedExpertRows::IndependentDecode,
             )?;
             pass.level_barrier(&[&ps.branch_out])?;
             hc_inject_bf16(
@@ -584,27 +606,37 @@ impl Qwen4ExpModel {
                 &ps.hc.inj,
                 h,
                 g,
-                self.config.official_mlx_rounding(),
+                self.hc_round_injection(),
                 self.hc_primitive_sigmoid(&layer.mlp_hc, ps.m),
                 self.hc_injection_kind(&layer.mlp_hc, ps.m),
             )?;
             pass.level_barrier(&[&ps.hyper])?;
         }
 
-        // The LM head over every row, then each row's draw with its own
-        // settings, draw index and slot sampler (no two rows share one, so
-        // the draws run in one level).
-        self.hc_read_batched(ctx, pass, &self.weights.final_mixer, &ps.hyper, s, ps)?;
+        // Project the vocabulary for every row before drawing with each
+        // request's own sampler settings and scratch.
+        self.hc_read_shared_decode(ctx, pass, &self.weights.final_mixer, &ps.hyper, s, ps)?;
         let logits = bs.logits.view(0, &[m, vocab])?;
-        crate::moe_ffn::project_lm_logits(
-            ctx,
-            pass,
-            &ps.hc.mixed,
-            &self.weights.lm_head,
-            &logits,
-            &s.dequant,
-            self.config.official_mlx_rounding(),
-        )?;
+        if cfg.qwen4_moe() {
+            quant::gemv_quant_logits_qwen4_independent_rows(
+                ctx,
+                pass,
+                &self.weights.lm_head,
+                &ps.hc.mixed,
+                &logits,
+                cfg.bf16_head_values(),
+            )?;
+        } else {
+            crate::moe_ffn::project_lm_logits(
+                ctx,
+                pass,
+                &ps.hc.mixed,
+                &self.weights.lm_head,
+                &logits,
+                &s.dequant,
+                cfg.bf16_head_values(),
+            )?;
+        }
         pass.level_barrier(&[&logits])?;
         for (r, row) in rows.iter().enumerate() {
             sample_f32(
@@ -619,7 +651,9 @@ impl Qwen4ExpModel {
         }
         pass.level_barrier(&[draws])?;
 
-        if let Some(mtp) = &self.weights.mtp {
+        if (self.mtp_enabled || !cfg.qwen4_moe())
+            && let Some(mtp) = &self.weights.mtp
+        {
             self.mtp_rows(ctx, pass, mtp, rows, s, ps, ids)?;
         }
         Ok(())
@@ -641,39 +675,19 @@ impl Qwen4ExpModel {
     ) -> Result<()> {
         let cfg = &self.config;
         let ple = cfg.ple.as_ref().expect("PLE weights without PLE config");
-        let (h, g, eps) = (cfg.hidden_size, cfg.hc_count, cfg.rms_norm_eps);
+        let (h, g) = (cfg.hidden_size, cfg.hc_count);
         let wide = cfg.hc_width();
         self.gather_ngram(ctx, pass, w, p, rows.len())?;
-        rmsnorm_grouped_bf16(
-            ctx,
-            pass,
-            hyper,
-            &w.norm_query,
-            &p.query_n,
-            h,
-            g,
-            eps,
-            self.config.norm_weight_bias(),
-            self.config.official_mlx_rounding(),
-        )?;
+        self.rmsnorm_grouped(ctx, pass, hyper, &w.norm_query, &p.query_n)?;
         pass.level_barrier(&[&p.emb, &p.query_n])?;
-        project_mat(ctx, pass, &p.emb, &w.key_proj, &p.key, &s.dequant)?;
-        project_mat(ctx, pass, &p.emb, &w.value_proj, &p.value, &s.dequant)?;
+        if !self.qwen4_ple_projections(ctx, pass, w, p, &s.dequant, true)? {
+            project_mat(ctx, pass, &p.emb, &w.key_proj, &p.key, &s.dequant)?;
+            project_mat(ctx, pass, &p.emb, &w.value_proj, &p.value, &s.dequant)?;
+        }
         pass.level_barrier(&[&p.key, &p.value])?;
-        rmsnorm_grouped_bf16(
-            ctx,
-            pass,
-            &p.key,
-            &w.norm_key,
-            &p.key_n,
-            h,
-            g,
-            eps,
-            self.config.norm_weight_bias(),
-            self.config.official_mlx_rounding(),
-        )?;
+        self.rmsnorm_grouped(ctx, pass, &p.key, &w.norm_key, &p.key_n)?;
         pass.level_barrier(&[&p.key_n])?;
-        ple::ple_gate_value_bf16_with_rounding(
+        ple::ple_gate_value_bf16_for_model(
             ctx,
             pass,
             &p.key_n,
@@ -682,21 +696,10 @@ impl Qwen4ExpModel {
             &p.gated,
             h,
             g,
-            self.config.official_mlx_rounding(),
+            self.ple_rounding(),
         )?;
         pass.level_barrier(&[&p.gated])?;
-        rmsnorm_grouped_bf16(
-            ctx,
-            pass,
-            &p.gated,
-            &w.norm_conv,
-            &p.gated_n,
-            h,
-            g,
-            eps,
-            self.config.norm_weight_bias(),
-            self.config.official_mlx_rounding(),
-        )?;
+        self.rmsnorm_grouped(ctx, pass, &p.gated, &w.norm_conv, &p.gated_n)?;
         pass.level_barrier(&[&p.gated_n])?;
         for (r, row) in rows.iter().enumerate() {
             let pst = row.state.ple.as_ref().ok_or_else(|| {
@@ -711,7 +714,7 @@ impl Qwen4ExpModel {
                 &p.gated.view(r * wide, &[wide])?,
                 &hyper.view(r * wide, &[wide])?,
                 ple.ngram_size,
-                self.config.official_mlx_rounding(),
+                self.ple_rounding().round_pointwise(),
             )?;
         }
         pass.level_barrier(&[hyper])
@@ -735,21 +738,8 @@ impl Qwen4ExpModel {
         let c = cfg.gdn_conv_channels();
         let heads = cfg.linear_num_value_heads;
         let dim_v = heads * cfg.linear_value_head_dim;
-        project_stack_or_slices(
-            ctx,
-            pass,
-            &ps.hc.mixed,
-            &w.in_proj,
-            &ps.stack,
-            [
-                (&w.in_proj_qkv, &ps.qkv),
-                (&w.in_proj_z, &ps.z),
-                (&w.in_proj_a, &ps.a),
-                (&w.in_proj_b, &ps.b),
-            ],
-            &s.dequant,
-        )?;
-        pass.level_barrier(&[&ps.qkv, &ps.z, &ps.a, &ps.b])?;
+        let source_projection = self.gdn_qwen4_qmv(&w.in_proj);
+        self.gdn_project_batched(ctx, pass, w, s, ps, &ps.a, &ps.b, source_projection)?;
         let states = rows
             .iter()
             .enumerate()
@@ -770,34 +760,68 @@ impl Qwen4ExpModel {
                 &ps.qkv.view(r * c, &[c])?,
                 &w.conv_w,
                 &ps.qkv_conv.view(r * c, &[c])?,
-                cfg.official_mlx_rounding(),
+                self.gdn_round_conv(),
                 *layout,
             )?;
         }
         pass.level_barrier(&[&ps.qkv_conv])?;
         for (r, (state, _, layout)) in states.iter().enumerate() {
+            let qkv = ps.qkv_conv.view(r * c, &[c])?;
+            let a = ps.a.view(r * heads, &[heads])?;
+            let b = ps.b.view(r * heads, &[heads])?;
+            let z = ps.z.view(r * dim_v, &[dim_v])?;
+            let out = ps.gdn_gated.view(r * dim_v, &[dim_v])?;
+            let raw = ps.gdn_out.view(r * dim_v, &[dim_v])?;
+            if cfg.qwen4_moe() {
+                ensure!(
+                    *layout == GdnStateLayout::KeyValue,
+                    "released Qwen4 GDN layout"
+                );
+                self.gdn_qwen4_recurrence(
+                    ctx,
+                    pass,
+                    w,
+                    GdnReplayRows { qkv: &qkv, a: &a, b: &b },
+                    state,
+                    state,
+                    &raw,
+                    &z,
+                    &out,
+                    None,
+                )?;
+                continue;
+            }
             gdn_step_gated_fused(
                 ctx,
                 pass,
-                &ps.qkv_conv.view(r * c, &[c])?,
-                &ps.a.view(r * heads, &[heads])?,
-                &ps.b.view(r * heads, &[heads])?,
+                &qkv,
+                &a,
+                &b,
                 &w.a_log,
                 &w.dt_bias,
                 state,
-                &ps.z.view(r * dim_v, &[dim_v])?,
+                &z,
                 &w.norm_w,
-                &ps.gdn_gated.view(r * dim_v, &[dim_v])?,
+                &out,
                 self.gdn_scale,
                 cfg.linear_num_key_heads,
                 cfg.rms_norm_eps,
                 self.gdn_gate,
                 cfg.official_mlx_rounding(),
                 *layout,
-                &ps.gdn_out.view(r * dim_v, &[dim_v])?,
+                &raw,
             )?;
         }
         pass.level_barrier(&[&ps.gdn_gated])?;
+        if self.gdn_qwen4_qmv(&w.out_proj) {
+            return qwen4_q8_qmv_rows(
+                ctx,
+                pass,
+                &w.out_proj,
+                &ps.gdn_gated,
+                &ps.branch_out,
+            );
+        }
         project_mat(ctx, pass, &ps.gdn_gated, &w.out_proj, &ps.branch_out, &s.dequant)
     }
 
@@ -831,23 +855,16 @@ impl Qwen4ExpModel {
         let qk_width = (nh + 1) * INDEXER_D;
         ensure!(rows.len() <= bs.rows.len(), "more attention rows than batch scratch");
 
-        project_stack_or_slices(
-            ctx,
-            pass,
-            &ps.hc.mixed,
-            &w.qkv_proj,
-            &ps.stack,
-            [(&w.q_proj, &ps.qg), (&w.k_proj, &ps.k_new), (&w.v_proj, &ps.v_new)],
-            &s.dequant,
-        )?;
-        project_mat(
-            ctx,
-            pass,
-            &ps.hc.mixed,
-            &w.indexer.qk_proj,
-            &ps.idx_qk,
-            &s.dequant,
-        )?;
+        if cfg.qwen4_moe() {
+            self.source_decode_attention_projections(ctx, pass, w, ps)?;
+        } else {
+            project_stack_or_slices(
+                ctx, pass, &ps.hc.mixed, &w.qkv_proj, &ps.stack,
+                [(&w.q_proj, &ps.qg), (&w.k_proj, &ps.k_new), (&w.v_proj, &ps.v_new)],
+                &s.dequant,
+            )?;
+            project_mat(ctx, pass, &ps.hc.mixed, &w.indexer.qk_proj, &ps.idx_qk, &s.dequant)?;
+        }
         pass.level_barrier(&[&ps.qg, &ps.k_new, &ps.v_new, &ps.idx_qk])?;
 
         // Row views of the batched buffers, in the decode step's shapes.
@@ -863,34 +880,29 @@ impl Qwen4ExpModel {
                 a.pos,
                 a.rope_delta
             );
-            q_norm_rope_split_decode_with_bias(
+            let source_prep = self.source_attention_prep(theta) && a.k_cache.scales.is_none();
+            self.attn_decode_query_prep(
                 ctx,
                 pass,
                 &ps.qg.view(r * nq * 2 * hd, &[nq, 2 * hd])?,
                 &w.q_norm,
                 &q(r)?,
                 &ps.gate.view(r * nq * hd, &[nq, hd])?,
-                rot,
-                a.pos,
                 theta,
-                eps,
+                a.pos,
                 a.rope_delta,
-                self.config.norm_weight_bias(),
-                self.config.official_mlx_rounding(),
+                source_prep,
             )?;
-            k_norm_rope_scatter_decode_with_bias(
+            self.attn_decode_key_prep(
                 ctx,
                 pass,
                 &ps.k_new.view(r * nkv * hd, &[nkv, hd])?,
                 &w.k_norm,
                 a.k_cache,
-                rot,
-                a.pos,
                 theta,
-                eps,
+                a.pos,
                 a.rope_delta,
-                self.config.norm_weight_bias(),
-                self.config.official_mlx_rounding(),
+                source_prep,
             )?;
             scatter_kv(
                 ctx,
@@ -947,9 +959,7 @@ impl Qwen4ExpModel {
             pass.level_barrier(&[])?;
         }
 
-        // Dense rows attend in one go (the split kernel and its combine,
-        // with the barrier between them inside `sdpa_decode`); sparse rows
-        // score their visible blocks.
+        // Dense rows use the serial decode policy. Sparse rows score their visible blocks.
         let sparse = |a: &AttnRow<'_>| a.pos + 1 > idx.dense_limit();
         for (r, a) in rows.iter().enumerate() {
             let rs = &bs.rows[r];
@@ -966,7 +976,7 @@ impl Qwen4ExpModel {
                     ratio,
                 )?;
             } else {
-                sdpa_decode(
+                self.attn_decode_sdpa(
                     ctx,
                     pass,
                     &q(r)?,
@@ -974,8 +984,7 @@ impl Qwen4ExpModel {
                     a.v_cache,
                     &attn_o(r)?,
                     a.pos + 1,
-                    self.attn_scale,
-                    Some((&rs.sdpa_partials, &rs.sdpa_stats)),
+                    (&rs.sdpa_partials, &rs.sdpa_stats),
                 )?;
             }
         }
@@ -1025,10 +1034,14 @@ impl Qwen4ExpModel {
             &ps.attn_o,
             &ps.attn_gated,
             ps.moe.sigmoid_table.as_ref(),
-            self.config.official_mlx_rounding(),
+            self.source_attention_gate(),
         )?;
         pass.level_barrier(&[&ps.attn_gated])?;
-        project_mat(ctx, pass, &ps.attn_gated, &w.o_proj, &ps.branch_out, &s.dequant)
+        if cfg.qwen4_moe() {
+            qwen4_q8_qmv_rows(ctx, pass, &w.o_proj, &ps.attn_gated, &ps.branch_out)
+        } else {
+            project_mat(ctx, pass, &ps.attn_gated, &w.o_proj, &ps.branch_out, &s.dequant)
+        }
     }
 
     /// The cache writes of [`Self::attn_rows`] (the draft head's catch-up),
@@ -1059,16 +1072,15 @@ impl Qwen4ExpModel {
         let nh = idx.n_heads;
         let qk_width = (nh + 1) * INDEXER_D;
 
-        project_mat(ctx, pass, &ps.hc.mixed, &w.k_proj, &ps.k_new, &s.dequant)?;
-        project_mat(ctx, pass, &ps.hc.mixed, &w.v_proj, &ps.v_new, &s.dequant)?;
-        project_mat(
-            ctx,
-            pass,
-            &ps.hc.mixed,
-            &w.indexer.qk_proj,
-            &ps.idx_qk,
-            &s.dequant,
-        )?;
+        if cfg.qwen4_moe() {
+            qwen4_q8_qmv_rows(ctx, pass, &w.k_proj, &ps.hc.mixed, &ps.k_new)?;
+            qwen4_q8_qmv_rows(ctx, pass, &w.v_proj, &ps.hc.mixed, &ps.v_new)?;
+            qwen4_q8_qmv_rows(ctx, pass, &w.indexer.qk_proj, &ps.hc.mixed, &ps.idx_qk)?;
+        } else {
+            project_mat(ctx, pass, &ps.hc.mixed, &w.k_proj, &ps.k_new, &s.dequant)?;
+            project_mat(ctx, pass, &ps.hc.mixed, &w.v_proj, &ps.v_new, &s.dequant)?;
+            project_mat(ctx, pass, &ps.hc.mixed, &w.indexer.qk_proj, &ps.idx_qk, &s.dequant)?;
+        }
         pass.level_barrier(&[&ps.k_new, &ps.v_new, &ps.idx_qk])?;
         for (r, a) in rows.iter().enumerate() {
             ensure!(
@@ -1077,19 +1089,17 @@ impl Qwen4ExpModel {
                 a.pos,
                 a.rope_delta
             );
-            k_norm_rope_scatter_decode_with_bias(
+            let source_prep = self.source_attention_prep(theta) && a.k_cache.scales.is_none();
+            self.attn_decode_key_prep(
                 ctx,
                 pass,
                 &ps.k_new.view(r * nkv * hd, &[nkv, hd])?,
                 &w.k_norm,
                 a.k_cache,
-                rot,
-                a.pos,
                 theta,
-                eps,
+                a.pos,
                 a.rope_delta,
-                self.config.norm_weight_bias(),
-                self.config.official_mlx_rounding(),
+                source_prep,
             )?;
             scatter_kv(
                 ctx,
@@ -1178,18 +1188,7 @@ impl Qwen4ExpModel {
 
         // `mtp_block`'s input: per stream fc_hidden(norm(stream)), shared
         // fc_embedding(norm(embed(token))).
-        rmsnorm_grouped_bf16(
-            ctx,
-            pass,
-            hidden_in,
-            &mtp.norm_hidden,
-            &ps.hc.hn,
-            h,
-            g,
-            eps,
-            self.config.norm_weight_bias(),
-            self.config.official_mlx_rounding(),
-        )?;
+        self.rmsnorm_grouped(ctx, pass, hidden_in, &mtp.norm_hidden, &ps.hc.hn)?;
         quant::gather_rows_quant(ctx, pass, &self.weights.embed_tokens, ids, &ps.x)?;
         pass.level_barrier(&[&ps.hc.hn, &ps.x])?;
         let hn_streams = ps.hc.hn.view(0, &[m * g, h])?;
@@ -1230,7 +1229,7 @@ impl Qwen4ExpModel {
                 AttnRow::of(&mst.layer, r.state.pos - 1, r.state.rope_delta)
             })
             .collect::<Result<Vec<_>>>()?;
-        self.hc_read_batched(ctx, pass, &mtp.layer.attn_hc, hyper, s, ps)?;
+        self.hc_read_shared_decode(ctx, pass, &mtp.layer.attn_hc, hyper, s, ps)?;
         // Only the cache writes are read again (see `mtp_catch_up`).
         self.attn_rows_cache_writes(ctx, pass, w, &attn, theta, s, ps)?;
 

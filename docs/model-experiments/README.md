@@ -1,5 +1,27 @@
 # Model change and experiment ledger
 
+- [20261204-QWEN4-DESKTOP-01 through -03 · Concurrent Qwen4 decode in Desktop](2026-12-04-qwen4-desktop-batching.md) records the public chat controls, fitted native widths, memory admission and request lifecycle checks.
+- [20261204-QWEN4-BURST-03 · Qwen4 sixteen-row decode](../benchmarks/2026-12-04-qwen4-standard.md#qwen4-sixteen-row-decode) tests a single decode step across all 16 burst requests against the archived four-row, four-slot and serial controls.
+- [20261204-QWEN4-BURST-02 · Qwen4 cross-request batched decode](../benchmarks/2026-12-04-qwen4-standard.md#qwen4-four-row-decode) measures four requests per model step on the same burst, with exact full-output checks against both Stark controls.
+
+- [20261204-QWEN4-BURST-01 · Qwen4 four-slot burst](../benchmarks/2026-12-04-qwen4-standard.md#qwen4-four-slot-burst) compares the shared-weight scheduler on 16 simultaneous requests with the archived MLX-VLM result.
+
+- [20261204-QWEN4-STD-01 · Qwen4 standard benchmark](../benchmarks/2026-12-04-qwen4-standard.md) binds the complete workload, reference adapter and natural-text quality evidence to the oQ4e-MTP release.
+
+- [20261204-QWEN4-HTTP-01 · Qwen4 streaming API benchmark](../benchmarks/2026-12-04-qwen4-quick-server.md) measures a single active stream on natural code and prose with the release oQ4e weights.
+
+- [20261204-QWEN4-SLOTS-01 · Qwen4 solo timing with one and four slots](2026-12-04-qwen4-four-slot-solo-timing.md) records the passing eight-pair retest, memory cost and individual outliers on the shipping worker.
+
+- [20261204-QWEN4-SUSHI-02 · Two, three and four Qwen4 drafts](../benchmarks/2026-12-04-qwen4-sushi-fixed-corpus.md#20261204-qwen4-sushi-02) records the two-draft default, a five-row verifier and checks on real code, prose, prefix reuse, images and shared slots.
+
+- [20261204-QWEN4-SUSHI-01 · Qwen4 on the Sushi release workload](../benchmarks/2026-12-04-qwen4-sushi-fixed-corpus.md) records the code and prose timing, draft-depth controls and direct Sushi compatibility check.
+
+- [20261204-QWEN4-02 · Qwen4 natural-text agreement with MLX](2026-12-04-qwen4-mlx-agreement.md) records the oQ4e-MTP pass at 733/733 confident predictions, rejected intermediate builds, four-slot isolation and prefix restoration.
+
+- [20261204-QWEN4-01 · Qwen4 oQ4e and Lily Q4-XL on the same worker](../benchmarks/2026-12-04-qwen4-lily.md) compares fresh-prompt prefill and decode with both vision towers resident.
+
+- [20261203-QWEN4-01 through -06 · Qwen4-35B-A3B oQ4e-MTP](2026-12-03-qwen4-35b-a3b.md) records the release architecture, quantization choices, lossless repacking, model-bound feature checks, natural-text agreement, worker performance, numerical isolation and release verification.
+
 [Look up research and speed changes by model](../MODEL_RESEARCH.md), including benchmark comparisons and branch-only attempts. The [source index](source-index.md) groups individual reports by family and topic.
 
 - [20261202-LILYSQ4-01–05, LILYPREFILL-01–03, and LILYINT8-01–02 · Lily SQ4 and INT8 prefill](../benchmarks/2026-12-02-lily-sq4-and-int8-prefill.md) records the isolated SQ4 gain, the rejected decode and hybrid paths, exact packed tile controls, the stock 4K stage profile, and the slower stock-Q4 INT8 activation path. Keep stock on the measured M5 Max setup.

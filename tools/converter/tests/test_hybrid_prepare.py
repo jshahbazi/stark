@@ -87,6 +87,53 @@ def test_metadata_keeps_architecture_and_unions_checkpoint_stops(tmp_path):
     assert receipt["weights_source"]["revision"] == hybrid.SOURCES["glm53-q2"]["weights_revision"]
 
 
+def test_qwen4_cli_prepares_the_catalog_choice_with_separate_pinned_metadata(tmp_path, monkeypatch, capsys):
+    from stark_convert import qwen4_oq4e
+    from stark_convert.model_catalog import family_catalog
+    from stark_convert.native_catalog import source_choice
+
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    (item,) = family_catalog("qwen4_moe")["items"]
+    choice = source_choice("qwen4_moe", item)
+    assert choice == qwen4_oq4e.CHOICE
+    source = hybrid.SOURCES[choice]
+    monkeypatch.setitem(source, "weight_bytes", len(qwen4_oq4e.SHARDS))
+    downloads = []
+
+    def download(repo, *, revision, allow_patterns, local_dir, **_):
+        downloads.append((repo, revision, allow_patterns, local_dir))
+        for filename in allow_patterns:
+            path = local_dir / filename
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"x")
+
+    def prepare(raw, output, *, tokenizer_dir, progress):
+        assert raw == downloads[0][3]
+        assert tokenizer_dir == raw / "qwen4-metadata" == downloads[1][3]
+        assert (raw / "config.json").is_file()
+        assert (tokenizer_dir / "tokenizer-compat/chat_template.jinja").is_file()
+        output.mkdir()
+        (output / "config.json").write_text('{"model_type":"qwen4_moe"}')
+        return {"artifact_mode": "vision-language", "weight_bytes": 2 * source["weight_bytes"]}
+
+    monkeypatch.setattr(hybrid, "snapshot_download", download)
+    monkeypatch.setattr(qwen4_oq4e, "prepare", prepare)
+    output = tmp_path / "model"
+    assert hybrid.main([choice, "--output", str(output), "--offline"]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "artifact_mode": "vision-language",
+        "weight_bytes": 2 * source["weight_bytes"],
+        "status": "prepared",
+    }
+    assert [entry[:3] for entry in downloads] == [
+        (source["weights_repo"], source["weights_revision"], source["weights_patterns"]),
+        (source["metadata_repo"], source["metadata_revision"], source["metadata_patterns"]),
+    ]
+    assert not output.with_name("model.native-download").exists()
+    with pytest.raises(ValueError, match="requires vision-language"):
+        hybrid.prepare(choice, tmp_path / "text-model", offline=True, artifact_mode="text")
+
+
 def test_metadata_rejects_changed_architecture_and_invalid_stops(tmp_path):
     metadata(tmp_path, "qwen3_5")
     with pytest.raises(ValueError, match="architecture"):

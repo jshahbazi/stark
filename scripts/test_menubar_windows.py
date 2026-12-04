@@ -341,6 +341,59 @@ func exerciseRunningModelNameLayout() -> Bool {
     return model.displayName == name && naturalWidth > 0 && naturalWidth <= 256
 }
 
+@MainActor
+enum ModelQuantizationLayoutProbe {
+    static var bounds = NSView()
+}
+
+@MainActor
+func exerciseQwen4QuantizationLayout() -> Bool {
+    _ = NSApplication.shared
+    let suite = "stark.qwen4-quantization-window-test." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    let credentials = APICredentialStore(service: suite, storage: ForbiddenWindowCredentialStorage())
+    let engine = EngineController(apiCredentials: credentials, apiDefaults: defaults)
+    defer { engine.desktopConnections.shutdown(); defaults.removePersistentDomain(forName: suite) }
+    let name = "MLX Community oQ4e-MTP"
+    let display = InstalledModelDisplay([
+        "schema_version": 1, "group_id": "repo:mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
+        "group_name": "Qwen4-35B-A3B", "family_id": "qwen4_moe",
+        "quantization": "oQ4e MLX affine 4/6/8-bit", "quantization_name": name
+    ])!
+    let model = InstalledModel(id: "fixture-qwen4", name: "qwen4-35b-a3b-oq4e-mtp",
+        path: "/private/fixture-qwen4", apiID: "qwen4-35b-a3b-oq4e-mtp", display: display, artifactMode: .visionLanguage)
+    engine.models = [model]
+    engine.loadedID = model.id; engine.selectedID = model.id; engine.state = "ready"
+    let natural = NSHostingView(rootView: Text(name).font(.caption).fixedSize()).fittingSize
+    guard engine.headerModelSubtitle == name, natural.width > 0, natural.height > 0 else { return false }
+
+    func fits<Content: View>(_ view: Content, width: CGFloat, height: CGFloat) -> Bool {
+        ModelQuantizationLayoutProbe.bounds = NSView()
+        let host = NSHostingView(rootView: view)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.setContentSize(NSSize(width: width, height: height))
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+        host.layoutSubtreeIfNeeded()
+        let probe = ModelQuantizationLayoutProbe.bounds
+        guard probe.isDescendant(of: host) else { return false }
+        let bounds = probe.convert(probe.bounds, to: host)
+        return bounds.width >= natural.width - 1 && abs(bounds.height - natural.height) <= 1 &&
+            bounds.minX >= 0 && bounds.maxX <= width && bounds.minY >= 0 && bounds.maxY <= height
+    }
+
+    let updater = AppUpdateController(installed: "0.0.0", restorePreviousFailure: false)
+    let navigation = ModelManagementState()
+    navigation.tab = .installed
+    return fits(MenuView(engine: engine, updater: updater, manage: {}, console: {}, connection: {}), width: 350, height: 420) &&
+        fits(PlaygroundView(engine: engine, connection: {}, manage: {}), width: 500, height: 720) &&
+        fits(ModelsView(engine: engine, navigation: navigation, onDone: {}, onRun: { _ in }), width: 640, height: 580)
+}
+
 extension EngineController {
     func configureCatalogWindowFixture(_ report: [String: Any]) {
         catalog = FamilyModelCatalog(report)
@@ -689,6 +742,7 @@ struct WindowChecks {
         case "model-search-submit": exit(exerciseModelSearchSubmit() ? 0 : 1)
         case "catalog-family": exit(exerciseCatalogFamilyLayout() ? 0 : 1)
         case "running-model-name": exit(exerciseRunningModelNameLayout() ? 0 : 1)
+        case "qwen4-quantization-name": exit(exerciseQwen4QuantizationLayout() ? 0 : 1)
         default: exit(2)
         }
     }
@@ -816,6 +870,11 @@ class WindowLifecycleTests(unittest.TestCase):
         source = source.replace(family_reset, ".onAppear { }").replace(
             models_declaration, models_declaration + "\n    let windowFixtureBoundsProbe = NSView()"
         ).replace(models_frame, "}.background(CatalogPickerBoundsProbe(view: windowFixtureBoundsProbe)).padding(24).frame(width: 640, height: 580)")
+        quantization_caption = "Text(name).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)"
+        if source.count(quantization_caption) != 1:
+            raise RuntimeError("quantization_caption_fixture_source_boundary_invalid")
+        source = source.replace(quantization_caption, quantization_caption
+                                + ".background(CatalogPickerBoundsProbe(view: ModelQuantizationLayoutProbe.bounds))")
         main.write_text(source.split(BOUNDARY, 1)[0] + DRIVER)
 
         # Bind the existing disclosure only in this disposable source copy, so
@@ -957,6 +1016,9 @@ class WindowLifecycleTests(unittest.TestCase):
 
     def test_menu_running_model_name_fits_without_variant_metadata(self):
         self.run_check("running-model-name")
+
+    def test_qwen4_quantization_name_fits_the_menu_playground_and_installed_row(self):
+        self.run_check("qwen4-quantization-name")
 
 
 if __name__ == "__main__":

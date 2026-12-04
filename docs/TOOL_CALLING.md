@@ -9,6 +9,7 @@ it does not prove that every checkpoint using it chooses tools reliably.
 
 | Supported family or path | Tool protocol in Stark | Boundary |
 | --- | --- | --- |
+| Qwen4-35B-A3B, pinned MLX Community oQ4e-MTP | `qwen4-xml-v1` with Qwen's structured encoder | Tool frames require their dedicated token IDs. The local API exercised blocking, streaming, two parallel typed calls, and tool-result history. [Model-bound checks](model-experiments/2026-12-03-qwen4-35b-a3b.md) |
 | Qwen2 dense, including matching Qwen2.5 Instruct/Coder templates | Hermes JSON, `qwen3-hermes-v1` | The reviewed Qwen2.5 program is admitted; other Qwen2 templates need review. Model-bound qualification of the newly admitted program is pending. |
 | Qwen3 dense | Hermes JSON, `qwen3-hermes-v1` | The reviewed programs and syntax-equivalent programs are admitted. Pinned Qwen3-32B BF16 passed native call/result checks and 14/17 HTTP checks at 32K; exact plain-text response checks failed, so its full workflow remains partially qualified. |
 | Qwen3.5 dense and compatible dense/distill artifacts, including JevK5 | Qwen XML, selected by the exact template | The matching JevK5 and official Qwen3.5-4B programs use `qwen35-xml-v1`; other reviewed programs can select `qwen38-xml-v1`. Tools cannot be combined with images in one request. |

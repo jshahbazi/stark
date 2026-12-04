@@ -1,0 +1,177 @@
+diff --git a/src/bench/index.ts b/src/bench/index.ts
+index 7a1d380..261e0ff 100644
+--- a/src/bench/index.ts
++++ b/src/bench/index.ts
+@@ -1,3 +1,4 @@
++import { createHash } from "node:crypto";
+ import { tryParseJson } from "../core/assert";
+ import { machineInfo } from "../core/machine";
+ import {
+@@ -303,7 +304,7 @@ const buildArchive = (fillerBytes: number): string =>
+  * the lead-in sits at the very start of the prompt and is unique per process
+  * (timestamp tag) and per request (sequence number).
+  */
+-const CACHE_BUST_TAG = Date.now().toString(36);
++const CACHE_BUST_TAG = process.env.LLMPROBE_INKLING_LOCAL_CACHE_TAG ?? Date.now().toString(36);
+ let cacheBustSeq = 0;
+ const cacheBust = (text: string): string =>
+   `[probe ${CACHE_BUST_TAG}-${(cacheBustSeq++).toString(36)}] ${text}`;
+@@ -329,6 +330,8 @@ interface RunSample {
+   streamCoalesced: boolean;
+   /** The delivery-rate caveat when `streamCoalesced`, else null. */
+   streamNote: string | null;
++  localFinishReason?: string | null;
++  localInputSha256?: string;
+   /** Why the run produced nothing — engine error or timeout, verbatim. */
+   error?: string;
+ }
+@@ -350,6 +353,25 @@ const failedSample = (error: string): RunSample => ({
+   error,
+ });
+ 
++function localReceipt(label: string, sample: RunSample, warmup = false): void {
++  if (process.env.LLMPROBE_INKLING_LOCAL_TELEMETRY !== "1") return;
++  process.stderr.write("[inkling-bench-sample] " + JSON.stringify({
++    label, warmup,
++    failed: sample.error !== undefined,
++    inputTokens: sample.inputTokens,
++    outputTokens: sample.outputTokens,
++    cachedInputTokens: sample.cachedInputTokens,
++    ttftMs: sample.ttftMs,
++    wallMs: sample.wallMs,
++    decodeTokPerSec: sample.decodeTokPerSec,
++    prefillTokPerSec: sample.prefillTokPerSec,
++    tokensPerStep: sample.stepProfile.tokensPerStep,
++    streamCoalesced: sample.streamCoalesced,
++    finishReason: sample.localFinishReason ?? null,
++    inputUtf8Sha256: sample.localInputSha256,
++  }) + "\n");
++}
++
+ /** Pull the human part out of an error body: `{"error":{"message":...}}` etc. */
+ function errorFromBody(status: number, raw: string): string {
+   const parsed = tryParseJson(raw.trim());
+@@ -479,6 +501,12 @@ async function timedRun(
+     stepProfile: analyzeStepProfile(textFrameTimes, reply.usage.outputTokens),
+     streamCoalesced: delivery.coalesced,
+     streamNote: delivery.note,
++    localFinishReason: [
++      "length", "stop", "max_tokens", "stop_sequence", "max_output_tokens", "end_turn",
++    ].includes(reply.finishReason ?? "") ? reply.finishReason : null,
++    localInputSha256: process.env.LLMPROBE_INKLING_LOCAL_CODING_CONTROL === "1" && typeof text === "string"
++      ? createHash("sha256").update(text, "utf8").digest("hex")
++      : undefined,
+   };
+ }
+ 
+@@ -508,7 +536,8 @@ async function measure(
+ ): Promise<RunSample[]> {
+   // Reported after each run rather than before it, because the number is the
+   // point: a bare "decode 2/3" says only that something is happening.
+-  const report = (run: RunSample, tag: string, warmup: boolean): void =>
++  const report = (run: RunSample, tag: string, warmup: boolean): void => {
++    localReceipt(`${label} ${tag}`, run, warmup);
+     onSample?.({
+       label: `${label} ${tag}`,
+       value: run[metric],
+@@ -516,6 +545,7 @@ async function measure(
+       warmup,
+       error: run.error,
+     });
++  };
+ 
+   // Busted per call: these scenarios send the same text K+1 times, and the
+   // warmup alone would otherwise serve every measured run from a warm KV. The
+@@ -680,13 +710,16 @@ async function contextScaling(
+ 
+       onProgress?.(`${label}${nth}`);
+       const baseline = await ask(CODE_INSTRUCTION);
++      localReceipt(`${label}${nth}`, baseline);
+       novel.push(baseline);
+       // A rung the engine cannot answer at all gets no speculation probe: the
+       // ceiling run would only fail the same way, slowly.
+       if (baseline.error !== undefined) break;
+ 
+       onProgress?.(`${label} ceiling${nth}`);
+-      counting.push(await ask(COUNT_INSTRUCTION));
++      const ceiling = await ask(COUNT_INSTRUCTION);
++      localReceipt(`${label} ceiling${nth}`, ceiling);
++      counting.push(ceiling);
+     }
+ 
+     const ok = novel.filter((s) => s.error === undefined);
+@@ -877,6 +910,7 @@ async function unseenPrefill(
+       cacheBust(text) + OK_INSTRUCTION,
+       PREFILL_TOKENS,
+     );
++    localReceipt(`unseen prefill ${i + 1}/${k}`, sample);
+     samples.push(sample);
+     onSample?.({
+       label: `unseen prefill ${i + 1}/${k}`,
+@@ -1035,6 +1069,29 @@ export async function runBenchmark(
+   const surface = outerCtx.evalSurface;
+   if (!surface) return null;
+ 
++  if (process.env.LLMPROBE_INKLING_LOCAL_CODING_CONTROL === "1") {
++    // Use the main benchmark's coding message tags while skipping its length override.
++    cacheBustSeq += 1;
++    const samples = await measure(outerCtx, surface, DECODE_PROMPT, DECODE_TOKENS, "decodeTokPerSec", onSample, "decode");
++    return {
++      decodeTokPerSec: pick(samples, "decodeTokPerSec"),
++      streamCaveat: samples.some((sample) => sample.streamCoalesced)
++        ? "Coalescing-adjusted client delivery rate" : null,
++      decodeLengthNote: "Coding control honors checkpoint EOS under the 192-token cap.",
++      runsNote: "Coding control only",
++      reasoningNote: reasoningNoteFor(outerCtx.config),
++      ttftMs: pick(samples, "ttftMs"),
++      prefillTokPerSec: null,
++      prefillPromptTokens: null,
++      speculative: null,
++      prefixCache: null,
++      batching: null,
++      loadDrift: null,
++      machine: machineInfo(),
++      contextScaling: null,
++    };
++  }
++
+   // Can the engine be made to generate to exactly the cap? A model that stops
+   // at 40 tokens and one that runs to 192 are otherwise compared on different
+   // amounts of work, with the short one paying a larger share of fixed
+@@ -1053,6 +1110,7 @@ export async function runBenchmark(
+     DECODE_TOKENS,
+     EXACT_LENGTH,
+   );
++  localReceipt("decode length probe", lengthProbe, true);
+   onSample?.({
+     label: "decode length probe",
+     value: lengthProbe.decodeTokPerSec,
+@@ -1122,6 +1180,9 @@ export async function runBenchmark(
+     (s) => s.error !== undefined || echoedPassage(s.text),
+   );
+   const offScript = echoRuns.length - predictable.length;
++  for (const [i, run] of echoRuns.entries()) {
++    if (predictable.includes(run)) localReceipt(`spec:predictable included ${i + 1}`, run);
++  }
+   const novel = await measure(
+     ctx,
+     surface,
+@@ -1196,15 +1257,15 @@ export async function runBenchmark(
+   for (let i = 0; i < k; i += 1) {
+     // Same mode as the opening decode scenario, or the drift comparison would
+     // compare different workloads.
+-    drifted.push(
+-      await timedRun(
++    const drift = await timedRun(
+         ctx,
+         surface,
+         cacheBust(DECODE_PROMPT),
+         DECODE_TOKENS,
+         decodeExtra,
+-      ),
+     );
++    localReceipt(`sustained decode ${i + 1}/${k}`, drift);
++    drifted.push(drift);
+   }
+   const firstDecode = decodeStat?.median ?? null;
+   const lastDecode = pick(drifted, "decodeTokPerSec")?.median ?? null;

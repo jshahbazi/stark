@@ -207,6 +207,16 @@ return 400 `invalid_request`. Unsupported enable requests return 400
 also applies to streaming. Selection is snapshotted when a request joins the
 queue, and model changes still fence queued requests.
 
+On Qwen4-35B-A3B oQ4e-MTP with batch admission, the worker may use shared
+target decode for overlapping eligible greedy text requests with `mtp` omitted.
+A solo request with drafting enabled keeps its two-draft default. Explicit
+`mtp: true`, stochastic sampling and a reusable primary prefix use the existing
+request path. Explicit `mtp: false` allows shared target decode when eligible
+requests overlap. There is no minimum prompt length for sharing a decode step.
+The worker uses the eligible rows available at that step, up to its admitted
+width. If the shared decoder fails, affected requests can be retried on the
+remaining independent lanes and health reports zero batch rows.
+
 Current MTP operations are text-only. Image requests default to MTP off,
 preserving the model's text preference; an explicit `mtp: true` with an image
 returns 400 `mtp_not_supported`. Exact sampling and stored quantization remain
@@ -321,9 +331,9 @@ tool calls private until that validation completes.
 
 ## Limits, queueing and cancellation
 
-- The server accepts at most 16 concurrent connections. Excess connections receive a bare 429 with `Retry-After: 1` and no `X-Request-Id` header.
+- Desktop accepts at most 26 concurrent API connections, including active requests, queued requests and calls such as health checks. Excess connections receive a bare 429 with `Retry-After: 1` and no `X-Request-Id` header.
 - Up to eight additional chat or Decision requests can wait in FIFO order. A ninth waiting request receives 429 `queue_full`. A request still queued after 600 seconds receives 429 `queue_timeout`.
-- Desktop generation can serve up to four active text requests on one worker when the loaded backend admits independent request state. The slots share model weights. Hy4 Sushi STQ, native language and vision-language decoders, Lily, Flint, and Ripple can advertise additional slots. Unsupported backends and Decision requests run one at a time. Image requests run exclusively on the image-enabled primary slot. Health reports `worker_slots` for the configured context and `running_requests` for admitted API requests.
+- Desktop generation can serve up to 16 active text requests on one worker for Qwen4-35B-A3B oQ4e-MTP when the backend admits the request state. Other supported backends can admit up to four active requests. The slots share model weights. Unsupported backends and Decision requests run one at a time. Image requests run exclusively on the image-enabled primary slot. Health reports `worker_slots` for the configured context, `running_requests` for admitted API requests and `qwen4_batch_rows` for the worker's admitted Qwen4 batch capacity. A zero batch capacity indicates no active support for this route. [Shared generation slots](GENERATION_SLOTS.md)
 - The 300-second inactivity timer starts after body parsing, pauses during the FIFO wait and starts fresh when the request gets the worker. Validated native chat progress renews it, including progress during prefill. An active chat request can run longer than five minutes. A stalled request returns 504 `request_timeout`.
 - The handler polls the client connection every 50 ms while a request runs. A disconnected or timed-out queued request is removed and leaves the loaded model available. Cancelling or timing out a running chat request follows the chat worker's cancellation behavior. Cancelling or timing out a running Decision request terminates and reaps the native Decider worker; the model must be run again before another decision. When a response can still be written, cancellation returns 499 `request_cancelled`.
 - Stopping or changing the model in Stark fences waiting and running requests with 503 `model_changed`.

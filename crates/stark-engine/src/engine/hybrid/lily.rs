@@ -13,20 +13,21 @@ use std::{collections::VecDeque, path::Path, sync::Arc, time::Instant};
 
 use stark_lily_core::{
     engine::{DecodeStateApi, Draw, ScratchApi, SnapshotApi, VisionMode},
-    kernels::{
-        attention::{KvFormat, MAX_SEQ},
-        sample::SamplingParams,
-    },
+    kernels::{attention::MAX_SEQ, sample::SamplingParams},
     metal::{EncodedPass, MetalContext, PendingPass, gpu_busy_ns, stage_profile},
     qwen4exp::{
-        DecodeState, HostVerification, ImageEmbeds, ImageSpan, NgramStorage, Qwen4ExpModel, Scratch, VisionInput,
+        BatchDecodeRow, BatchDecodeState, DecodeState, HostVerification, ImageEmbeds, ImageSpan, NgramStorage,
+        Qwen4ExpModel, Scratch, VisionInput,
         config::Qwen4ExpConfig,
         model::{SharedTextWeights, Snapshot},
         positions_for_prompt,
     },
 };
 
-use super::{Error, MtpSampler, MtpStats, Result, profile};
+use super::{Error, MtpSampler, MtpStats, Qwen4BatchDecode, Result, profile};
+
+#[path = "lily_batch_validation.rs"]
+pub(super) mod batch_validation;
 
 const INITIAL_CONTEXT_CAPACITY: usize = 16_384;
 const AUXILIARY_INITIAL_CONTEXT: usize = 256;
@@ -338,6 +339,11 @@ impl LilyModel {
         self.model.shared_text_weights()
     }
 
+    pub(super) fn qwen4_batch_weights(&self) -> Option<(SharedTextWeights, usize)> {
+        let scratch = self.model.shared_batch_scratch_bytes(&self.context)?;
+        Some((self.shared_text_weights(), scratch))
+    }
+
     pub(super) fn from_shared_weights(weights: SharedTextWeights) -> Result<Self> {
         let (context, model) = weights.into_model().map_err(|_| Error::Invalid("mixed precision shared weights"))?;
         Self::from_model(context, model, AUXILIARY_INITIAL_CONTEXT)
@@ -348,6 +354,14 @@ impl LilyModel {
         input_tokens: u32,
     ) -> Option<usize> {
         self.model.request_memory_bytes(&self.context, input_tokens as usize, input_tokens as usize)
+    }
+
+    pub(super) fn auxiliary_bootstrap_bytes(&self) -> Option<usize> {
+        // Use the same logical capacity as from_shared_weights. The vendor
+        // inventory rounds physical cache allocations and includes the
+        // resident head and workspace for a cold prompt at this capacity.
+        let capacity = self.max_context.min(AUXILIARY_INITIAL_CONTEXT);
+        self.model.request_memory_bytes(&self.context, capacity, capacity)
     }
 
     fn from_model(
@@ -361,13 +375,8 @@ impl LilyModel {
         if vocab_size == 0 || vocab_size > 1_000_000 || max_context == 0 || max_context > MAX_SEQ {
             return Err(Error::Invalid("mixed precision model geometry"));
         }
-        // Match the pinned upstream fast path explicitly; do not depend on
-        // an upstream default when qualifying this mixed-precision policy.
-        model.set_kv_format(if model.config.official_mlx_rounding() {
-            KvFormat::Q8Affine64
-        } else {
-            KvFormat::Q8
-        });
+        // Set the artifact policy before allocating lane state and scratch.
+        model.set_kv_format(model.default_worker_kv_format());
         model.set_mtp_enabled(false).map_err(|_| Error::Invalid("MTP initialization failed"))?;
         let state = model
             .new_state(&context, initial_capacity)
@@ -585,7 +594,13 @@ impl LilyModel {
     ) -> Option<usize> {
         let capacity =
             planned_context_capacity(self.scratch_capacity, context_tokens as usize, self.max_context).ok()?;
-        self.model.additional_request_memory_bytes(&self.context, capacity, input_tokens as usize, &self.scratch)
+        self.model.additional_request_memory_bytes(
+            &self.context,
+            capacity,
+            input_tokens as usize,
+            self.scratch_capacity,
+            &self.scratch,
+        )
     }
 
     pub(crate) fn image_request_memory_bytes(
@@ -612,7 +627,7 @@ impl LilyModel {
     }
 
     pub fn mtp_capabilities(&self) -> Option<super::MtpCapabilities> {
-        let max_drafts = self.model.max_drafts();
+        let max_drafts = self.model.max_host_drafts();
         (max_drafts > 0).then(|| super::MtpCapabilities {
             max_drafts,
             recommended_drafts: 2.min(max_drafts),
@@ -621,8 +636,18 @@ impl LilyModel {
         })
     }
 
+    pub fn default_mtp_drafts(&self) -> u32 {
+        if self.model.config.qwen4_moe() && self.supports_mtp() {
+            2
+        } else {
+            0
+        }
+    }
+
     pub fn mtp_verification(&self) -> &'static str {
-        if self.model.config.official_mlx_rounding() {
+        if self.model.config.qwen4_moe() {
+            "qwen4-batched-decode-exact-v1"
+        } else if self.model.config.official_mlx_rounding() {
             "batched-affine-decode-exact-v1"
         } else {
             "batched-decode-exact-v1"
@@ -837,9 +862,10 @@ impl LilyModel {
         if self.is_fenced() {
             return Err(Error::Invalid("mixed precision context requires reload"));
         }
-        self.scratch.release_prefill_and_verify();
         let minimum = self.max_context.min(AUXILIARY_INITIAL_CONTEXT);
-        if self.scratch_capacity > minimum {
+        let replacing_scratch = self.scratch_capacity > minimum;
+        self.scratch.release_auxiliary_workspace(replacing_scratch);
+        if replacing_scratch {
             let state = self
                 .model
                 .new_state(&self.context, minimum)
@@ -1008,6 +1034,7 @@ impl LilyModel {
             stopped: false,
             current: None,
             ahead: None,
+            restage: false,
         })
     }
 
@@ -1709,6 +1736,7 @@ pub struct GreedyDecode<'a> {
     stopped: bool,
     current: Option<Submitted<'a>>,
     ahead: Option<EncodedNext<'a>>,
+    restage: bool,
 }
 
 impl<'a> GreedyDecode<'a> {
@@ -1813,15 +1841,39 @@ impl<'a> GreedyDecode<'a> {
         Ok((token, current.output_slot))
     }
 
-    fn next_draw(&mut self) -> Result<u32> {
+    fn next_draw(
+        &mut self,
+        batch: Option<&mut dyn Qwen4BatchDecode>,
+    ) -> Result<u32> {
+        let wants_row = batch.as_ref().is_some_and(|batch| batch.wants_row());
         if self.current.is_none() {
+            if let Some(batch) = batch.filter(|_| wants_row) {
+                return self.next_batch_draw(batch);
+            }
+            if self.restage {
+                self.scratch
+                    .next_token
+                    .view(self.start.slot, &[1])
+                    .and_then(|slot| slot.write_bytes(&self.start.token.to_le_bytes()))
+                    .map_err(|_| Error::Invalid("Qwen4 serial resume token staging"))?;
+                self.restage = false;
+            }
             let next = self.encode(self.start.slot)?;
             self.submit(next, self.start.token)?;
             self.encode_ahead()?;
         }
         let (token, output_slot) = self.finish_current()?;
+        self.start = GreedyReadout {
+            token,
+            slot: output_slot,
+            position: self.state.pos,
+        };
         self.produced += 1;
-        if self.produced < self.remaining {
+        if wants_row {
+            // Only the draw we just read was committed. Release the unused
+            // encoding before another queue borrows the sequence state.
+            self.ahead = None;
+        } else if self.produced < self.remaining {
             let next = self.ahead.take().ok_or(Error::Invalid("mixed precision greedy encoding missing"))?;
             if next.input_slot != output_slot {
                 return Err(Error::Invalid("mixed precision greedy input slot"));
@@ -1834,6 +1886,36 @@ impl<'a> GreedyDecode<'a> {
         Ok(token)
     }
 
+    fn next_batch_draw(
+        &mut self,
+        batch: &mut dyn Qwen4BatchDecode,
+    ) -> Result<u32> {
+        // No committed or parked pass remains: the synchronous initial draw
+        // has returned, or the latest solo pass was drained before handoff.
+        let state = unsafe { BatchDecodeState::take(self.context, self.state) }
+            .map_err(|_| Error::Invalid("Qwen4 shared decode state handoff"))?;
+        let row = BatchDecodeRow {
+            state,
+            token: self.start.token,
+        };
+        let (row, draw) = batch.decode_row(row).ok_or(Error::Invalid("Qwen4 shared decode state lost"))?;
+        row.state
+            .restore(self.context, self.state)
+            .map_err(|_| Error::Invalid("Qwen4 shared decode state returned to the wrong lane"))?;
+        let token = draw?;
+        if token as usize >= self.vocab_size {
+            return Err(Error::BatchDecode);
+        }
+        self.start = GreedyReadout {
+            token,
+            slot: self.start.slot,
+            position: self.state.pos,
+        };
+        self.restage = true;
+        self.produced += 1;
+        Ok(token)
+    }
+
     fn drain(&mut self) {
         // Unsubmitted work may reference the current output slot, whose ID
         // is not known yet. Discard it before awaiting the submitted pass.
@@ -1842,22 +1924,28 @@ impl<'a> GreedyDecode<'a> {
             *self.usable = false;
         }
     }
+    pub(super) fn next_controlled(
+        &mut self,
+        batch: Option<&mut dyn Qwen4BatchDecode>,
+    ) -> Option<Result<u32>> {
+        if self.stopped || self.produced >= self.remaining {
+            return None;
+        }
+        let result = self.next_draw(batch);
+        if let Err(error) = &result {
+            self.stopped = true;
+            *self.usable &= matches!(error, Error::BatchDecode);
+            self.drain();
+        }
+        Some(result)
+    }
 }
 
 impl Iterator for GreedyDecode<'_> {
     type Item = Result<u32>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.stopped || self.produced >= self.remaining {
-            return None;
-        }
-        let result = self.next_draw();
-        if result.is_err() {
-            self.stopped = true;
-            *self.usable = false;
-            self.drain();
-        }
-        Some(result)
+        self.next_controlled(None)
     }
 }
 
@@ -2194,6 +2282,7 @@ mod tests {
     fn private_checkpoint_mtp_verify_and_rollback_match_serial() {
         let path = std::env::var_os("STARK_TEST_MODEL_PATH").expect("private model fixture path");
         let path = Path::new(&path);
+        let images = std::env::var_os("STARK_TEST_MTP_WITH_IMAGES").is_some();
         let tokenizer = tokenizers::Tokenizer::from_file(path.join("tokenizer.json"))
             .unwrap_or_else(|_| panic!("private model tokenizer failed"));
         let input = tokenizer
@@ -2202,8 +2291,16 @@ mod tests {
             .get_ids()
             .to_vec();
         assert!(!input.is_empty());
-        let mut model = LilyModel::load_with_mtp(path, true).unwrap();
+        let mut model = LilyModel::load_with_options(path, true, images).unwrap();
         assert!(model.supports_mtp());
+        assert_eq!(model.supports_images(), images);
+        let max_drafts = model.mtp_capabilities().unwrap().max_drafts;
+        let max_rows = max_drafts + 1;
+        if model.model.config.qwen4_moe() {
+            assert_eq!((model.default_mtp_drafts(), max_drafts), (2, 4));
+        } else {
+            assert_eq!((model.default_mtp_drafts(), max_drafts), (0, 3));
+        }
         let prefill = |model: &mut LilyModel| {
             model.reset();
             model.set_mtp_enabled(true).unwrap();
@@ -2229,14 +2326,14 @@ mod tests {
         let first = argmax(&first_logits);
         let mut tokens = vec![first];
         let mut serial = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..max_rows {
             let logits = model.step(*tokens.last().unwrap()).unwrap();
             tokens.push(argmax(&logits));
             serial.push(logits);
         }
         let _ = prefill(&mut model);
         let mut host_serial = Vec::new();
-        for &token in &tokens[..4] {
+        for &token in &tokens[..max_rows] {
             let verified = model
                 .model
                 .verify_host_batched(&model.context, &mut model.state, &mut model.scratch, token, &[])
@@ -2302,7 +2399,7 @@ mod tests {
                 }
             }
         };
-        for width in 1..=4 {
+        for width in 1..=max_rows {
             for accepted in 0..width {
                 let _ = prefill(&mut model);
                 let verified = model
@@ -2357,14 +2454,14 @@ mod tests {
                     .unwrap_or_else(|| logits.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0 as u32))
             }
         }
-        for pulled in 0..=4 {
+        for pulled in 0..=max_rows {
             let logits = prefill(&mut model);
             let first = argmax(&logits);
             let calls = std::rc::Rc::new(std::cell::Cell::new(0));
             let mut sampler = AcceptSampler {
                 calls: calls.clone(),
             };
-            let mut stream = model.mtp_decode(first, 5, 3, &mut sampler).unwrap();
+            let mut stream = model.mtp_decode(first, max_rows + 1, max_drafts, &mut sampler).unwrap();
             let mut outputs = Vec::new();
             for _ in 0..pulled {
                 outputs.push(stream.next().unwrap().unwrap());
@@ -2467,7 +2564,7 @@ mod tests {
                 Ok(())
             }
         }
-        for drafts in 1..=3 {
+        for drafts in 1..=max_drafts {
             for pulled in [0usize, 1, 2, 5, 8] {
                 let mut runs = Vec::new();
                 for device in [false, true] {
@@ -2521,14 +2618,15 @@ mod tests {
             let logits = long_prefill(&mut model);
             let fixed = argmax(&logits);
             let mut expected = Vec::new();
-            for _ in 0..5 {
+            for _ in 0..=max_rows {
                 expected.push(model.step(fixed).unwrap());
             }
-            for accepted in [0usize, 3] {
+            let drafts = vec![fixed; max_drafts];
+            for accepted in [0usize, max_drafts] {
                 let _ = long_prefill(&mut model);
                 let verified = model
                     .model
-                    .verify_host_batched(&model.context, &mut model.state, &mut model.scratch, fixed, &[fixed; 3])
+                    .verify_host_batched(&model.context, &mut model.state, &mut model.scratch, fixed, &drafts)
                     .unwrap();
                 for (actual, reference) in verified.logits().unwrap().zip(&expected) {
                     compare(actual, reference, 0);

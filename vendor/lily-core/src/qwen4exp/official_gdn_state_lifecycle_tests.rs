@@ -23,6 +23,7 @@ fn state(
         Tensor::from_f32_as_bf16(ctx, &values, &[C, 3])
     };
     Ok(DecodeState {
+        owner: std::sync::Weak::new(),
         pos: 7,
         rope_delta: 0,
         capacity: 128,

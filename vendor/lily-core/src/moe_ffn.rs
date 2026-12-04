@@ -9,14 +9,19 @@ use anyhow::{Result, ensure};
 use crate::kernels::elementwise::{
     gather_rows_bf16, silu_mul_bf16, silu_mul_rows_bf16, split_cols_bf16,
 };
-use crate::kernels::{moe, quant, skinny};
+use crate::kernels::{moe, official_q8_projection, quant, skinny};
 use crate::metal::{ComputePass, MetalContext};
+use crate::qwen4exp::QWEN4_HOST_VERIFY_ROWS;
 use crate::tensor::{DType, Tensor};
 use crate::weights::{LinearWeights, MoeWeights};
 
 #[cfg(test)]
 #[path = "moe_decode_exact_tests.rs"]
 mod decode_exact_tests;
+
+#[cfg(test)]
+#[path = "qwen4_router_oracle.rs"]
+mod qwen4_router_oracle;
 
 /// The FFN shape a model hands the shared graph.
 #[derive(Clone, Copy, Debug)]
@@ -28,6 +33,8 @@ pub(crate) struct MoeDims {
     pub norm_topk_prob: bool,
     /// Strictly admitted external MLX checkpoint operation-rounding policy.
     pub official_mlx_rounding: bool,
+    /// Use the Qwen4 source router and BF16 expert arithmetic.
+    pub qwen4_source_router: bool,
 }
 
 /// Projects `a` `[m, K]` through an already-stacked weight group as one
@@ -183,7 +190,7 @@ impl MoeScratch {
                 &[1],
                 if dims.official_mlx_rounding { DType::BF16 } else { DType::F32 },
             )?,
-            sigmoid_table: if dims.official_mlx_rounding {
+            sigmoid_table: if dims.official_mlx_rounding || dims.qwen4_source_router {
                 Some(moe::official_moe_sigmoid_table(ctx)?)
             } else {
                 None
@@ -251,6 +258,12 @@ pub(crate) fn prefix_rows(t: &Tensor, m: usize) -> Result<Tensor> {
     t.view(0, &shape)
 }
 
+impl MoeDims {
+    pub(crate) fn decode_exact_rows(&self) -> usize {
+        if self.qwen4_source_router { QWEN4_HOST_VERIFY_ROWS } else { 4 }
+    }
+}
+
 impl PrefillMoeScratch {
     /// Capacity-sized buffers for chunks of up to `m` rows.
     pub fn new(ctx: &MetalContext, dims: &MoeDims, m: usize) -> Result<Self> {
@@ -267,17 +280,18 @@ impl PrefillMoeScratch {
         // Tail chunks have S < E: bounding the partial-tile term by min(E, S)
         // keeps the sentinel share sane on short tails.
         let cap = s_total.div_ceil(alloc_tile.rows()) + e.min(s_total);
+        let exact_rows = m.min(dims.decode_exact_rows());
         Ok(Self {
             router_logits: Tensor::zeros(ctx, &[m, e], bf)?,
             shared_out: Tensor::zeros(ctx, &[m, h], bf)?,
             shared_gate: Tensor::zeros(ctx, &[m], bf)?,
-            sigmoid_table: if dims.official_mlx_rounding {
+            sigmoid_table: if dims.official_mlx_rounding || dims.qwen4_source_router {
                 Some(moe::official_moe_sigmoid_table(ctx)?)
             } else {
                 None
             },
-            decode_router_logits: Tensor::zeros(ctx, &[m.min(4), e], DType::F32)?,
-            decode_shared_gate: Tensor::zeros(ctx, &[m.min(4)], DType::F32)?,
+            decode_router_logits: Tensor::zeros(ctx, &[exact_rows, e], DType::F32)?,
+            decode_shared_gate: Tensor::zeros(ctx, &[exact_rows], DType::F32)?,
             indices: Tensor::zeros(ctx, &[m, k], u32t)?,
             slots: Tensor::zeros(ctx, &[m, k], u32t)?,
             scores: Tensor::zeros(ctx, &[m, k], DType::F32)?,
@@ -328,13 +342,14 @@ impl PrefillMoeScratch {
             let words_per_tile = t.numel() / self.tile_capacity;
             t.view(0, &[cap * words_per_tile])
         };
+        let exact_rows = m.min(self.decode_shared_gate.numel());
         Ok(Self {
             router_logits: prefix_rows(&self.router_logits, m)?,
             shared_out: prefix_rows(&self.shared_out, m)?,
             shared_gate: prefix_rows(&self.shared_gate, m)?,
             sigmoid_table: self.sigmoid_table.clone(),
-            decode_router_logits: prefix_rows(&self.decode_router_logits, m.min(4))?,
-            decode_shared_gate: prefix_rows(&self.decode_shared_gate, m.min(4))?,
+            decode_router_logits: prefix_rows(&self.decode_router_logits, exact_rows)?,
+            decode_shared_gate: prefix_rows(&self.decode_shared_gate, exact_rows)?,
             indices: prefix_rows(&self.indices, m)?,
             slots: prefix_rows(&self.slots, m)?,
             scores: prefix_rows(&self.scores, m)?,
@@ -359,11 +374,8 @@ impl PrefillMoeScratch {
     }
 }
 
-/// The prefill router's projection: `x` `[m, h]` through the router `gate`
-/// into `logits` `[m, E]` (bf16), on the route `project_mat` picks for `m`.
-/// [`prefill_moe`] and the cross-layer prediction log
-/// (`Qwen4ExpModel::enable_expert_prediction`) both route through here and
-/// [`router_select_rows`], so a prediction runs the real router's kernels.
+/// Generic batched router projection from `[m, h]` into BF16 `[m, E]`.
+/// Qwen4 falls back here when its source-shaped projection does not apply.
 pub(crate) fn router_project_rows(
     ctx: &MetalContext,
     pass: &ComputePass<'_>,
@@ -386,6 +398,9 @@ pub(crate) fn router_select_rows(
     indices: &Tensor,
     scores: &Tensor,
 ) -> Result<()> {
+    if dims.qwen4_source_router {
+        return moe::qwen4_router(ctx, pass, logits, indices, scores);
+    }
     if dims.official_mlx_rounding {
         return moe::official_moe_router(
             ctx,
@@ -400,9 +415,7 @@ pub(crate) fn router_select_rows(
     moe::moe_router_topk_rows(ctx, pass, logits, indices, scores, dims.norm_topk_prob)
 }
 
-/// The decode router's projection: one row `x` `[h]` through the router
-/// `gate` into `logits` `[E]` (f32). Shared with the prediction log as
-/// [`router_project_rows`] is.
+/// Generic singleton router projection from `[h]` into F32 `[E]`.
 pub(crate) fn router_project_decode(
     ctx: &MetalContext,
     pass: &ComputePass<'_>,
@@ -423,6 +436,9 @@ pub(crate) fn router_select_decode(
     indices: &Tensor,
     scores: &Tensor,
 ) -> Result<()> {
+    if dims.qwen4_source_router {
+        return moe::qwen4_router(ctx, pass, logits, indices, scores);
+    }
     if dims.official_mlx_rounding {
         return moe::official_moe_router(
             ctx,
@@ -452,15 +468,51 @@ pub(crate) struct PrefillMoeIo<'a> {
     pub dequant: &'a Tensor,
 }
 
-/// The prefill MoE FFN, GPU-resident end to end: router GEMM → per-row
-/// softmax/top-k → then either (grouped route, m > 8) counting sort
-/// (histogram, serial scans, atomic scatter) → GPU-built block map
-/// (sentinel-padded to a readback-free capacity bound) → grouped expert GEMMs
-/// → per-row combine with the gated shared-expert add, or (small-m route, m <= 8)
-/// the two fused small-batch expert kernels (gate + up + SwiGLU over the
-/// union of the routed experts; down + combine + shared add per row), the
-/// batched shape of the decode gathers. No host round-trip and no per-layer
-/// allocations, so the whole chunk stays in one command buffer.
+/// Row layout for the shared dense expert in a batched MoE pass.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SharedExpertRows {
+    Prompt,
+    IndependentDecode,
+}
+
+fn project_qwen4_shared_rows(
+    ctx: &MetalContext,
+    pass: &ComputePass<'_>,
+    weights: &LinearWeights,
+    input: &Tensor,
+    output: &Tensor,
+    dequant: &Tensor,
+    layout: SharedExpertRows,
+) -> Result<bool> {
+    let rows = input.shape()[0];
+    if layout == SharedExpertRows::IndependentDecode || rows == 1 {
+        official_q8_projection::qwen4_shared_decode_rows(
+            ctx, pass, weights, input, output,
+        )?;
+        return Ok(true);
+    }
+    if crate::kernels::qwen4_qmm::qwen4_q8_qmv_nax(ctx, pass, weights, input, output)?
+        || crate::kernels::qwen4_qmm::qwen4_q8_qmm(
+            ctx, pass, weights, input, output, dequant,
+        )?
+    {
+        return Ok(true);
+    }
+    // The BF16 matrix is the fallback for this source NAX shape on M5
+    // devices where the exact split-K dispatch has not been admitted.
+    let source_matrix =
+        (weights.out_features(), weights.in_features(), rows) == (2048, 512, 8);
+    if source_matrix && ctx.apple_gpu_family() == 10 {
+        quant::gemm_quant_bf16_nt(ctx, pass, input, weights, output, dequant)?;
+        return Ok(true);
+    }
+    official_q8_projection::qwen4_shared_prefill_wide_rows(
+        ctx, pass, weights, input, output,
+    )
+}
+
+/// Prefill MoE FFN. Routing runs on the GPU, then either grouped GEMMs or
+/// small-batch expert kernels combine routed outputs with the shared expert.
 pub(crate) fn prefill_moe(
     ctx: &MetalContext,
     pass: &ComputePass<'_>,
@@ -468,6 +520,7 @@ pub(crate) fn prefill_moe(
     moe_w: &MoeWeights,
     io: &PrefillMoeIo<'_>,
     ms: &PrefillMoeScratch,
+    shared_rows: SharedExpertRows,
 ) -> Result<()> {
     let m = io.x.shape()[0];
     let (e, top_k, inter) = (dims.num_experts, dims.top_k, dims.moe_intermediate);
@@ -519,12 +572,46 @@ pub(crate) fn prefill_moe(
     // are encoded alongside the router and the two chains meet at the final
     // gated add.
     let shared = &moe_w.shared;
-    router_project_rows(ctx, pass, &moe_w.gate, io.x, &ms.router_logits, io.dequant)?;
+    if !dims.qwen4_source_router
+        || !moe::qwen4_router_projection(
+            ctx,
+            pass,
+            &moe_w.gate,
+            io.x,
+            &ms.router_logits,
+            shared_rows != SharedExpertRows::Prompt,
+        )?
+    {
+        router_project_rows(
+            ctx,
+            pass,
+            &moe_w.gate,
+            io.x,
+            &ms.router_logits,
+            io.dequant,
+        )?;
+    }
     // The shared expert's gate|up as one stacked GEMM when eligible: its
     // SwiGLU then reads the two halves in place (no split copy).
     let inter_s = io.mlp_gate.numel() / m;
-    let stacked_gu = if dims.official_mlx_rounding {
+    let fits_shared_stack = m * 2 * inter_s <= io.stack.numel();
+    let source_gu = if dims.qwen4_source_router && fits_shared_stack {
+        let stacked = io.stack.view(0, &[m, 2 * inter_s])?;
+        project_qwen4_shared_rows(
+            ctx,
+            pass,
+            &shared.gate_up_proj,
+            io.x,
+            &stacked,
+            io.dequant,
+            shared_rows,
+        )?
+        .then_some(stacked)
+    } else {
         None
+    };
+    let stacked_gu = if source_gu.is_some() || dims.official_mlx_rounding {
+        source_gu
     } else {
         project_stack_fused(
             ctx,
@@ -536,10 +623,38 @@ pub(crate) fn prefill_moe(
         )?
     };
     if stacked_gu.is_none() {
-        project_mat(ctx, pass, io.x, &shared.gate_proj, io.mlp_gate, io.dequant)?;
-        project_mat(ctx, pass, io.x, &shared.up_proj, io.mlp_up, io.dequant)?;
+        for (weights, output) in
+            [(&shared.gate_proj, io.mlp_gate), (&shared.up_proj, io.mlp_up)]
+        {
+            if dims.qwen4_source_router
+                && !fits_shared_stack
+                && project_qwen4_shared_rows(
+                    ctx,
+                    pass,
+                    weights,
+                    io.x,
+                    output,
+                    io.dequant,
+                    shared_rows,
+                )?
+            {
+                continue;
+            }
+            project_mat(ctx, pass, io.x, weights, output, io.dequant)?;
+        }
     }
-    project_mat(ctx, pass, io.x, &moe_w.shared_gate, &ms.shared_gate, io.dequant)?;
+    if dims.qwen4_source_router {
+        official_q8_projection::qwen4_shared_gate_rows(
+            ctx,
+            pass,
+            &moe_w.shared_gate,
+            io.x,
+            &ms.shared_gate,
+            m > 1 && shared_rows == SharedExpertRows::Prompt,
+        )?;
+    } else {
+        project_mat(ctx, pass, io.x, &moe_w.shared_gate, &ms.shared_gate, io.dequant)?;
+    }
     pass.level_barrier(&[
         &ms.router_logits,
         io.stack,
@@ -559,6 +674,12 @@ pub(crate) fn prefill_moe(
                 .ok_or_else(|| anyhow::anyhow!("missing official sigmoid table"))?,
             io.mlp_act,
         )?;
+    } else if dims.qwen4_source_router {
+        let projection = match &stacked_gu {
+            Some(gu) => moe::Qwen4SwiGluInput::Stacked(gu),
+            None => moe::Qwen4SwiGluInput::Separate(io.mlp_gate, io.mlp_up),
+        };
+        moe::qwen4_moe_silu_mul(ctx, pass, projection, io.mlp_act)?;
     } else {
         match &stacked_gu {
             Some(gu) => silu_mul_rows_bf16(ctx, pass, gu, io.mlp_act)?,
@@ -575,8 +696,54 @@ pub(crate) fn prefill_moe(
         }
         None => &ms.indices,
     };
-    project_mat(ctx, pass, io.mlp_act, &shared.down_proj, &ms.shared_out, io.dequant)?;
+    if !dims.qwen4_source_router
+        || !project_qwen4_shared_rows(
+            ctx,
+            pass,
+            &shared.down_proj,
+            io.mlp_act,
+            &ms.shared_out,
+            io.dequant,
+            shared_rows,
+        )?
+    {
+        project_mat(
+            ctx,
+            pass,
+            io.mlp_act,
+            &shared.down_proj,
+            &ms.shared_out,
+            io.dequant,
+        )?;
+    }
 
+    // MLX gather-QMM switches from vector dots to matrix tiles at four
+    // routed pairs per expert (128 prompt rows for 256 experts, top eight).
+    if dims.qwen4_source_router && s_slots < 4 * e {
+        moe::qwen4_gather_gate_up(
+            ctx,
+            pass,
+            &moe_w.expert_gate,
+            &moe_w.expert_up,
+            inter,
+            io.x,
+            slots,
+            &ms.ea,
+        )?;
+        pass.level_barrier(&[&ms.ea, &ms.shared_out])?;
+        return moe::qwen4_gather_down(
+            ctx,
+            pass,
+            &moe_w.expert_down,
+            h,
+            &ms.ea,
+            slots,
+            &ms.scores,
+            &ms.shared_out,
+            &ms.shared_gate,
+            io.out,
+        );
+    }
     let tile = match ms.route {
         quant::MoeRoute::Grouped(tile) => tile,
         quant::MoeRoute::SmallmGemv => {
@@ -697,6 +864,13 @@ pub(crate) fn prefill_moe(
                 .ok_or_else(|| anyhow::anyhow!("missing official sigmoid table"))?,
             &ms.ea,
         )?;
+    } else if dims.qwen4_source_router {
+        moe::qwen4_moe_silu_mul(
+            ctx,
+            pass,
+            moe::Qwen4SwiGluInput::Separate(&ms.eg, &ms.eu),
+            &ms.ea,
+        )?;
     } else {
         silu_mul_bf16(ctx, pass, &ms.eg, &ms.eu, &ms.ea)?;
     }
@@ -736,9 +910,11 @@ pub(crate) fn prefill_moe(
         &ms.shared_gate,
         io.out,
         top_k,
+        dims.qwen4_source_router,
     )
 }
 
+/// The MLX gather-QMV path uses per-vector affine products below 128 prompt rows.
 /// Row-batched MoE with the exact ordinary-decode arithmetic at every
 /// projection, router, SwiGLU and combine boundary. Only addressing and grid
 /// rows change; the original decode kernel bodies provide the calculations.
@@ -781,7 +957,8 @@ pub(crate) fn prefill_moe_decode_exact_with_injection(
     injection: Option<moe::HcInjection<'_>>,
 ) -> Result<bool> {
     let m = io.x.shape()[0];
-    ensure!((1..=4).contains(&m), "decode-exact MoE supports 1..4 rows");
+    let max_rows = dims.decode_exact_rows();
+    ensure!((1..=max_rows).contains(&m), "decode-exact MoE supports 1..={max_rows} rows");
     if dims.official_mlx_rounding {
         ensure!(injection.is_none(), "official exact MoE keeps HC injection separate");
         prefill_moe_official_decode_exact(ctx, pass, dims, w, io, ms)?;
@@ -792,23 +969,77 @@ pub(crate) fn prefill_moe_decode_exact_with_injection(
     let inter = dims.moe_intermediate;
     let shared_inter = w.shared.gate_proj.out_features();
     let shared_gu = io.stack.view(0, &[m, 2 * shared_inter])?;
-    project_mat_decode_exact(ctx, pass, io.x, &w.gate, &ms.decode_router_logits)?;
-    project_mat_decode_exact(ctx, pass, io.x, &w.shared_gate, &ms.decode_shared_gate)?;
-    project_mat_decode_exact(ctx, pass, io.x, &w.shared.gate_up_proj, &shared_gu)?;
+    if !dims.qwen4_source_router
+        || !moe::qwen4_router_projection(
+            ctx,
+            pass,
+            &w.gate,
+            io.x,
+            &ms.decode_router_logits,
+            true,
+        )?
+    {
+        project_mat_decode_exact(ctx, pass, io.x, &w.gate, &ms.decode_router_logits)?;
+    }
+    if dims.qwen4_source_router {
+        official_q8_projection::qwen4_shared_gate_rows(
+            ctx,
+            pass,
+            &w.shared_gate,
+            io.x,
+            &ms.decode_shared_gate,
+            false,
+        )?;
+        official_q8_projection::qwen4_shared_decode_rows(
+            ctx,
+            pass,
+            &w.shared.gate_up_proj,
+            io.x,
+            &shared_gu,
+        )?;
+    } else {
+        project_mat_decode_exact(
+            ctx,
+            pass,
+            io.x,
+            &w.shared_gate,
+            &ms.decode_shared_gate,
+        )?;
+        project_mat_decode_exact(ctx, pass, io.x, &w.shared.gate_up_proj, &shared_gu)?;
+    }
     pass.level_barrier(&[
         &ms.decode_router_logits,
         &ms.decode_shared_gate,
         &shared_gu,
     ])?;
-    moe::moe_router_topk_decode_rows(
-        ctx,
-        pass,
-        &ms.decode_router_logits,
-        &ms.indices,
-        &ms.scores,
-        dims.norm_topk_prob,
-    )?;
-    silu_mul_rows_bf16(ctx, pass, &shared_gu, io.mlp_act)?;
+    if dims.qwen4_source_router {
+        moe::qwen4_router(
+            ctx,
+            pass,
+            &ms.decode_router_logits,
+            &ms.indices,
+            &ms.scores,
+        )?;
+    } else {
+        moe::moe_router_topk_decode_rows(
+            ctx,
+            pass,
+            &ms.decode_router_logits,
+            &ms.indices,
+            &ms.scores,
+            dims.norm_topk_prob,
+        )?;
+    }
+    if dims.qwen4_source_router {
+        moe::qwen4_moe_silu_mul(
+            ctx,
+            pass,
+            moe::Qwen4SwiGluInput::Stacked(&shared_gu),
+            io.mlp_act,
+        )?;
+    } else {
+        silu_mul_rows_bf16(ctx, pass, &shared_gu, io.mlp_act)?;
+    }
     pass.level_barrier(&[&ms.indices, &ms.scores, io.mlp_act])?;
     let slots = match &w.slot_of {
         Some(table) => {
@@ -820,27 +1051,50 @@ pub(crate) fn prefill_moe_decode_exact_with_injection(
         None => &ms.indices,
     };
     pass.profile_stage(crate::metal::stage_profile::Phase::MoeGateUp)?;
-    moe::moe_gate_up_decode_rows(
-        ctx,
-        pass,
-        &w.expert_gate,
-        &w.expert_up,
-        inter,
-        io.x,
-        slots,
-        &ms.ea,
-        top_k,
-    )?;
-    project_mat_decode_exact(
-        ctx,
-        pass,
-        io.mlp_act,
-        &w.shared.down_proj,
-        &ms.shared_out,
-    )?;
+    if dims.qwen4_source_router {
+        moe::qwen4_gather_gate_up(
+            ctx,
+            pass,
+            &w.expert_gate,
+            &w.expert_up,
+            inter,
+            io.x,
+            slots,
+            &ms.ea,
+        )?;
+    } else {
+        moe::moe_gate_up_decode_rows(
+            ctx,
+            pass,
+            &w.expert_gate,
+            &w.expert_up,
+            inter,
+            io.x,
+            slots,
+            &ms.ea,
+            top_k,
+        )?;
+    }
+    if dims.qwen4_source_router {
+        official_q8_projection::qwen4_shared_decode_rows(
+            ctx,
+            pass,
+            &w.shared.down_proj,
+            io.mlp_act,
+            &ms.shared_out,
+        )?;
+    } else {
+        project_mat_decode_exact(
+            ctx,
+            pass,
+            io.mlp_act,
+            &w.shared.down_proj,
+            &ms.shared_out,
+        )?;
+    }
     pass.level_barrier(&[&ms.ea, &ms.shared_out])?;
     pass.profile_stage(crate::metal::stage_profile::Phase::MoeDown)?;
-    if let Some(injection) = injection {
+    if let Some(injection) = injection.filter(|_| !dims.qwen4_source_router) {
         moe::moe_down_combine_inject_decode_rows(
             ctx,
             pass,
@@ -856,6 +1110,21 @@ pub(crate) fn prefill_moe_decode_exact_with_injection(
             injection,
         )?;
         return Ok(true);
+    }
+    if dims.qwen4_source_router {
+        moe::qwen4_gather_down(
+            ctx,
+            pass,
+            &w.expert_down,
+            h,
+            &ms.ea,
+            slots,
+            &ms.scores,
+            &ms.shared_out,
+            &ms.decode_shared_gate,
+            io.out,
+        )?;
+        return Ok(false);
     }
     moe::moe_down_combine_decode_rows(
         ctx,
@@ -1075,13 +1344,47 @@ pub(crate) fn decode_moe(
     }
     pass.profile_stage(crate::metal::stage_profile::Phase::MoeInputProjections)?;
     // Level 0 — everything whose only input is `x`.
-    if !crate::ablate::on(crate::ablate::Group::Router) {
+    if !crate::ablate::on(crate::ablate::Group::Router)
+        && (!dims.qwen4_source_router
+            || !moe::qwen4_router_projection(
+                ctx,
+                pass,
+                &moe_w.gate,
+                io.x,
+                &ms.router_logits,
+                true,
+            )?)
+    {
         router_project_decode(ctx, pass, &moe_w.gate, io.x, &ms.router_logits)?;
     }
     if !crate::ablate::on(crate::ablate::Group::Shared) {
-        quant::gemv_quant(ctx, pass, &shared.gate_up_proj, io.x, io.mlp_gu)?;
-        if !dims.official_mlx_rounding {
-            quant::gemv_quant(ctx, pass, &moe_w.shared_gate, io.x, &ms.shared_gate)?;
+        if dims.qwen4_source_router {
+            official_q8_projection::qwen4_shared_decode_rows(
+                ctx,
+                pass,
+                &shared.gate_up_proj,
+                io.x,
+                io.mlp_gu,
+            )?;
+            official_q8_projection::qwen4_shared_gate_rows(
+                ctx,
+                pass,
+                &moe_w.shared_gate,
+                io.x,
+                &ms.shared_gate,
+                false,
+            )?;
+        } else {
+            quant::gemv_quant(ctx, pass, &shared.gate_up_proj, io.x, io.mlp_gu)?;
+            if !dims.official_mlx_rounding {
+                quant::gemv_quant(
+                    ctx,
+                    pass,
+                    &moe_w.shared_gate,
+                    io.x,
+                    &ms.shared_gate,
+                )?;
+            }
         }
     }
     pass.level_barrier(&[&ms.router_logits, io.mlp_gu, &ms.shared_gate])?;
@@ -1118,7 +1421,16 @@ pub(crate) fn decode_moe(
                 &ms.indices,
                 &ms.scores,
             )?;
-            silu_mul_bf16(ctx, pass, io.mlp_gate, io.mlp_up, io.mlp_act)?;
+            if dims.qwen4_source_router {
+                moe::qwen4_moe_silu_mul(
+                    ctx,
+                    pass,
+                    moe::Qwen4SwiGluInput::Separate(io.mlp_gate, io.mlp_up),
+                    io.mlp_act,
+                )?;
+            } else {
+                silu_mul_bf16(ctx, pass, io.mlp_gate, io.mlp_up, io.mlp_act)?;
+            }
         }
         if dims.official_mlx_rounding {
             pass.level_barrier(&[
@@ -1159,6 +1471,17 @@ pub(crate) fn decode_moe(
                 .ok_or_else(|| anyhow::anyhow!("missing official sigmoid table"))?,
             &ms.act,
         )?;
+    } else if dims.qwen4_source_router {
+        moe::qwen4_gather_gate_up(
+            ctx,
+            pass,
+            &moe_w.expert_gate,
+            &moe_w.expert_up,
+            inter,
+            io.x,
+            slots,
+            &ms.act,
+        )?;
     } else {
         moe::moe_gather_gemv_gate_up(
             ctx,
@@ -1172,7 +1495,23 @@ pub(crate) fn decode_moe(
         )?;
     }
     if !crate::ablate::on(crate::ablate::Group::Shared) {
-        quant::gemv_quant(ctx, pass, &shared.down_proj, io.mlp_act, &ms.shared_out)?;
+        if dims.qwen4_source_router {
+            official_q8_projection::qwen4_shared_decode_rows(
+                ctx,
+                pass,
+                &shared.down_proj,
+                io.mlp_act,
+                &ms.shared_out,
+            )?;
+        } else {
+            quant::gemv_quant(
+                ctx,
+                pass,
+                &shared.down_proj,
+                io.mlp_act,
+                &ms.shared_out,
+            )?;
+        }
     }
     pass.level_barrier(&[&ms.act, &ms.shared_out])?;
 
@@ -1189,6 +1528,21 @@ pub(crate) fn decode_moe(
             slots,
             &ms.scores,
             Some((&ms.shared_out, &ms.shared_gate)),
+            io.out,
+        )?;
+        return Ok(false);
+    }
+    if dims.qwen4_source_router {
+        moe::qwen4_gather_down(
+            ctx,
+            pass,
+            &moe_w.expert_down,
+            dims.hidden,
+            &ms.act,
+            slots,
+            &ms.scores,
+            &ms.shared_out,
+            &ms.shared_gate,
             io.out,
         )?;
         return Ok(false);

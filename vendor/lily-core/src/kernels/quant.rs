@@ -209,6 +209,16 @@ pub fn gemv_quant_rows_decode_exact(
     x: &Tensor,
     y: &Tensor,
 ) -> Result<()> {
+    if w.bits == 16 {
+        ensure!(
+            x.shape().len() == 2
+                && (1..=4).contains(&x.shape()[0])
+                && x.shape()[1] == w.in_features()
+                && y.numel() == x.shape()[0] * w.out_features(),
+            "decode row projection geometry"
+        );
+        return dense_bf16_project(ctx, pass, x, &w.codes, y);
+    }
     let (n, k) = check_quant(w)?;
     ensure!(
         x.dtype() == DType::BF16 && x.shape().len() == 2,
@@ -835,7 +845,7 @@ pub fn gemv_quant_logits_rows_decode_exact(
     );
     let (m, n, k) = (x.shape()[0], w.out_features(), w.in_features());
     ensure!(
-        (1..=4).contains(&m)
+        (1..=crate::qwen4exp::QWEN4_HOST_VERIFY_ROWS).contains(&m)
             && x.shape()[1] == k
             && y.dtype() == DType::F32
             && y.numel() == m * n,
@@ -844,7 +854,7 @@ pub fn gemv_quant_logits_rows_decode_exact(
     if m > 1 && w.bits == 8 {
         return gemv_quant_logits_q8_rows_candidate(ctx, pass, w, x, y, true);
     }
-    if m > 1
+    if (2..=4).contains(&m)
         && w.bits == 4
         && w.group_size == 64
         && official_head_stock_qmv_fast_supported(n, k)
@@ -894,6 +904,45 @@ pub fn gemv_quant_logits_rows_decode_exact(
     Ok(())
 }
 
+/// Vocabulary projection for independent Qwen4 sessions. The full Q8 batch
+/// shares packed weights across all inputs. Short or other formats reuse
+/// the existing exact row kernels on disjoint views of the same pass.
+pub(crate) fn gemv_quant_logits_qwen4_independent_rows(
+    ctx: &MetalContext,
+    pass: &ComputePass<'_>,
+    w: &QuantWeights,
+    x: &Tensor,
+    y: &Tensor,
+    bf16_values: bool,
+) -> Result<()> {
+    let rows = x.shape()[0];
+    if rows <= 4 {
+        return gemv_quant_logits_rows_decode_exact(ctx, pass, w, x, y, bf16_values);
+    }
+    let (n, k) = (w.out_features(), w.in_features());
+    ensure!(
+        rows <= crate::qwen4exp::QWEN4_MAX_BATCH_ROWS
+            && x.shape() == [rows, k]
+            && y.shape() == [rows, n],
+        "independent Qwen4 vocabulary projection geometry"
+    );
+    if rows == crate::qwen4exp::QWEN4_MAX_BATCH_ROWS && bf16_values && w.bits == 8 {
+        return gemv_quant_logits_q8_rows_candidate(ctx, pass, w, x, y, true);
+    }
+    for start in (0..rows).step_by(4) {
+        let count = (rows - start).min(4);
+        gemv_quant_logits_rows_decode_exact(
+            ctx,
+            pass,
+            w,
+            &x.view(start * k, &[count, k])?,
+            &y.view(start * n, &[count, n])?,
+            bf16_values,
+        )?;
+    }
+    Ok(())
+}
+
 /// Q8 verifier implementation and its separate-rounding reference control.
 /// Both arms retain ordinary native Q8 arithmetic and official BF16-valued
 /// F32 readout. Group-64 generic rows also share packed weight loads; the
@@ -915,8 +964,10 @@ fn gemv_quant_logits_q8_rows_candidate(
         "Q8 head candidate requires BF16 [m,K]"
     );
     let rows = x.shape()[0];
+    let max_rows = if reuse_weights { crate::qwen4exp::QWEN4_HOST_VERIFY_ROWS } else { 4 };
     ensure!(
-        (1..=4).contains(&rows)
+        ((1..=max_rows).contains(&rows)
+            || (reuse_weights && rows == crate::qwen4exp::QWEN4_MAX_BATCH_ROWS))
             && n > 0
             && k > 0
             && x.shape()[1] == k
@@ -936,6 +987,9 @@ fn gemv_quant_logits_q8_rows_candidate(
         2 => "official_head_q8_generic_exact_rows2_bf16_values_f32",
         3 => "official_head_q8_generic_exact_rows3_bf16_values_f32",
         4 => "official_head_q8_generic_exact_rows4_bf16_values_f32",
+        5 => "official_head_q8_generic_exact_rows5_bf16_values_f32",
+        crate::qwen4exp::QWEN4_MAX_BATCH_ROWS =>
+            "official_head_q8_generic_exact_rows16_bf16_values_f32",
         _ => unreachable!(),
     };
     // Ordinary Q8 GEMV uses PlatformDefault. Its dot expression must not

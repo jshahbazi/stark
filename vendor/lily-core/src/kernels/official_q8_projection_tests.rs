@@ -34,6 +34,48 @@ fn official_q8_stock_signed_offset_guard_rejects_without_allocating() {
     assert!(!stock_signed_offsets_fit(0, 2560));
 }
 
+#[test]
+#[ignore = "requires physical Metal; Qwen4 shared decode/verify projection parity"]
+fn qwen4_shared_projections_preserve_independent_decode_rows() -> Result<()> {
+    let ctx = MetalContext::new()?;
+    let rows = crate::qwen4exp::QWEN4_HOST_VERIFY_ROWS;
+    for (k, n) in [(2048, 1), (2048, 1024), (512, 2048)] {
+        let (weight, _) = fixture(&ctx, k, n, 64)?;
+        let values: Vec<f32> = (0..rows * k)
+            .map(|i| ((i * 17 + i / k * 13 + SEED) % 71) as f32 / 23.0 - 1.5)
+            .collect();
+        let input = Tensor::from_f32_as_bf16(&ctx, &values, &[rows, k])?;
+        let shared = Tensor::zeros(&ctx, &[rows, n], DType::BF16)?;
+        let scalar_type = if n == 1 { DType::F32 } else { DType::BF16 };
+        let scalar = Tensor::zeros(&ctx, &[rows, n], scalar_type)?;
+        let verifier = Tensor::zeros(&ctx, &[rows, n], scalar_type)?;
+        let pass = ctx.begin_concurrent()?;
+        if n == 1 {
+            qwen4_shared_gate_rows(&ctx, &pass, &weight, &input, &shared, false)?;
+            qwen4_shared_gate_rows(&ctx, &pass, &weight, &input, &verifier, false)?;
+        } else {
+            qwen4_shared_decode_rows(&ctx, &pass, &weight, &input, &shared)?;
+            qwen4_shared_decode_rows(&ctx, &pass, &weight, &input, &verifier)?;
+        }
+        for row in 0..rows {
+            let x = input.view(row * k, &[k])?;
+            let y = scalar.view(row * n, &[n])?;
+            if n == 1 {
+                qwen4_shared_gate_rows(&ctx, &pass, &weight, &x, &y, false)?;
+            } else {
+                qwen4_shared_decode_rows(&ctx, &pass, &weight, &x, &y)?;
+            }
+        }
+        pass.commit()?.wait()?;
+        ensure!(
+            verifier.raw_bytes() == scalar.raw_bytes()
+                && shared.to_f32()? == scalar.to_f32()?,
+            "Qwen4 shared expert projection depends on the row schedule"
+        );
+    }
+    Ok(())
+}
+
 fn receipt() -> Result<serde_json::Value> {
     let path = std::env::var_os("STARK_QWEN38_Q8_PROJECTION_ORACLE")
         .ok_or_else(|| anyhow::anyhow!("set private stock Q8 projection receipt"))?;

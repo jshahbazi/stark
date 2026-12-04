@@ -1,6 +1,8 @@
 """Image-enabled terminal chat lifecycle using synthetic images and workers."""
 
 import json
+import runpy
+import sys
 from argparse import Namespace
 from unittest.mock import patch
 
@@ -78,6 +80,22 @@ def options(model, **overrides):
     }
     values.update(overrides)
     return Namespace(**values)
+
+
+def test_module_entry_shares_chat_classes_with_image_checks(model):
+    worker = FakeWorker()
+    argv = ["stark_convert.chat", "--model-path", str(model), "--context-tokens", "1024"]
+    with (
+        patch.object(sys, "argv", argv),
+        patch("stark_convert.chat.Worker", return_value=worker) as factory,
+        patch("builtins.input", return_value="/exit"),
+        pytest.warns(RuntimeWarning, match="found in sys.modules"),
+        pytest.raises(SystemExit) as ending,
+    ):
+        runpy.run_module("stark_convert.chat", run_name="__main__")
+    assert ending.value.code == 0
+    factory.assert_called_once()
+    assert worker.closed
 
 
 def test_image_cli_attaches_placeholder_once_and_reuses_owned_image_after_reset(model, tmp_path):

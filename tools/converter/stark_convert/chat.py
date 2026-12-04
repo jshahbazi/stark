@@ -18,7 +18,7 @@ from pathlib import Path
 
 from jinja2.exceptions import TemplateError
 
-from . import inkling_prepare
+from . import inkling_prepare, qwen4_chat
 from ._build_metadata import ConversionError, file_hash, open_regular
 from .api_tools import tool_parser_for
 from .generation_eta import progress_frame
@@ -44,6 +44,7 @@ from .vision_runtime import (
     HY4_STQ_VISION_PROFILE,
     HY4_VISION_PROFILE,
     LILY_FAMILY_PROFILE,
+    QWEN4_FAMILY_PROFILE,
     VISION_MODEL_TYPES,
     family_image_input_contract,
     image_input_contract,
@@ -55,6 +56,11 @@ from .vision_runtime import (
 _MAX_GPU_MEMORY_LINE = 128
 _MAX_GPU_MEMORY_BYTES = (1 << 63) - 1
 _LEGACY_MAX_REQUEST_BYTES = 1024 * 1024
+DEFAULT_GENERATION_SLOTS = 4
+QWEN4_GENERATION_SLOTS = 16
+_GENERATION_LANE_FDS = "STARK_GENERATION_LANE_FDS"
+_HY4_LANE_FDS = "STARK_HY4_LANE_FDS"
+_QWEN4_LANE_FDS = "STARK_QWEN4_GENERATION_LANE_FDS"
 # Inkling needs room for the channel transition and at least one answer token.
 MIN_THINKING_BUDGET_OUTPUT_TOKENS = 4
 
@@ -108,6 +114,10 @@ class ChatError(Exception):
 
 class ChatCancelled(ChatError):
     """A cancelled request whose terminal response has been consumed."""
+
+
+class ChatBatchUnavailable(ChatError):
+    """Shared decode stopped, but the worker's individual lanes remain usable."""
 
 
 class ChatRequestTooLarge(ChatError):
@@ -210,10 +220,47 @@ class _ChatTemplate(IsolatedTemplate):
             raise ChatError("The model's chat template is unsupported or exceeded its resource limits.") from None
 
 
+class Qwen4ChatTemplate:
+    """Run the vendored chat protocol with the artifact's pinned tokenizer data."""
+
+    def __init__(self, raw_tokenizer):
+        self._tokenizer = raw_tokenizer
+
+    def render(self, **arguments):
+        return self.render_with_cancellation(None, **arguments)
+
+    def render_with_cancellation(self, cancelled, **arguments):
+        if cancelled is not None and cancelled.is_set():
+            raise ChatCancelled("Request cancelled.")
+        arguments.pop("bos_token", None)
+        arguments.pop("eos_token", None)
+        try:
+            result = qwen4_chat.encode_prompt(self._tokenizer, **arguments)
+        except TemplateSizeLimit:
+            raise ChatRequestTooLarge("Conversation exceeds the template request limit; use /reset.") from None
+        except Exception:
+            raise ChatError("The Qwen4 chat encoder could not encode these messages.") from None
+        if cancelled is not None and cancelled.is_set():
+            raise ChatCancelled("Request cancelled.")
+        return result
+
+
 def render_template(template, *, cancelled=None, **arguments):
-    if isinstance(template, IsolatedTemplate):
+    if isinstance(template, (IsolatedTemplate, Qwen4ChatTemplate)):
         return template.render_with_cancellation(cancelled, **arguments)
     return template.render(**arguments)
+
+
+def prompt_arguments(prompt):
+    if isinstance(prompt, qwen4_chat.RenderedPrompt):
+        return {"input_token_ids": prompt.token_ids}
+    return {"rendered_prompt": prompt}
+
+
+def tokenize_prompt(worker, prompt, **options):
+    if isinstance(prompt, qwen4_chat.RenderedPrompt):
+        return {"token_count": len(prompt.token_ids), "token_ids": prompt.token_ids}
+    return worker.request({"operation": "tokenize", "text": prompt, "add_special_tokens": False}, **options)
 
 
 _RECOVERABLE_IMAGE_ERRORS = {
@@ -275,6 +322,7 @@ def load_template(model, *, expected_hashes=None):
         config = json.loads(data)
         image_family = model_image_family(config, model)
         image_profile = (image_family or {}).get("profile")
+        qwen4 = config.get("model_type") == "qwen4_moe"
         hy4 = config.get("model_type") == "hy_v4_flash" and image_profile in (
             HY4_VISION_PROFILE,
             HY4_STQ_VISION_PROFILE,
@@ -326,6 +374,8 @@ def load_template(model, *, expected_hashes=None):
             source = codec["prompt_template"]
             if codec.get("type") != "ChatCodecConfig" or not isinstance(source, str) or not source:
                 raise ValueError
+        if qwen4 and hashlib.sha256(source.encode("utf-8")).hexdigest() != qwen4_chat.TEMPLATE_SHA256:
+            raise ValueError
         if config.get("type") in VISION_MODEL_TYPES or image_family is not None:
             # Only the recognized program may reach Jinja compilation. An
             # immutable sandbox does not bound arbitrary template computation.
@@ -352,6 +402,8 @@ def load_template(model, *, expected_hashes=None):
                 from . import qwen38_retained
 
                 template_hashes = qwen38_retained.SUPPORTED_TEMPLATE_HASHES
+            elif image_profile == QWEN4_FAMILY_PROFILE:
+                template_hashes = {qwen4_chat.TEMPLATE_SHA256}
             elif image_family == {"profile": inkling_prepare.VISION_PROFILE, "version": 1}:
                 template_hashes = {inkling_prepare.TEMPLATE_SHA}
             elif hy4:
@@ -402,7 +454,18 @@ def load_template(model, *, expected_hashes=None):
         if policy is not None and policy != SYSTEM_ROLE_POLICY:
             raise ValueError
         runtime_source = _hy4_runtime_template(source) if hy4 else source
-        template = _ChatTemplate(runtime_source, system_role=SYSTEM_ROLE_FOLD if policy is not None else None)
+        if qwen4:
+            if policy is not None:
+                raise ValueError
+            tokenizer_bytes = _chat_file(model / "tokenizer.json", 32 * 1024 * 1024)
+            tokenizer_digest = hashlib.sha256(tokenizer_bytes).hexdigest()
+            if tokenizer_digest != qwen4_chat.TOKENIZER_SHA256 or (
+                expected_hashes is not None and tokenizer_digest != expected_hashes["tokenizer_sha256"]
+            ):
+                raise ValueError
+            template = Qwen4ChatTemplate(tokenizer_bytes)
+        else:
+            template = _ChatTemplate(runtime_source, system_role=SYSTEM_ROLE_FOLD if policy is not None else None)
         # A template selected from a named list keeps tool calling unavailable.
         return codec_with_template_review(codec, review), template
     except TemplateHelperMissing:
@@ -455,6 +518,8 @@ class Worker:
         self.model_path = Path(model)
         self._closed = False
         self.generation_lanes = ()
+        self.qwen4_batch_rows = 0
+        self.qwen4_batch_peer_hint = False
         self._pending_generation_lanes = []
         self._generation_lane_lock = threading.Lock()
         self.executable = Path(executable)
@@ -473,6 +538,7 @@ class Worker:
         converted_vision = isinstance(config, dict) and config.get("type") in VISION_MODEL_TYPES
         family = model_image_family(config, Path(model)) if isinstance(config, dict) and not converted_vision else None
         self._legacy_hy4_lane_protocol = (family or {}).get("profile") == HY4_STQ_VISION_PROFILE
+        self._qwen4_generation_lanes = family == {"profile": QWEN4_FAMILY_PROFILE, "version": 1}
         if converted_vision or family is not None:
             from .image_checks import ImageCheckError, preflight_family_memory
 
@@ -495,21 +561,28 @@ class Worker:
                     STARK_CANCEL_FD=str(read_fd),
                     STARK_REQUEST_BUDGET_MIB=str(REQUEST_BUDGET_MIB),
                 )
-                for key in ("STARK_GENERATION_LANE_FDS", "STARK_HY4_LANE_FDS"):
+                for key in (_GENERATION_LANE_FDS, _HY4_LANE_FDS, _QWEN4_LANE_FDS):
                     env.pop(key, None)
                 inherited = (read_fd,)
-                legacy_slots = env.get("STARK_HY4_CONCURRENT_SLOTS", "4") if self._legacy_hy4_lane_protocol else "4"
-                slots = env.get("STARK_GENERATION_SLOTS", legacy_slots)
-                lane_fds = ()
-                if enable_generation_lanes and slots in {"2", "3", "4"}:
-                    for _ in range(int(slots) - 1):
+                slot_limit = QWEN4_GENERATION_SLOTS if self._qwen4_generation_lanes else DEFAULT_GENERATION_SLOTS
+                default_slots = str(slot_limit)
+                if self._legacy_hy4_lane_protocol:
+                    default_slots = env.get("STARK_HY4_CONCURRENT_SLOTS", default_slots)
+                configured = env.get("STARK_GENERATION_SLOTS", default_slots)
+                lane_fds = []
+                if enable_generation_lanes and configured in {str(slots) for slots in range(2, slot_limit + 1)}:
+                    for _ in range(int(configured) - 1):
                         lane, descriptors = _GenerationLane.open(timeout, child_pipes)
                         self._pending_generation_lanes.append(lane)
-                        lane_fds += descriptors
+                        lane_fds.extend(descriptors)
                 if lane_fds:
-                    inherited += lane_fds
-                    key = "STARK_HY4_LANE_FDS" if self._legacy_hy4_lane_protocol else "STARK_GENERATION_LANE_FDS"
-                    env[key] = ",".join(map(str, lane_fds))
+                    inherited += tuple(lane_fds)
+                    key = _HY4_LANE_FDS if self._legacy_hy4_lane_protocol else _GENERATION_LANE_FDS
+                    legacy_fd_limit = (DEFAULT_GENERATION_SLOTS - 1) * 3
+                    env[key] = ",".join(map(str, lane_fds[:legacy_fd_limit]))
+                    if len(lane_fds) > legacy_fd_limit:
+                        # Older workers read the original four-slot envelope.
+                        env[_QWEN4_LANE_FDS] = ",".join(map(str, lane_fds[legacy_fd_limit:]))
                 self.process, telemetry_fd = _popen_with_gpu_memory(
                     command,
                     callback=gpu_memory_callback,
@@ -739,6 +812,11 @@ class Worker:
 
     def _read_generation_lanes_ready(self, primary):
         pending = tuple(getattr(self, "_pending_generation_lanes", ()))
+        width = primary.get("qwen4_batch_rows", 0)
+        if type(width) is not int or (
+            width != 0 and (not 2 <= width <= len(pending) + 1 or not getattr(self, "_qwen4_generation_lanes", False))
+        ):
+            raise ChatError("Invalid Qwen4 batch readiness; restart the model.")
         if not pending:
             return
         key = "generation_lane_context_tokens"
@@ -757,6 +835,8 @@ class Worker:
             or any(type(capacity) is not int or not 2 <= capacity <= capacity_limit for capacity in capacities)
         ):
             raise ChatError("Invalid auxiliary generation worker capacity; restart the model.")
+        if width > len(capacities) + 1:
+            raise ChatError("Invalid Qwen4 batch readiness; restart the model.")
         for lane, capacity in zip(pending, capacities, strict=False):
             self._read_generation_lane_ready(primary, lane, capacity)
         with self._generation_lane_lock:
@@ -765,6 +845,8 @@ class Worker:
             for lane in pending[len(capacities) :]:
                 lane.close()
             self.generation_lanes = pending[: len(capacities)]
+            self.qwen4_batch_rows = width
+            self.qwen4_batch_peer_hint = width > 1 and primary.get("qwen4_batch_peer_hint") is True
             self._pending_generation_lanes = []
 
     def _read_generation_lane_ready(self, primary, lane, capacity):
@@ -808,7 +890,7 @@ class Worker:
         with lock:
             try:
                 return self._request(payload, on_delta=on_delta, cancelled=cancelled, on_progress=on_progress)
-            except (ChatImageError, ChatCancelled, ChatRequestTooLarge):
+            except (ChatImageError, ChatCancelled, ChatBatchUnavailable, ChatRequestTooLarge):
                 raise
             except BaseException:
                 self.mtp = mtp_capabilities(None)
@@ -857,6 +939,8 @@ class Worker:
                     raise ChatError("Native worker failed; restart the model.")
                 if reply.get("error") in {"request_too_large", "resource_budget_exceeded"}:
                     raise ChatRequestTooLarge("The worker rejected this request for exceeding its resource budget.")
+                if reply.get("error") == "batch_generation_failed" and payload.get("operation") == "generate":
+                    raise ChatBatchUnavailable("Shared decode stopped. Retry this request on the available lanes.")
                 if (control is not None and control.is_set()) or reply.get("error") == "generation_cancelled":
                     raise ChatCancelled("Request cancelled.")
                 if on_delta is not None and "error" not in reply and reply.get("text") != "".join(chunks):
@@ -983,7 +1067,7 @@ class Worker:
                         {
                             "operation": "prepare_image",
                             "image": reference,
-                            "rendered_prompt": prompt,
+                            **prompt_arguments(prompt),
                             "context_tokens": options["context_tokens"],
                             "max_new_tokens": prepare_maximum,
                         },
@@ -1227,8 +1311,7 @@ def run_chat(args, worker):
         raise ChatError("MTP is unavailable for image requests.")
     capabilities = mtp_capabilities(ready)
     if mtp_enabled is None:
-        # Draft by default when the loaded worker does so (Inkling's multi-row
-        # verifier); image requests and older workers stay off.
+        # Follow the loaded worker's text default and keep image requests off.
         mtp_enabled = image_path is None and default_mtp_enabled(capabilities)
     try:
         drafts = resolve_mtp(mtp_enabled, capabilities)
@@ -1303,7 +1386,7 @@ def run_chat(args, worker):
                     **({"on_delta": lambda _text: None} if streaming else {}),
                 )
             else:
-                tokens = worker.request({"operation": "tokenize", "text": prompt, "add_special_tokens": False})
+                tokens = tokenize_prompt(worker, prompt)
                 count = tokens.get("token_count")
                 if type(count) is not int or count < 0:
                     raise ChatError("Worker could not tokenize the conversation.")
@@ -1330,7 +1413,7 @@ def run_chat(args, worker):
                     continue
                 request = {
                     "operation": "generate",
-                    "rendered_prompt": prompt,
+                    **prompt_arguments(prompt),
                     "context_tokens": request_context if context_capacity_known else count + maximum,
                     "max_new_tokens": maximum,
                     "sampling": {"mode": "greedy"},
@@ -1423,4 +1506,8 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # Image qualification imports this module to handle the expected
+    # malformed-image rejection. Run through that same exception identity.
+    from .chat import main as cli_main
+
+    raise SystemExit(cli_main())

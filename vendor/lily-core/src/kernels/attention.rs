@@ -5,7 +5,7 @@ use anyhow::{Result, ensure};
 
 use crate::{
     kernels::{MROPE_SECTION, Pos, Rope, u32_bytes},
-    metal::{ComputePass, Grid, MetalContext, MslVersion, Param},
+    metal::{ComputePass, Grid, MetalContext, MslMathMode, MslVersion, Param},
     tensor::{DType, Tensor},
 };
 
@@ -24,6 +24,10 @@ fn checked_u32_grid_elements(heads: usize, rows: usize, d: usize) -> Result<usiz
 
 /// Attention Metal source shared with compile tests.
 pub const SOURCE: &str = include_str!("metal/attention.metal");
+const QWEN4_DENSE_DECODE_SOURCE: &str = include_str!("metal/qwen4_dense_decode.metal");
+const QWEN4_DENSE_PREFILL_SOURCE: &str = include_str!("metal/qwen4_dense_prefill.metal");
+const QWEN4_ATTENTION_PREP_SOURCE: &str = include_str!("metal/qwen4_attention_prep.metal");
+const QWEN4_KV_WIDE_SOURCE: &str = include_str!("metal/qwen4_q8_kv_wide.metal");
 const AFFINE64_SOURCE: &str = concat!(
     include_str!("metal/attention.metal"),
     include_str!("metal/kv_affine64_common.metal"),
@@ -677,7 +681,7 @@ pub fn k_norm_rope_scatter_decode_with_bias<'c>(
     }
 }
 
-/// Decode arithmetic over one to four query rows in one dispatch. Each
+/// Decode arithmetic over a short query batch in one dispatch. Each
 /// threadgroup retains the single-row norm reduction and BF16 boundaries.
 #[allow(clippy::too_many_arguments)]
 pub fn q_norm_rope_split_decode_rows(
@@ -696,7 +700,7 @@ pub fn q_norm_rope_split_decode_rows(
     ensure!(q.shape().len() == 3, "query rows require [M, heads, D]");
     let (m, heads, d) = (q.shape()[0], q.shape()[1], q.shape()[2]);
     ensure!(
-        (1..=4).contains(&m) && heads > 0 && d == 256,
+        (1..=crate::qwen4exp::QWEN4_HOST_VERIFY_ROWS).contains(&m) && heads > 0 && d == 256,
         "unsupported query row geometry"
     );
     ensure!(rot <= d && rot.is_multiple_of(2), "invalid rotary dimension");
@@ -730,8 +734,8 @@ pub fn q_norm_rope_split_decode_rows(
     )
 }
 
-/// Decode K normalization, rotary rounding and cache quantization over up
-/// to four independent positions. The original cache format is retained.
+/// Decode K normalization, rotary rounding and cache quantization over a
+/// short batch of independent positions. The original cache format is retained.
 #[allow(clippy::too_many_arguments)]
 pub fn k_norm_rope_scatter_decode_rows<'c>(
     ctx: &MetalContext,
@@ -753,7 +757,7 @@ pub fn k_norm_rope_scatter_decode_rows<'c>(
         "unsupported key row geometry"
     );
     let m = k.numel() / (heads * d);
-    ensure!((1..=4).contains(&m), "unsupported key row count");
+    ensure!((1..=crate::qwen4exp::QWEN4_HOST_VERIFY_ROWS).contains(&m), "unsupported key row count");
     ensure!(
         base_pos.checked_add(m).is_some_and(|end| end <= max_seq),
         "key position boundary"
@@ -929,6 +933,243 @@ pub fn sdpa_prefill<'t>(
 const SDPA_PREFILL_KERNEL: &str = "sdpa_prefill_nax_qdev128";
 const SDPA_PREFILL_BQ: usize = 16;
 const SDPA_PREFILL_THREADS: usize = 128;
+
+pub(crate) enum Qwen4AttentionOutput<'a> {
+    Query { values: &'a Tensor, gate: &'a Tensor },
+    Key(&'a Tensor),
+    KeyCache(&'a Tensor),
+}
+
+/// Prepare full-attention Q or K for the released Qwen4 geometry. The
+/// caller selects this only for the source's 64-wide rotary at theta 1e7.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn qwen4_attention_prep<'t>(
+    ctx: &MetalContext,
+    pass: &ComputePass<'_>,
+    input: &Tensor,
+    weight: &Tensor,
+    output: Qwen4AttentionOutput<'_>,
+    heads: usize,
+    base: impl Into<Pos<'t>>,
+    rope: Rope<'_>,
+    eps: f32,
+) -> Result<()> {
+    let base = base.into();
+    let pair = matches!(output, Qwen4AttentionOutput::Query { .. });
+    let input_width = heads.checked_mul(256 * (1 + usize::from(pair)))
+        .ok_or_else(|| anyhow::anyhow!("Qwen4 Q/K preparation row width"))?;
+    ensure!(
+        heads > 0
+            && input.numel().is_multiple_of(input_width)
+            && input.dtype() == DType::BF16
+            && weight.dtype() == DType::BF16
+            && weight.shape() == [256]
+            && eps.is_finite()
+            && eps >= 0.0,
+        "Qwen4 Q/K preparation input geometry"
+    );
+    let rows = input.numel() / input_width;
+    let elements = checked_u32_grid_elements(heads, rows, 256)?;
+    let (out, gate, cache_stride) = match output {
+        Qwen4AttentionOutput::Query { values, gate } => {
+            ensure!(values.numel() == elements && gate.numel() == elements, "Qwen4 query geometry");
+            (values, gate, 0)
+        }
+        Qwen4AttentionOutput::Key(values) => {
+            ensure!(values.numel() == elements, "Qwen4 key geometry");
+            (values, values, 0)
+        }
+        Qwen4AttentionOutput::KeyCache(values) => {
+            let &[cache_heads, capacity, 256] = values.shape() else {
+                anyhow::bail!("Qwen4 key cache shape");
+            };
+            ensure!(
+                cache_heads == heads
+                    && base.max.checked_add(rows).is_some_and(|end| end <= capacity),
+                "Qwen4 key cache capacity"
+            );
+            (values, values, capacity)
+        }
+    };
+    ensure!(
+        rows > 0 && out.dtype() == DType::BF16 && gate.dtype() == DType::BF16
+            && base.max.checked_add(rows).is_some_and(|end| end <= MAX_SEQ),
+        "Qwen4 Q/K preparation output geometry"
+    );
+    let (positions, position_rows, position_base_or_delta) = match rope {
+        Rope::Delta(delta) => {
+            let delta = Rope::delta_i32(delta)?;
+            ensure!(
+                base.min as i64 + i64::from(delta) >= 0
+                    && base.max as i64 + rows as i64 + i64::from(delta) <= i64::from(i32::MAX),
+                "Qwen4 rotary position range"
+            );
+            (input, 0, delta)
+        }
+        Rope::Rows { positions, base: first } => {
+            let first = Rope::check_rows(positions, first, base.min, base.max, rows)?;
+            (positions, 1, i32::try_from(first)?)
+        }
+    };
+    let pipeline = ctx.pipeline_with_math_mode(
+        "qwen4_attention_prep", QWEN4_ATTENTION_PREP_SOURCE, MslVersion::V3_1, MslMathMode::Safe,
+    )?;
+    pass.dispatch_with(
+        &pipeline,
+        &[input.binding(), weight.binding(), out.binding(), gate.binding(), positions.binding()],
+        &[
+            Param::U32(heads as u32),
+            base.param(),
+            Param::U32(cache_stride as u32),
+            Param::U32(u32::from(pair)),
+            Param::U32(position_rows),
+            Param::Bytes(&position_base_or_delta.to_ne_bytes()),
+            Param::F32(eps),
+        ],
+        Grid::Threadgroups { groups: (heads, rows, 1), threadgroup: (32, 1, 1) },
+    )
+}
+
+/// The source affine QMV-wide routing window for a 2,048 × 512 K/V bank.
+pub(crate) fn qwen4_prefill_kv_qmv(
+    ctx: &MetalContext,
+    pass: &ComputePass<'_>,
+    weights: &crate::weights::QuantWeights,
+    input: &Tensor,
+    out: &Tensor,
+) -> Result<()> {
+    let (n, k) = crate::kernels::quant::check_quant(weights)?;
+    let &[rows, width] = input.shape() else {
+        anyhow::bail!("Qwen4 K/V projection input shape");
+    };
+    ensure!(
+        k == 2048 && width == k && n == 512
+            && (17..=31).contains(&rows) && out.numel() == rows * n
+            && weights.bits == 8 && weights.group_size == 64
+            && [input, out, &weights.scales, &weights.biases]
+                .iter().all(|tensor| tensor.dtype() == DType::BF16),
+        "Qwen4 K/V projection geometry"
+    );
+    let tiles = rows.div_ceil(8);
+    let entry = match rows.div_ceil(tiles) {
+        6 => "qwen4_q8_wide_6",
+        7 => "qwen4_q8_wide_7",
+        8 => "qwen4_q8_wide_8",
+        _ => anyhow::bail!("Qwen4 K/V projection tile width"),
+    };
+    let pipeline = ctx.pipeline_with_math_mode(
+        entry, QWEN4_KV_WIDE_SOURCE, MslVersion::V4_0, MslMathMode::Safe,
+    )?;
+    pass.dispatch_at(
+        &pipeline,
+        &[
+            weights.codes.binding(), weights.scales.binding(), weights.biases.binding(),
+            input.binding(), out.binding(),
+        ],
+        &[&u32_bytes(n), &u32_bytes(rows)],
+        Grid::Threadgroups { groups: (tiles, n / 8, 1), threadgroup: (32, 2, 1) },
+    )
+}
+
+/// Match Qwen4's indexed prefill reduction when all complete blocks are visible.
+/// The pinned source sorts its unused selection slots ahead of the real slots.
+/// In this case the kernel derives the same lane assignment without an index.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn qwen4_dense_prefill(
+    ctx: &MetalContext,
+    pass: &ComputePass<'_>,
+    q: &Tensor,
+    k: &Tensor,
+    v: &Tensor,
+    out: &Tensor,
+    base: Pos<'_>,
+    scale: f32,
+) -> Result<()> {
+    let &[rows, query_heads, 256] = q.shape() else {
+        anyhow::bail!("Qwen4 dense prefill query shape");
+    };
+    let &[kv_heads, capacity, 256] = k.shape() else {
+        anyhow::bail!("Qwen4 dense prefill cache shape");
+    };
+    // Qwen4's 512 four-token blocks leave at most three additional tokens
+    // visible before the source starts dropping complete blocks.
+    ensure!(
+        q.shape() == out.shape()
+            && k.shape() == v.shape()
+            && [q, k, v, out].iter().all(|tensor| tensor.dtype() == DType::BF16)
+            && rows > 1
+            && query_heads > 0
+            && kv_heads > 0
+            && query_heads.is_multiple_of(kv_heads)
+            && capacity <= MAX_SEQ
+            && base.max.checked_add(rows).is_some_and(|end| end <= capacity && end <= 2051)
+            && scale.is_finite()
+            && scale > 0.0,
+        "Qwen4 dense prefill geometry"
+    );
+    checked_u32_grid_elements(query_heads, rows, 256)?;
+    let pipeline = ctx.pipeline_with_math_mode(
+        "qwen4_dense_prefill",
+        QWEN4_DENSE_PREFILL_SOURCE,
+        MslVersion::V4_0,
+        MslMathMode::Safe,
+    )?;
+    pass.dispatch_with(
+        &pipeline,
+        &[q.binding(), k.binding(), v.binding(), out.binding()],
+        &[
+            Param::U32(capacity as u32),
+            base.param(),
+            Param::U32(query_heads as u32),
+            Param::U32((query_heads / kv_heads) as u32),
+            Param::F32(scale),
+        ],
+        Grid::Threadgroups { groups: (rows, query_heads, 1), threadgroup: (1024, 1, 1) },
+    )
+}
+
+/// Match the pinned MLX singleton vector reduction for short Qwen4 BF16 caches.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn qwen4_dense_decode(
+    ctx: &MetalContext,
+    pass: &ComputePass<'_>,
+    q: &Tensor,
+    k: &KvCache,
+    v: &KvCache,
+    out: &Tensor,
+    len: usize,
+    scale: f32,
+) -> Result<bool> {
+    let &[2, capacity, 256] = k.values.shape() else {
+        return Ok(false);
+    };
+    if ctx.apple_gpu_family() != 10
+        || !(1..=256).contains(&len)
+        || k.scales.is_some()
+        || v.scales.is_some()
+        || v.values.shape() != k.values.shape()
+        || q.numel() != 16 * 256
+        || out.numel() != q.numel()
+        || [q, &k.values, &v.values, out].iter().any(|t| t.dtype() != DType::BF16)
+    {
+        return Ok(false);
+    }
+    ensure!(len <= capacity && capacity <= MAX_SEQ, "Qwen4 dense decode cache extent");
+    ensure!(scale.is_finite() && scale > 0.0, "Qwen4 dense decode scale");
+    let pipeline = ctx.pipeline_with_math_mode(
+        "qwen4_dense_decode",
+        QWEN4_DENSE_DECODE_SOURCE,
+        MslVersion::V3_1,
+        MslMathMode::Safe,
+    )?;
+    pass.dispatch_at(
+        &pipeline,
+        &[q.binding(), k.values.binding(), v.values.binding(), out.binding()],
+        &[&u32_bytes(capacity), &u32_bytes(len), &u32_bytes(8), &scale.to_ne_bytes()],
+        Grid::Threadgroups { groups: (16, 1, 1), threadgroup: (1024, 1, 1) },
+    )?;
+    Ok(true)
+}
 
 /// Single-token SDPA over `len` cached positions with GQA head mapping. A
 /// q8 cache always takes the split kernel (one split at most 256 positions)

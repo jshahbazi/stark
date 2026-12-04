@@ -25,6 +25,27 @@ Checkpoint-specific numerical, cache, MTP and performance qualifications remain
 separate. No upstream arithmetic or quantization kernel is copied or changed
 for this adapter.
 
+The released Qwen4 attention path adapts the indexed prefill reduction from
+[MLX-VLM bb224121](https://github.com/Neywa-Labs/mlx-vlm/blob/bb224121e7f5a88ba727635a2f1ae7a4a9b0ccb1/mlx_vlm/models/qwen4_exp/qsa_kernel.py).
+The all-visible specialization derives the source's lane ordering from the
+causal length and retains FP32 softmax accumulation. The longer sparse-prefill
+path uses Stark's existing kernels. Dense decode through 256 cached positions
+on Apple GPU family 10 uses the single-pass vector reduction from
+[MLX 0.32.5](https://github.com/ml-explore/mlx/blob/v0.32.5/mlx/backend/metal/kernels/sdpa_vector.h)
+when the cache uses BF16. Serial decode, speculative verification and shared
+generation slots apply the same policy to each token. The managed Qwen4 worker
+selects BF16 KV and reuses the existing BF16 sigmoid lookup for attention output gating.
+Q/K preparation for the released 64-wide rotary with theta 1e7 uses MLX's
+single-SIMD RMS reduction, a BF16 boundary before rotation, and the F32
+constants from the pinned MLX-VLM `rope_utils.compute_inv_freq(64, 10000000.0)`
+evaluated on MLX 0.32.5 Metal. Projected decode rows use the source Q8
+singleton reduction. The ordinary prompt prefill uses the source NAX
+vector batch at widths 6–16 and the packed QMV-wide K/V reduction at
+widths 17–31 on Apple GPU family 10. The shared source Q8 split-K projection
+handles admitted M5 Max K/V and output-projection shapes.
+The dispatch scope follows [MLX 0.32.5](https://github.com/ml-explore/mlx/blob/v0.32.5/mlx/backend/metal/quantized.cpp#L2066-L2136).
+See [NOTICE](NOTICE) for the MLX-VLM MIT notice.
+
 Stark maintains the draft head during ordinary single-token decode in
 `src/qwen4exp/model.rs`. It reuses the existing prefill catch-up with views of
 the exact decode residual and input token before drawing. This covers the
@@ -39,10 +60,29 @@ n-gram table across text generation slots. The loader allocates weights in a
 separate Metal residency set, commits it before publication, and attaches it
 to each slot's queue for the model's lifetime. Shared reference counts protect
 the Metal handles. Only the private resident weight owner crosses worker
-threads. Public buffer and tensor handles, Metal contexts, command pools, and
-all request state stay thread-local. The resident loader exposes no writable
+threads when starting lanes. Public buffer and tensor handles, Metal contexts
+and command pools stay thread-local. The resident loader exposes no writable
 weight handles once the graph is published. Auxiliary slots retain the draft
 head and put the vision tower behind the primary slot.
+
+For the four-request decode experiment, Stark's patch to `src/qwen4exp/batch.rs`
+uses the existing serial-equivalent Q8 vocabulary projection across Qwen4 rows.
+The batched graph skips draft-head updates when Qwen4 drafting is disabled.
+The validation worker schedules separate request states through the upstream
+`commit_rows` and `finish_rows` interfaces. [Four-row burst measurement](../../docs/benchmarks/2026-12-04-qwen4-standard.md#qwen4-four-row-decode)
+
+The 16-row Qwen4 validation worker opts into 16 independent request states
+in one decode pass. Stark extends the source-equivalent shared-expert Q8
+projection to 16 rows and adds a 16-row specialization of the Q8 vocabulary
+projection in `src/kernels/metal/official_head_q8_rows.metal`. [16-row burst measurement](../../docs/benchmarks/2026-12-04-qwen4-standard.md#qwen4-sixteen-row-decode)
+
+For live Desktop batching, `src/qwen4exp/shared_decode.rs` moves the complete
+idle request state to a single Metal queue and returns it after the forward
+completes. Each lane waits while its state is lent. The shared decoder verifies
+the checkpoint identity, attaches the originating queues’ residency sets and
+uses private scratch sized for the declared model context. The handoff includes
+the request’s recurrent state, attention caches and n-gram history. Greedy rows
+with drafting disabled use this path.
 
 Stark adds an allocation-only text-request inventory in
 `src/qwen4exp/request_memory.rs`, exposed from the loaded model. It uses the
@@ -50,8 +90,10 @@ selected K/V format, loaded draft-head presence, cache growth alignment,
 decode/prefill scratch geometry and prefix-snapshot payloads for host admission.
 The incremental admission path subtracts resident state and scratch, charges
 new context-cache growth at its overlap peak, replacement decode scratch,
-prefill scratch growth, and up to two request snapshots. It does not change
-tensor construction, kernels, precision or cache execution.
+prefill scratch growth, and up to two request snapshots. It tracks the logical
+scratch reservation separately from the physical KV allocation step. Auxiliary
+lanes keep MTP verification buffers in their bootstrap scratch and retire
+grown scratch after each request. [Short-turn validation](../../docs/model-experiments/2026-12-03-qwen4-35b-a3b.md#20261203-qwen4-02--native-execution-and-qualification)
 
 Stark adds an ignored in-module retained-vision source replay in
 `src/qwen4exp/vision_reference_tests.rs`. It uses the existing private tower
@@ -646,3 +688,46 @@ kernels and Stark's kernel style.
 Lily's Apache-2.0 attribution applies to the modified files. Exactness
 evidence (kernel byte tests, the private real-model verify and rollback
 control and end-to-end output hashes) is recorded in the attempt records.
+
+### Released Qwen4-35B-A3B
+
+Stark’s host verifier for this model accepts four head proposals in one
+round. The pending token and four proposals share a five-row target pass.
+The local changes size scratch and the request memory estimate for those
+rows, preserve singleton sparse-attention reductions, and replay the accepted
+recurrent prefix on rollback. The text worker selects two proposals by
+default. [Fixed-depth measurements](../../docs/benchmarks/2026-12-04-qwen4-sushi-fixed-corpus.md)
+
+Stark extends the existing Qwen4Exp graph for the released 40-layer MoE geometry and prepared oQ4e weights. The local changes cover config validation, BF16 router dispatch and the vision patch layout. Release-specific arithmetic follows the published MLX-VLM residual mixing and GDN convolution rounding, with a local Metal implementation of the MLX BF16 router's softmax, ordered selection and normalization. The release config, source weights, reference revisions, alternative arithmetic and validation are recorded in [20261203-QWEN4-01 through -05](../../docs/model-experiments/2026-12-03-qwen4-35b-a3b.md).
+
+The released Qwen4 recurrence in `src/kernels/metal/gdn.metal` follows the
+GDN arithmetic in the [pinned MLX-VLM Qwen4 model](https://github.com/Neywa-Labs/mlx-vlm/blob/bb224121e7f5a88ba727635a2f1ae7a4a9b0ccb1/mlx_vlm/models/qwen4_exp/language.py)
+and uses the contiguous-key reduction order from its [MLX-LM-derived GDN scan](https://github.com/Neywa-Labs/mlx-vlm/blob/bb224121e7f5a88ba727635a2f1ae7a4a9b0ccb1/mlx_vlm/models/qwen3_5/gated_delta.py).
+Stark retains key-major F32 recurrent state and applies the BF16 gain boundary
+from [MLX v0.32.5 RMS normalization](https://github.com/ml-explore/mlx/blob/v0.32.5/mlx/backend/metal/kernels/rms_norm.metal).
+The same scan handles prefill, cached rows, and retained-token rollback replay.
+
+The Qwen4 Q8 projections adapt the staged 64-by-64 output tile, affine NAX
+vector batching and 16-by-32-by-16 NAX fragment order from MLX v0.32.5. The installed source
+headers `quantized_nax.h` and `steel/gemm/nax.h` have SHA-256
+`42a6299e2a8d0ccd959dc8dae933b079cbc674d6f0d6f914305a3f782eb1a613` and
+`fb10bcae44095e9fed5c81213d03527dd5fe5ac11be11ec7784bd357c6f317ec`.
+Stark specializes the kernel to affine Q8/G64 BF16 operands and uses its
+existing scratch allocation for F32 split results. The tile order and
+partition policy follow the MLX sources below.
+
+- [Staged affine projection](https://github.com/ml-explore/mlx/blob/v0.32.5/mlx/backend/metal/kernels/quantized_nax.h)
+- [NAX fragment operations](https://github.com/ml-explore/mlx/blob/v0.32.5/mlx/backend/metal/kernels/steel/gemm/nax.h)
+- [Split-K dispatch](https://github.com/ml-explore/mlx/blob/v0.32.5/mlx/backend/metal/quantized.cpp#L1239-L1395)
+
+The local fused Q4 expert kernels use the affine gather-QMV input widening,
+packed dot and SIMD summation from MLX v0.32.5. They apply the released
+MLX-VLM model's BF16 SwiGLU and ordered expert blend. The source copyright
+and MIT terms are retained in `LICENSE.mlx` and `NOTICE`.
+[MLX affine quantized kernels](https://github.com/ml-explore/mlx/blob/v0.32.5/mlx/backend/metal/kernels/quantized.h)
+
+The released BF16 expert router specializes MLX v0.32.5's vector, narrow
+matrix and split-K schedules for a 2048-by-256 projection on M5. The
+pointwise router still consumes BF16 values, including batched independent
+decode rows. Apple’s MIT notice applies to the adapted Metal arithmetic.
+[MLX matrix dispatch](https://github.com/ml-explore/mlx/blob/v0.32.5/mlx/backend/metal/matmul.cpp)

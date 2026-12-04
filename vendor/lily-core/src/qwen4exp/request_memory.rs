@@ -93,8 +93,9 @@ fn moe(s: &mut Inventory, c: &Qwen4ExpConfig, m: u128, prefill: bool) -> Option<
     s.add(&[m], 4, 1)?;
     s.add(&[65536], 2, 1)?;
     if prefill {
-        s.add(&[m.min(4), e], 4, 1)?;
-        s.add(&[m.min(4)], 4, 1)?;
+        let decode_rows = m.min(host_verify_rows(c) as u128);
+        s.add(&[decode_rows, e], 4, 1)?;
+        s.add(&[decode_rows], 4, 1)?;
         s.add(&[e + 1], 4, 4)?;
         s.add(&[routed], 4, 1)?;
         // ceil(S/tile_rows) + min(E,S) <= S + min(E,S).
@@ -190,6 +191,7 @@ fn scratch(
     .max()?;
     s.add(&[largest_projection], 2, 1)?;
     if mtp {
+        let verify_rows = host_verify_rows(c) as u128;
         let gdn = c
             .layer_types
             .iter()
@@ -212,22 +214,22 @@ fn scratch(
         // conv rollback inputs; one replay output sink.
         s.add(
             &[
-                (MAX_DRAFTS + 1) as u128 * (conv + 2 * c.linear_num_value_heads as u128),
+                verify_rows * (conv + 2 * c.linear_num_value_heads as u128),
             ],
             2,
             gdn,
         )?;
         s.add(
             &[
-                (MAX_DRAFTS + 1) as u128,
+                verify_rows,
                 c.linear_num_value_heads as u128 * GDN_HEAD_DIM as u128,
             ],
             2,
             1,
         )?;
-        s.add(&[(MAX_DRAFTS + 1) as u128, conv], 2, gdn)?;
-        s.add(&[(MAX_DRAFTS + 1) as u128, c.hc_width() as u128], 2, 1)?;
-        s.add(&[(MAX_DRAFTS + 1) as u128, c.vocab_size as u128], 4, 1)?;
+        s.add(&[verify_rows, conv], 2, gdn)?;
+        s.add(&[verify_rows, c.hc_width() as u128], 2, 1)?;
+        s.add(&[verify_rows, c.vocab_size as u128], 4, 1)?;
         s.add(&[4 * 1024 * 1024], 1, 1)?;
     }
     if rows == 0 {
@@ -268,6 +270,38 @@ fn scratch(
 }
 
 impl Qwen4ExpModel {
+    /// One coordinator's scratch for any admitted Qwen4 lane. This excludes
+    /// weights and request states, already owned and budgeted by the lanes.
+    pub fn shared_batch_scratch_bytes(&self, context: &MetalContext) -> Option<usize> {
+        let c = &self.config;
+        if !c.qwen4_moe() {
+            return None;
+        }
+        let rows = crate::qwen4exp::QWEN4_MAX_BATCH_ROWS;
+        let capacity = round_capacity(c.max_position_embeddings).ok()?;
+        // The common scratch constructor also owns the MTP-shaped prefill
+        // tensors when a head is resident. Its inventory conservatively
+        // includes the optional verification allocations.
+        let mut total = scratch(c, self.kv_format, capacity, rows, self.has_mtp())?;
+        let mut row = Inventory::default();
+        qsa(&mut row, c, c.max_position_embeddings, 1)?;
+        let splits = sdpa_split_scratch_splits(c.indexer.dense_limit()) as u128;
+        let nq = c.num_attention_heads as u128;
+        row.add(&[nq, splits, c.head_dim as u128], 4, 1)?;
+        row.add(&[nq, splits, 2], 4, 1)?;
+        row.add(&[c.vocab_size as u128], 4, 2)?;
+        // Sampler maxima, local IDs and argmax partials.
+        row.add(&[1024 * 1024], 1, 1)?;
+        total.bytes = total.bytes.checked_add(row.bytes.checked_mul(rows as u128)?)?;
+        total.max_buffer = total.max_buffer.max(row.max_buffer);
+        total.add(&[rows as u128, c.vocab_size as u128], 4, 1)?;
+        total.add(&[rows as u128], 4, 2)?;
+        if total.max_buffer > context.device().maxBufferLength() as u128 {
+            return None;
+        }
+        usize::try_from(total.bytes).ok()
+    }
+
     /// Request-owned streaming vision buffers plus host staging. Charge the
     /// complete new scratch even on reuse; existing allocations are resident
     /// in the OS headroom observation. No quadratic attention buffer exists.
@@ -310,6 +344,7 @@ impl Qwen4ExpModel {
         context: &MetalContext,
         capacity: usize,
         input_tokens: usize,
+        resident_scratch_capacity: usize,
         scratch: &Scratch,
     ) -> Option<usize> {
         let target_capacity = round_capacity(capacity).ok()?;
@@ -321,19 +356,15 @@ impl Qwen4ExpModel {
         let format = self.kv_format;
         let (current_rows, resident_prefill_capacity) =
             scratch.resident_prefill_geometry(self.config.indexer.compress_ratio);
-        let resident_capacity = round_capacity(
-            scratch.resident_context_capacity(self.config.indexer.compress_ratio),
-        )
-        .ok()?;
         let bytes = additional_request_memory(
             &self.config,
             format,
             mtp,
             self.prefill_chunk,
-            target_capacity,
+            capacity,
             input_tokens as usize,
             ResidentAllocations {
-                context_capacity: resident_capacity,
+                scratch_capacity: resident_scratch_capacity,
                 prefill_rows: current_rows,
                 prefill_capacity: resident_prefill_capacity,
             },
@@ -377,7 +408,7 @@ fn vision_request_inventory(c: &crate::qwen4exp::config::VisionConfig, patches: 
 
 #[derive(Clone, Copy)]
 struct ResidentAllocations {
-    context_capacity: usize,
+    scratch_capacity: usize,
     prefill_rows: usize,
     prefill_capacity: usize,
 }
@@ -391,20 +422,22 @@ fn additional_request_memory(
     input_tokens: usize,
     resident: ResidentAllocations,
 ) -> Option<usize> {
+    // Decode scratch uses the logical reservation. KV and prefill use the
+    // rounded physical capacity, so scratch can be replaced without KV growth.
+    let replacing_scratch = capacity > resident.scratch_capacity;
     let capacity = round_capacity(capacity).ok()?;
-    let resident_capacity = round_capacity(resident.context_capacity).ok()?;
+    let resident_capacity = round_capacity(resident.scratch_capacity).ok()?;
     let rows = input_tokens
-        .max(if mtp { MAX_DRAFTS + 1 } else { 1 })
+        .max(if mtp { host_verify_rows(c) } else { 1 })
         .min(prefill_chunk)
         .checked_next_power_of_two()?
         .min(prefill_chunk);
     let old_rows = resident.prefill_rows.min(prefill_chunk);
     let old_prefill_capacity = resident.prefill_capacity.max(resident_capacity);
     let target_prefill_capacity = capacity.max(old_prefill_capacity);
-    let target_rows =
-        if capacity > resident_capacity { rows } else { rows.max(old_rows) };
+    let target_rows = if replacing_scratch { rows } else { rows.max(old_rows) };
     let target_scratch = scratch(c, format, target_prefill_capacity, target_rows, mtp)?;
-    let scratch_bytes = if capacity > resident_capacity {
+    let scratch_bytes = if replacing_scratch {
         // Decode scratch is rebuilt before state growth. The old owner remains
         // live while the complete replacement is constructed.
         target_scratch.bytes
@@ -557,7 +590,7 @@ fn request_inventory(
         state.add(&[c.hidden_size as u128, c.hc_count as u128], 2, 3)?;
     }
     let rows = input_tokens
-        .max(if mtp { MAX_DRAFTS + 1 } else { 1 })
+        .max(if mtp { host_verify_rows(c) } else { 1 })
         .min(prefill_chunk)
         .checked_next_power_of_two()?
         .min(prefill_chunk);
@@ -696,6 +729,56 @@ mod tests {
     }
 
     #[test]
+    fn million_token_qwen4_admission_accounts_for_bf16_and_the_draft_cache() {
+        let mut cfg = geometry();
+        cfg.num_hidden_layers = 40;
+        cfg.layer_types = (0..cfg.num_hidden_layers)
+            .map(|layer| {
+                if layer % 4 == 3 { LayerType::FullAttention } else { LayerType::LinearAttention }
+            })
+            .collect();
+        cfg.num_attention_heads = 16;
+        cfg.num_key_value_heads = 2;
+        cfg.head_dim = 256;
+        let context = cfg.max_position_embeddings;
+
+        // Eleven attention sites including the loaded draft. Each has K and
+        // V plus the raw and four-token block indexer key stores.
+        let bf16 = cache_bytes(&cfg, KvFormat::Bf16, true, context).unwrap();
+        let q8 = cache_bytes(&cfg, KvFormat::Q8, true, context).unwrap();
+        assert_eq!(bf16, 26_048 * context);
+        assert_eq!(q8, 15_488 * context);
+        assert_eq!(
+            bf16 - cache_bytes(&cfg, KvFormat::Bf16, false, context).unwrap(),
+            2_368 * context
+        );
+        assert_eq!(4 * (bf16 - q8), 42_240 * context);
+
+        let cold = |format| request_inventory(&cfg, format, true, 2048, context, 4096).unwrap();
+        let incremental = |format| {
+            additional_request_memory(
+                &cfg,
+                format,
+                true,
+                2048,
+                context,
+                4096,
+                ResidentAllocations {
+                    scratch_capacity: 256,
+                    prefill_rows: 0,
+                    prefill_capacity: 0,
+                },
+            )
+            .unwrap()
+        };
+        let (bf16_peak, bf16_largest_buffer) = cold(KvFormat::Bf16);
+        assert_eq!(bf16_largest_buffer, 1024 * context);
+        assert!(bf16_peak >= 2 * bf16 && bf16_peak > cold(KvFormat::Q8).0);
+        assert!(incremental(KvFormat::Bf16) >= bf16);
+        assert!(incremental(KvFormat::Bf16) > incremental(KvFormat::Q8));
+    }
+
+    #[test]
     fn incremental_request_admission_does_not_recharge_retained_state() {
         let cfg = geometry();
         let retained = additional_request_memory(
@@ -706,7 +789,7 @@ mod tests {
             16384,
             4,
             ResidentAllocations {
-                context_capacity: 16384,
+                scratch_capacity: 16384,
                 prefill_rows: 2048,
                 prefill_capacity: 16384,
             },
@@ -726,7 +809,7 @@ mod tests {
             16384,
             1,
             ResidentAllocations {
-                context_capacity: 16384,
+                scratch_capacity: 16384,
                 prefill_rows: 2048,
                 prefill_capacity: 16384,
             },
@@ -766,6 +849,18 @@ mod tests {
     }
 
     #[test]
+    fn qwen4_five_row_verify_fits_the_singleton_sparse_attention_plan() {
+        let mut cfg = geometry();
+        assert_eq!(host_verify_rows(&cfg), 4);
+        cfg.hidden_size = 2048;
+        let rows = host_verify_rows(&cfg);
+        assert_eq!(rows, 5);
+        let (k, ratio) = (cfg.indexer.block_topk(), cfg.indexer.compress_ratio);
+        let split = qsa::SparseSplitPlan::for_rows(1, cfg.num_attention_heads / cfg.num_key_value_heads);
+        assert!(qsa::split_scratch_slots(rows, k, ratio) >= rows * split.splits(k, ratio));
+    }
+
+    #[test]
     fn incremental_request_admission_charges_context_growth_overlap() {
         let cfg = geometry();
         let retained = additional_request_memory(
@@ -776,7 +871,7 @@ mod tests {
             16384,
             4,
             ResidentAllocations {
-                context_capacity: 16384,
+                scratch_capacity: 16384,
                 prefill_rows: 1024,
                 prefill_capacity: 16384,
             },
@@ -790,7 +885,7 @@ mod tests {
             32768,
             4,
             ResidentAllocations {
-                context_capacity: 16384,
+                scratch_capacity: 16384,
                 prefill_rows: 1024,
                 prefill_capacity: 16384,
             },
@@ -798,5 +893,33 @@ mod tests {
         .unwrap();
         assert!(growth > retained);
         assert!(growth >= cache_bytes(&cfg, KvFormat::Q8, false, 32768).unwrap());
+    }
+
+    #[test]
+    fn auxiliary_scratch_replacement_is_charged_within_one_kv_allocation_step() {
+        let cfg = geometry();
+        let bootstrap = 256;
+        let kv_capacity = round_capacity(bootstrap).unwrap();
+        assert_eq!(round_capacity(2 * bootstrap).unwrap(), kv_capacity);
+        for format in [KvFormat::Q8, KvFormat::Bf16] {
+            let estimate = |capacity| {
+                additional_request_memory(
+                    &cfg,
+                    format,
+                    true,
+                    4096,
+                    capacity,
+                    4,
+                    ResidentAllocations {
+                        scratch_capacity: bootstrap,
+                        prefill_rows: 0,
+                        prefill_capacity: 0,
+                    },
+                )
+                .unwrap()
+            };
+            let replacement = scratch(&cfg, format, kv_capacity, 0, true).unwrap().bytes;
+            assert_eq!(estimate(2 * bootstrap) - estimate(bootstrap), replacement as usize);
+        }
     }
 }

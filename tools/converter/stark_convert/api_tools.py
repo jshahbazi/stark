@@ -19,6 +19,7 @@ from .inkling_chat import parse_response as parse_inkling_response
 from .inkling_prepare import TEMPLATE_SHA as INKLING_TEMPLATE_SHA
 from .json_budget import check_json_structure
 from .local_api import APIError
+from .qwen4_chat import TEMPLATE_SHA256 as QWEN4_TEMPLATE_SHA256
 from .resource_budget import INPUT_BYTES
 from .template_compat import MAX_TEMPLATE_BYTES, template_program_sha256
 from .tool_protocols import (
@@ -43,11 +44,13 @@ _CALL_ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 _PARSER = "qwen3-hermes-v1"
 _XML_PARSER = "qwen38-xml-v1"
 _QWEN35_XML_PARSER = "qwen35-xml-v1"
+QWEN4_TOOL_PARSER = "qwen4-xml-v1"
 _GLM_PARSER = "glm53-xml-v1"
 HY4_TOOL_PARSER = "hy4-flash-xml-v1"
 HY4_REASONING_TAGS = ("<think:opensource>", "</think:opensource>")
 _KEY_VALUE_PARSERS = frozenset({_GLM_PARSER, HY4_TOOL_PARSER})
-_XML_PARSERS = frozenset({_XML_PARSER, _QWEN35_XML_PARSER, *_KEY_VALUE_PARSERS})
+_XML_PARSERS = frozenset({_XML_PARSER, _QWEN35_XML_PARSER, QWEN4_TOOL_PARSER, *_KEY_VALUE_PARSERS})
+_QWEN4_CALL_BOUNDARIES = {"<tool_call>": 248058, "</tool_call>": 248059}
 _HERMES_PARSERS = frozenset({_PARSER, "smollm3-hermes-v1"})
 TOOL_PARSERS = frozenset({*_HERMES_PARSERS, *_XML_PARSERS, *FORMATS, INKLING_PARSER})
 # Official Qwen/Qwen3-0.6B tokenizer_config.json chat_template at revision
@@ -402,6 +405,8 @@ def tool_parser_for(codec: dict | None) -> str | None:
         return _XML_PARSER
     if digest == QWEN35_XML_TEMPLATE_SHA256:
         return _QWEN35_XML_PARSER
+    if digest == QWEN4_TEMPLATE_SHA256:
+        return QWEN4_TOOL_PARSER
     if digest in {GLM53_TEMPLATE_SHA256, FLINT_TEMPLATE_SHA256}:
         return _GLM_PARSER
     if digest in {HY4_TEMPLATE_SHA256, HY4_STQ_TEMPLATE_SHA256}:
@@ -1138,6 +1143,7 @@ def parse_tool_output(
     call_id_prefix: str,
     tool_choice: str | dict = "auto",
     initial_thinking: bool = False,
+    generated_token_ids: list[int] | None = None,
 ) -> tuple[dict, str]:
     """Parse only complete calls after generation; never repair model output.
 
@@ -1162,6 +1168,13 @@ def parse_tool_output(
             + ".",
             "invalid_tool_call",
         )
+
+    if parser == QWEN4_TOOL_PARSER and (
+        not isinstance(generated_token_ids, list)
+        or any(text.count(tag) != generated_token_ids.count(token) for tag, token in _QWEN4_CALL_BOUNDARIES.items())
+    ):
+        # A marker emitted as ordinary pieces must never release a client tool call.
+        raise invalid("format")
 
     if parser == INKLING_PARSER:
         message, frames, malformed = parse_inkling_response(text)

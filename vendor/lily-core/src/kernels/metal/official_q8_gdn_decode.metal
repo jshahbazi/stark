@@ -198,21 +198,21 @@ inline U official_q8_gdn_qdot(
   return scale * accum + sum * bias;
 }
 
-template <typename T, int group_size, int bits>
+template <typename T, int group_size, int bits,
+          int packs_per_thread = (bits == 2 ? 1 : 2),
+          int results_per_simdgroup = 4, typename Output = T>
 inline void official_q8_gdn_qmv_fast_impl(
     const device uint32_t* w,
     const device T* scales,
     const device T* biases,
     const device T* x,
-    device T* y,
+    device Output* y,
     const constant int& in_vec_size,
     const constant int& out_vec_size,
     uint3 tid [[threadgroup_position_in_grid]],
     uint simd_gid [[simdgroup_index_in_threadgroup]],
     uint simd_lid [[thread_index_in_simdgroup]]) {
-  constexpr int packs_per_thread = bits == 2 ? 1 : 2;
   constexpr int num_simdgroups = 2;
-  constexpr int results_per_simdgroup = 4;
   constexpr int pack_factor = official_q8_gdn_get_pack_factor<bits, 32>();
   constexpr int bytes_per_pack = official_q8_gdn_get_bytes_per_pack<bits, 32>();
   constexpr int values_per_thread = pack_factor * packs_per_thread;
@@ -260,9 +260,93 @@ inline void official_q8_gdn_qmv_fast_impl(
   for (int row = 0; row < results_per_simdgroup; row++) {
     result[row] = simd_sum(result[row]);
     if (simd_lid == 0) {
-      y[row] = static_cast<T>(result[row]);
+      y[row] = static_cast<Output>(static_cast<T>(result[row]));
     }
   }
+}
+
+// MLX v0.32.5's four-output affine gather_qmv uses one pack per lane.
+// The ordinary singleton uses a partial qmv_fast tile with two packs.
+// Qwen4's entire 8192-element row is aligned to either block width, and
+// launching one SIMD-group covers the complete four-output tile.
+#define QWEN4_NARROW_QMV_KERNEL(NAME, PACKS, OUT_ROWS, OUTPUT) \
+kernel void NAME( \
+    device const uint* codes [[buffer(0)]], \
+    device const bfloat* scales [[buffer(1)]], \
+    device const bfloat* biases [[buffer(2)]], \
+    device const bfloat* x [[buffer(3)]], \
+    device OUTPUT* y [[buffer(4)]], \
+    constant int& K [[buffer(5)]], \
+    constant int& N [[buffer(6)]], \
+    uint3 tid [[threadgroup_position_in_grid]], \
+    uint simd_gid [[simdgroup_index_in_threadgroup]], \
+    uint simd_lid [[thread_index_in_simdgroup]]) { \
+    official_q8_gdn_qmv_fast_impl<bfloat, 64, 8, PACKS, OUT_ROWS>( \
+        codes, scales, biases, x, y, K, N, tid, simd_gid, simd_lid); \
+}
+
+QWEN4_NARROW_QMV_KERNEL(qwen4_hc_inject_gather_qmv_g64_bf16, 1, 4, bfloat)
+QWEN4_NARROW_QMV_KERNEL(qwen4_hc_inject_qmv_fast_g64_bf16, 2, 4, bfloat)
+QWEN4_NARROW_QMV_KERNEL(qwen4_shared_gather_qmv_g64_bf16, 1, 1, bfloat)
+QWEN4_NARROW_QMV_KERNEL(qwen4_shared_qmv_fast_g64_bf16, 2, 1, bfloat)
+QWEN4_NARROW_QMV_KERNEL(qwen4_shared_qmv_fast_g64_f32, 2, 1, float)
+
+// Adapted from MLX v0.32.5 affine qmv_wide_impl. The prepared Qwen4 shared
+// expert repeats each G128 scale/bias in two G64 slots. Assign original
+// source groups to the eight K lanes.
+kernel void qwen4_qmv_wide_g64_storage_bf16(
+    device const uint* codes [[buffer(0)]],
+    device const bfloat* scales [[buffer(1)]],
+    device const bfloat* biases [[buffer(2)]],
+    device const bfloat* x [[buffer(3)]],
+    device bfloat* y [[buffer(4)]],
+    constant int& K [[buffer(5)]],
+    constant int& N [[buffer(6)]],
+    constant int& M [[buffer(7)]],
+    constant int& vectors_per_group [[buffer(8)]],
+    constant int& source_group_size [[buffer(9)]],
+    uint3 tid [[threadgroup_position_in_grid]],
+    uint simd_group [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    const int k_lane = lane % 8;
+    const int out_row = tid.y * 8 + simd_group * 4 + lane / 8;
+    const int vec0 = tid.x * vectors_per_group;
+    const int vecs = min(vectors_per_group, M - vec0);
+    const device uint8_t* w = (const device uint8_t*)codes + out_row * K;
+    const device bfloat* s = scales + out_row * (K / 64);
+    const device bfloat* b = biases + out_row * (K / 64);
+    float result[8] = {0};
+    for (int group = k_lane; group < K / source_group_size; group += 8) {
+        const int metadata = group * (source_group_size / 64);
+        const float scale = float(s[metadata]);
+        const float bias = float(b[metadata]);
+        const int first = group * source_group_size;
+        for (int k = first; k < first + source_group_size; k += 8) {
+            float decoded[8];
+            #pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                decoded[i] = scale * float(w[k + i]) + bias;
+            }
+            for (int vec = 0; vec < vecs; ++vec) {
+                const device bfloat* input = x + (vec0 + vec) * K + k;
+                float acc = 0.0f;
+                #pragma unroll
+                for (int i = 0; i < 8; ++i) {
+                    acc += float(input[i]) * decoded[i];
+                }
+                result[vec] += acc;
+            }
+        }
+    }
+    for (int vec = 0; vec < vecs; ++vec) {
+        float acc = result[vec];
+        acc += simd_shuffle_down(acc, 4);
+        acc += simd_shuffle_down(acc, 2);
+        acc += simd_shuffle_down(acc, 1);
+        if (k_lane == 0) {
+            y[(vec0 + vec) * N + out_row] = bfloat(acc);
+        }
+    }
 }
 
 kernel void official_q8_gdn_decode_qmv_fast_g64_bf16(

@@ -6,6 +6,7 @@ from typing import Any
 
 _MAX_DRAFTS = 2**32 - 1
 _SAMPLING = "exact-rejection-v1"
+_QWEN4_VERIFICATION = "qwen4-batched-decode-exact-v1"
 _INKLING_SAMPLING = "native-target-draw-match-v1"
 _INKLING_VERIFICATION = "inkling-dspark-target-draw-v1"
 _INKLING_SHORT_VERIFICATION = "inkling-dspark-short-target-draw-v1"
@@ -53,6 +54,10 @@ def mtp_capabilities(readiness: Any) -> dict[str, Any]:
         or type(default) is not int
         or not (
             default == 0
+            or (
+                (sampling, verification, maximum) == (_SAMPLING, _QWEN4_VERIFICATION, 4)
+                and default == recommended == 2
+            )
             # The Inkling multi-row source verifier drafts by default.
             or (
                 (sampling, verification, maximum) == (_INKLING_SAMPLING, _INKLING_SHORT_VERIFICATION, 3)

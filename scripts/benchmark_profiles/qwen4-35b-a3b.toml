@@ -1,0 +1,68 @@
+# Qwen4-35B-A3B using the pinned MLX oQ4e MTP pack.
+schema = "stark-benchmark-profile-v1"
+key = "qwen4-35b-a3b"
+title = "Qwen4-35B-A3B MLX oQ4e MTP"
+# Both arms use the same oQ4e-MTP source pack. Each runs its text drafting default.
+status = "complete"
+reference_arm = "mlxvlm-oq4e-mtp"
+
+[source]
+repo = "Qwen/Qwen4-35B-A3B"
+revision = "c06f0c19d9411aba77f8d5948f69ae825c7161cb"
+
+[client]
+reasoning = "off"
+cache_tag_base = "qwen4bench"
+
+[stark]
+served_model_id = "qwen4-35b-a3b-oq4e-mtp"
+model_type = "qwen4_moe"
+vocab_size = 248320
+chat_adapter = "think-tags-v1"
+template_sha256 = "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0"
+image_capable = true
+drafting = "engine-default"
+default_artifact = "oq4e-mtp"
+
+[stark.context]
+# Planning bracket. The loaded worker must admit the actual request capacity.
+minimum = 8192
+maximum = 34816
+burst = 2048
+
+[stark.artifacts.oq4e-mtp]
+description = "MLX oQ4e checkpoint with original MTP and vision weights"
+quantization = "oQ4e MLX affine 4/6/8-bit"
+match = "mlx-oq4e-mtp"
+path = "models/qwen4-35b-a3b-oq4e-mtp"
+repo = "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
+revision = "1818a053e7a73515b84be7661dd628c4db7e375f"
+
+[[reference]]
+engine = "mlx-vlm"
+label = "MLX-VLM"
+arm_prefix = "mlxvlm"
+binary = "runtime/qwen4-reference-env/bin/mlx_vlm.server"
+version = "0.8.2 (bb224121e7f5a88ba727635a2f1ae7a4a9b0ccb1)"
+
+[reference.artifacts.oq4e-mtp]
+description = "Original MLX oQ4e checkpoint with compatible official tokenizer files"
+quantization = "oQ4e MLX affine 4/6/8-bit"
+match = "mlx-oq4e-mtp"
+path = "runtime/qwen4-mlx-vlm-http-reference/model"
+repo = "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
+revision = "1818a053e7a73515b84be7661dd628c4db7e375f"
+record = "docs/benchmarks/2026-12-04-qwen4-quick-server.md"
+
+[quality]
+reference_artifact = "oq4e-mtp"
+reference_path = "mlx-vlm"
+probe = "qwen4_quality"
+probe_format = "stark-benchmark-quality-v1"
+probe_command = [
+  "runtime/qwen4-reference-env/bin/python", "scripts/qwen4_quality.py",
+  "--example", "target/release/examples/hybrid_prefill_readouts",
+  "--model", "models/qwen4-35b-a3b-oq4e-mtp",
+  "--source", "models/qwen4-35b-a3b-oq4e-source",
+  "--corpus", "<natural-text-file>", "--output", "<new-quality-report>",
+]

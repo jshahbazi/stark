@@ -6,7 +6,7 @@ use anyhow::{Result, ensure};
 use std::slice::ChunksExact;
 
 use super::model::{
-    AttnPos, BatchMode, DecodeState, LayerState, MAX_DRAFTS, Qwen4ExpModel, Scratch,
+    AttnPos, BatchMode, DecodeState, LayerState, Qwen4ExpModel, Scratch, host_verify_rows,
 };
 use super::ngram::NgramHasher;
 use super::spec::Rollback;
@@ -16,7 +16,7 @@ use crate::kernels::{
     sample::{CHAIN_ARGMAX_TINY, SamplingParams, argmax_chain_f32},
 };
 use crate::metal::{BlitCopy, EncodedPass, MetalContext};
-use crate::moe_ffn::{prefix_rows, project_mat};
+use crate::moe_ffn::{prefix_rows, project_lm_logits};
 use crate::tensor::Tensor;
 
 /// Readouts for a pending token and its proposed successors. Consumed by
@@ -106,7 +106,12 @@ pub struct HostDrafts<'a> {
 }
 
 impl Qwen4ExpModel {
-    /// Verifies the pending token and up to three proposals in one batched
+    /// Maximum draft depth for the host-sampled path with the loaded head.
+    pub fn max_host_drafts(&self) -> usize {
+        if self.weights.mtp.is_some() { host_verify_rows(&self.config) - 1 } else { 0 }
+    }
+
+    /// Verifies the pending token and its proposals in one batched
     /// graph with the ordinary decode arithmetic at every active boundary.
     /// The strict single-token implementation remains a reference control.
     pub fn verify_host_batched(
@@ -133,7 +138,7 @@ impl Qwen4ExpModel {
     ) -> Result<()> {
         ensure!(
             state.spec.is_none()
-                && (1..=MAX_DRAFTS + 1).contains(&rows)
+                && (1..=host_verify_rows(&self.config)).contains(&rows)
                 && self.weights.mtp.is_some()
                 && s.spec.is_some(),
             "invalid candidate verification state"
@@ -155,7 +160,7 @@ impl Qwen4ExpModel {
             s.prefill.as_ref().ok_or_else(|| anyhow::anyhow!("candidate scratch"))?;
         ensure!(
             state.spec.is_none()
-                && (1..=MAX_DRAFTS + 1).contains(&rows)
+                && (1..=host_verify_rows(&self.config)).contains(&rows)
                 && rows <= capacity.m
                 && state.pos + rows <= state.capacity(),
             "invalid candidate verification state"
@@ -186,7 +191,7 @@ impl Qwen4ExpModel {
     ) -> Result<HostVerification> {
         ensure!(
             state.spec.is_none()
-                && drafts.len() <= MAX_DRAFTS
+                && drafts.len() <= self.max_host_drafts()
                 && self.weights.mtp.is_some()
                 && s.spec.is_some(),
             "invalid candidate verification state"
@@ -287,13 +292,14 @@ impl Qwen4ExpModel {
             &[],
         )?;
         self.hc_read_batched(ctx, &pass, &mtp.mixer, hyper, s, &ps)?;
-        project_mat(
+        project_lm_logits(
             ctx,
             &pass,
             &ps.hc.mixed,
             mtp.head(&self.weights.lm_head),
             &logits,
             &s.dequant,
+            self.config.qwen4_moe(),
         )?;
         pass.level_barrier(&[&logits])?;
         s.sync.signal_done(&pass)?;
@@ -313,7 +319,7 @@ impl Qwen4ExpModel {
         sample: &mut dyn FnMut(&[f32]) -> Result<u32>,
     ) -> Result<Vec<u32>> {
         ensure!(state.spec.is_none() && state.pos > 0, "invalid host draft state");
-        ensure!((1..=MAX_DRAFTS).contains(&drafts), "invalid host draft count");
+        ensure!((1..=self.max_host_drafts()).contains(&drafts), "invalid host draft count");
         ensure!((first as usize) < self.config.vocab_size, "invalid host draft input");
         state.ensure_capacity(ctx, state.pos + drafts)?;
         self.ensure_prefill_scratch(ctx, s, 1, state.capacity())?;
@@ -356,7 +362,7 @@ impl Qwen4ExpModel {
         sample: &mut dyn FnMut(&[f32]) -> Result<u32>,
     ) -> Result<HostDrafts<'a>> {
         ensure!(state.spec.is_none() && state.pos > 0, "invalid host draft state");
-        ensure!((1..=MAX_DRAFTS).contains(&drafts), "invalid host draft count");
+        ensure!((1..=self.max_host_drafts()).contains(&drafts), "invalid host draft count");
         ensure!((first as usize) < self.config.vocab_size, "invalid host draft input");
         // Grow first: the verify graph is encoded before its turn.
         self.prepare_host_verification(ctx, state, s, drafts + 1)?;
@@ -428,13 +434,14 @@ impl Qwen4ExpModel {
                 &[],
             )?;
             self.hc_read_batched(ctx, &pass, &mtp.mixer, hyper, s, &ps)?;
-            project_mat(
+            project_lm_logits(
                 ctx,
                 &pass,
                 &ps.hc.mixed,
                 mtp.head(&self.weights.lm_head),
                 &logits,
                 &s.dequant,
+                self.config.qwen4_moe(),
             )?;
             pass.level_barrier(&[&logits])?;
             argmax_chain_f32(
@@ -588,7 +595,7 @@ impl Qwen4ExpModel {
         drafts: &[u32],
     ) -> Result<HostVerification> {
         ensure!(
-            state.spec.is_none() && drafts.len() <= MAX_DRAFTS,
+            state.spec.is_none() && drafts.len() <= self.max_host_drafts(),
             "invalid host verify state"
         );
         let mut tokens = Vec::with_capacity(drafts.len() + 1);

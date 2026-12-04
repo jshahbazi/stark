@@ -159,6 +159,8 @@ enum Request {
         #[serde(default, deserialize_with = "present_value")]
         mtp_lookup: Option<bool>,
         #[serde(default)]
+        qwen4_batch_peer: bool,
+        #[serde(default)]
         stop_token_ids: Vec<u32>,
         #[serde(default)]
         stream: bool,
@@ -171,7 +173,10 @@ enum Request {
     },
     ResetCache {},
     PrepareImage {
-        rendered_prompt: String,
+        #[serde(default, deserialize_with = "present_value")]
+        rendered_prompt: Option<String>,
+        #[serde(default, deserialize_with = "present_value")]
+        input_token_ids: Option<Vec<u32>>,
         image: ImageReference,
         context_tokens: u32,
         max_new_tokens: u32,
@@ -253,7 +258,7 @@ fn image_family_limits(
         | ("qwen35-dense-affine-merged-v3", 3, 3)
         | ("qwen35-moe-affine-merged-v4", 4, 3)
         | ("qwen35-moe-bf16-merged-v5", 5, 3) => ((16, 2), 4096, 1024),
-        ("qwen38-lily-retained-bf16-vision-v1", 1, 6) => ((16, 2), 65_536, 16_384),
+        ("qwen38-lily-retained-bf16-vision-v1" | "qwen4-retained-bf16-vision-v1", 1, 6) => ((16, 2), 65_536, 16_384),
         (
             "gemma4-e2b-bf16-v1"
             | "gemma4-e4b-bf16-v1"
@@ -283,6 +288,7 @@ mod image_family_tests {
             ("qwen35-moe-affine-merged-v4", 4, 3, (16, 2), (4096, 1024, 1048576)),
             ("qwen35-moe-bf16-merged-v5", 5, 3, (16, 2), (4096, 1024, 1048576)),
             ("qwen38-lily-retained-bf16-vision-v1", 1, 6, (16, 2), (65_536, 16_384, 16_777_216)),
+            ("qwen4-retained-bf16-vision-v1", 1, 6, (16, 2), (65_536, 16_384, 16_777_216)),
             ("gemma4-e2b-bf16-v1", 1, 4, (16, 3), (2520, 280, 645120)),
             ("gemma4-e4b-bf16-v1", 1, 4, (16, 3), (2520, 280, 645120)),
             ("gemma4-31b-bf16-v1", 1, 4, (16, 3), (2520, 280, 645120)),
@@ -373,6 +379,12 @@ pub(crate) struct GenerationOptions {
     pub request_id: u64,
     /// Present only when prefix reuse is enabled and the host supplied a scope.
     pub cache_scope: Option<CacheScope>,
+}
+
+#[derive(Default)]
+pub(crate) struct TextBatchAdmission {
+    pub(crate) default_mtp: bool,
+    pub(crate) peer_reserved: bool,
 }
 
 /// Actual request identity needed to inventory retained state safely. Legacy
@@ -730,6 +742,21 @@ pub(crate) trait GenerationBackend {
     ) -> Result<u32, &'static str> {
         Ok(options.mtp_drafts)
     }
+    fn begin_text_generation(
+        &mut self,
+        _input: &[u32],
+        options: &GenerationOptions,
+        _admission: TextBatchAdmission,
+    ) -> Result<(u32, &'static str), &'static str> {
+        Ok((self.effective_mtp_drafts(options)?, "unsupported_sampling"))
+    }
+    fn finish_text_generation(&mut self) {}
+    fn qwen4_batch_rows(&self) -> Option<usize> {
+        None
+    }
+    fn qwen4_batch_steps_by_rows(&self) -> Option<&[usize]> {
+        None
+    }
     fn image_geometry(&self) -> (u32, u32) {
         (16, 2)
     }
@@ -850,7 +877,7 @@ fn valid_ids(
     ids.iter().all(|id| (*id as usize) < vocab_size)
 }
 
-fn write_reply(
+pub(crate) fn write_reply(
     writer: &mut impl Write,
     value: &impl Serialize,
 ) -> Result<(), &'static str> {
@@ -1091,10 +1118,16 @@ impl<B: GenerationBackend> GenerationWorker<B> {
         options: &GenerationOptions,
         stream: bool,
         output: &mut impl Write,
+        admission: TextBatchAdmission,
     ) -> Result<Value, &'static str> {
         let started = Instant::now();
         let requested_drafts = options.mtp_drafts;
-        let effective_drafts = self.backend.effective_mtp_drafts(options)?;
+        let text_request = image.is_none();
+        let (effective_drafts, fallback_reason) = if image.is_some() {
+            (self.backend.effective_mtp_drafts(options)?, "unsupported_sampling")
+        } else {
+            self.backend.begin_text_generation(input, options, admission)?
+        };
         if effective_drafts > requested_drafts || (effective_drafts != 0 && effective_drafts != requested_drafts) {
             return Err("invalid_generation_output");
         }
@@ -1223,6 +1256,9 @@ impl<B: GenerationBackend> GenerationWorker<B> {
         if let Some(allocation) = self.backend.context_allocation_metadata() {
             reply["context_allocation"] = allocation;
         }
+        if text_request && let Some(steps) = self.backend.qwen4_batch_steps_by_rows() {
+            reply["qwen4_batch_steps_by_rows"] = json!(steps);
+        }
         if self.backend.mtp_capabilities() != self.mtp {
             return Err("invalid_generation_output");
         }
@@ -1257,7 +1293,7 @@ impl<B: GenerationBackend> GenerationWorker<B> {
             }
             if effective_drafts != requested_drafts {
                 fields.insert("requested_drafts".to_owned(), json!(requested_drafts));
-                fields.insert("fallback_reason".to_owned(), json!("unsupported_sampling"));
+                fields.insert("fallback_reason".to_owned(), json!(fallback_reason));
             }
             reply["mtp"] = metadata;
         }
@@ -1394,6 +1430,7 @@ impl<B: GenerationBackend> GenerationWorker<B> {
                 mtp_drafts,
                 mtp_policy,
                 mtp_lookup,
+                qwen4_batch_peer,
                 stop_token_ids,
                 stream,
                 stop,
@@ -1401,6 +1438,10 @@ impl<B: GenerationBackend> GenerationWorker<B> {
                 cache_scope,
             } => {
                 let cache_scope = self.resolve_cache_scope(cache_scope)?;
+                let admission = TextBatchAdmission {
+                    default_mtp: mtp.is_none() && mtp_drafts.is_none() && mtp_policy.is_none() && mtp_lookup.is_none(),
+                    peer_reserved: qwen4_batch_peer,
+                };
                 let mut drafts = self.resolve_default_mtp(mtp, mtp_drafts, &sampling)?;
                 let mtp_scheduling =
                     self.resolve_mtp_scheduling(mtp_policy, mtp_lookup, mtp_drafts.is_some(), &mut drafts)?;
@@ -1444,16 +1485,21 @@ impl<B: GenerationBackend> GenerationWorker<B> {
                 {
                     return Err("context_overflow");
                 }
-                self.generate_completion(&input, None, input.len(), &options, stream, output)
+                self.generate_completion(&input, None, input.len(), &options, stream, output, admission)
             },
             Request::PrepareImage {
                 rendered_prompt,
+                input_token_ids,
                 image,
                 context_tokens,
                 max_new_tokens,
                 request_id,
             } => {
-                if rendered_prompt.len() > self.budget.input_bytes {
+                if rendered_prompt.as_ref().is_some_and(|prompt| prompt.len() > self.budget.input_bytes)
+                    || input_token_ids
+                        .as_ref()
+                        .is_some_and(|ids| ids.len() > self.budget.input_bytes / std::mem::size_of::<u32>())
+                {
                     return Err("resource_budget_exceeded");
                 }
                 if !self.backend.supports_images() || self.media.is_none() {
@@ -1477,8 +1523,12 @@ impl<B: GenerationBackend> GenerationWorker<B> {
                 if self.backend.cancelled(request_id)? {
                     return Err("generation_cancelled");
                 }
-                let tokens = self.tokenize(&rendered_prompt, false)?;
-                if tokens.is_empty() {
+                let tokens = match (rendered_prompt, input_token_ids) {
+                    (Some(prompt), None) => self.tokenize(&prompt, false)?,
+                    (None, Some(ids)) => ids,
+                    _ => return Err("invalid_image_request"),
+                };
+                if tokens.is_empty() || !valid_ids(&tokens, self.backend.vocab_size()) {
                     return Err("invalid_image_request");
                 }
                 // The one source image placeholder cannot shrink. Reject a
@@ -1581,6 +1631,7 @@ impl<B: GenerationBackend> GenerationWorker<B> {
                     &options,
                     stream,
                     output,
+                    TextBatchAdmission::default(),
                 )
             },
             Request::ResetCache {} => {
@@ -1636,6 +1687,9 @@ impl<B: GenerationBackend> GenerationWorker<B> {
             self.backend.begin_generation_request();
         }
         let result = request.and_then(|request| self.handle(request, output));
+        if generate {
+            self.backend.finish_text_generation();
+        }
         if result.is_err() {
             self.prepared = None;
             self.backend.clear_prefix_cache();
@@ -1791,6 +1845,12 @@ pub(crate) fn run_lines<B: GenerationBackend>(
             "generation_lane_context_tokens"
         };
         readiness[field] = json!(worker.lane_context_tokens);
+        if let Some(rows) = worker.backend.qwen4_batch_rows().map(|rows| rows.min(worker.lane_context_tokens.len() + 1))
+            && rows >= 2
+        {
+            readiness["qwen4_batch_rows"] = json!(rows);
+            readiness["qwen4_batch_peer_hint"] = json!(true);
+        }
     }
     readiness["context_sizing_policy"] = json!(capacity.policy());
     if let Some(sizing) = capacity.sizing_metadata() {
@@ -3172,6 +3232,23 @@ mod tests {
     }
 
     #[test]
+    fn image_prepare_accepts_explicit_ids_and_rejects_ambiguous_or_invalid_inputs() {
+        let root = crate::media::tests::PrivateRoot::new();
+        let mut worker = image_worker(&root);
+        let mut request = image_prepare(&root);
+        request["input_token_ids"] = json!([2, 3]);
+        assert_eq!(post(&mut worker, request.clone())["error"], "invalid_image_request");
+        request.as_object_mut().unwrap().remove("rendered_prompt");
+        assert!(post(&mut worker, request.clone()).get("prepared_id").is_some());
+        assert_eq!(worker.backend.tokenization_calls, 0);
+        for ids in [json!([]), json!([u32::MAX])] {
+            request["input_token_ids"] = ids;
+            assert_eq!(post(&mut worker, request.clone())["error"], "invalid_image_request");
+        }
+        assert_eq!(worker.backend.image_preparations, 1);
+    }
+
+    #[test]
     fn image_requests_keep_drafts_zero_between_mtp_text_requests() {
         let root = crate::media::tests::PrivateRoot::new();
         let mut backend = worker().backend;
@@ -3223,7 +3300,7 @@ mod tests {
         request["image"]["path"] = json!("not-allowed");
         assert_eq!(post(&mut vision_worker, request)["error"], "invalid_request");
         let mut request = image_prepare(&root);
-        request["input_token_ids"] = json!([2]);
+        request["token_ids"] = json!([2]);
         assert_eq!(post(&mut vision_worker, request)["error"], "invalid_request");
         assert_eq!(vision_worker.backend.image_preparations, 0);
     }

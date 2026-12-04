@@ -412,8 +412,8 @@ Reply: `{"text":"...","token_count":N}`. An empty vector is valid. The whole vec
 | `seed` | Optional unsigned 64-bit integer, default 0. Only stochastic sampling uses it. |
 | `sampling` | Optional, default `{"mode":"greedy"}`. See [Sampling](#sampling). |
 | `thinking_budget_tokens` | Optional positive 32-bit integer, available when `thinking_budget_supported` is `true`. Omit to disable. Supported on `generate` and `generate_image`, with `max_new_tokens` of at least four. |
-| `mtp` | Optional boolean, default `false`. `true` uses this model's `recommended_drafts`; `false` disables MTP. Unsupported models reject `true` with `mtp_not_supported`. Applies to text `generate` only. |
-| `mtp_drafts` | Optional explicit draft count, default 0. Nonzero values must fit the loaded model's `max_drafts`. Retained for advanced callers and benchmarks. Supply either `mtp` or `mtp_drafts`; supplying both, including `false` and `0`, is invalid. |
+| `mtp` | Optional boolean. `true` uses this model's `recommended_drafts`, and `false` disables MTP. Unsupported models reject `true` with `mtp_not_supported`. Applies to text `generate` only. |
+| `mtp_drafts` | Optional explicit draft count. Nonzero values must fit the loaded model's `max_drafts`. Use either `mtp` or `mtp_drafts` to override the model default. Supplying both, including `false` and `0`, is invalid. |
 | `mtp_policy` | Optional, `"fixed"` or `"adaptive"`. Only on backends whose readiness `mtp` object lists `policies`. When omitted on a request with MTP on, the loaded model's readiness `default_policy` applies: `"adaptive"` on the pinned Lily Q4-XL artifact, `"fixed"` elsewhere. `"fixed"` opts out. See [MTP round scheduling](#mtp-round-scheduling). |
 | `mtp_lookup` | Optional boolean. `true` allows prompt-lookup proposals. When omitted on a request with MTP on, the loaded model's readiness `default_lookup` applies: `true` on the pinned Lily Q4-XL artifact, `false` elsewhere. `false` opts out. Same availability as `mtp_policy`. |
 | `stop_token_ids` | Optional, at most 256 distinct token IDs below `vocab_size`. Added to the model's EOS IDs; a model EOS cannot be removed. |
@@ -504,16 +504,20 @@ acknowledgement fences the worker.
 Use `"mtp": true` for the recommendation, `"mtp": false` to disable it, or
 `"mtp_drafts": N` for an explicit supported depth. If neither selector is
 present, the worker uses the loaded backend's `default_drafts`, reported in
-readiness; this is normally zero. The explicitly staged GLM EXL3
-`bf16-native-experimental` profile sets that default to three. Send
-`"mtp": false` or `"mtp_drafts": 0` to request serial generation for that
-profile. The default `headless-reference` stage and other model families retain
-their existing defaults. `mtp` requires a boolean and `mtp_drafts` an unsigned
-integer; `null` and conflicting selectors are rejected. Completion metadata
+readiness. The explicitly staged GLM EXL3 `bf16-native-experimental` profile
+sets that default to three. Send `"mtp": false` or `"mtp_drafts": 0` to request
+serial generation. `mtp` requires a boolean and `mtp_drafts` an unsigned
+integer. The worker rejects `null` and conflicting selectors. Completion metadata
 reports the resolved `enabled` state and `drafts` limit,
 `sampling` and `verification`, plus backend counters when available.
 Selection is request-local, so changing it requires no model reload and does
 not carry a mode into later native requests. Current operations are text-only.
+
+The retained Qwen4-35B-A3B oQ4e MTP artifact defaults to two drafts for text
+and supports an explicit maximum of four. Its verifier is reported as
+`qwen4-batched-decode-exact-v1`. Terminal, menu bar and OpenAI-compatible API
+text generation use the recommended two drafts when MTP is enabled. Image
+requests use zero drafts.
 
 Native Lily and official mixed-affine Qwen3.8 checkpoints with their trained
 head currently implement this capability. They recommend two drafts with a

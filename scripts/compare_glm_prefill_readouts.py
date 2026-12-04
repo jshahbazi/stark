@@ -63,14 +63,14 @@ def read_exact(fd, count, deadline):
     return data
 
 
-def run_arm(args, env, label):
+def run_arm(args, env, label, *, with_images=False):
     read_fd, write_fd = os.pipe()
     process = None
     deadline = time.monotonic() + args.timeout
     try:
         process = subprocess.Popen(
             [str(args.example.resolve()), str(args.model.resolve()), str(args.corpus.resolve()),
-             ",".join(map(str, args.lengths)), str(write_fd)],
+             ",".join(map(str, args.lengths)), str(write_fd), *(["--with-images"] if with_images else [])],
             pass_fds=(write_fd,), stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
         )

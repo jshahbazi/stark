@@ -68,7 +68,7 @@ def _text(value: str) -> str:
     return value
 
 
-def _content(value: Any, images: list | None = None) -> str | list[dict]:
+def _content(value: Any, images: list | None = None, *, preserve_text_parts: bool = False) -> str | list[dict]:
     if isinstance(value, str):
         return _text(value)
     if not isinstance(value, list):
@@ -94,10 +94,10 @@ def _content(value: Any, images: list | None = None) -> str | list[dict]:
             image_parts = True
         else:
             raise _bad("Unsupported message content part.", "unsupported_parameter")
-    return pieces if image_parts else "".join(part["text"] for part in pieces)
+    return pieces if image_parts or preserve_text_parts else "".join(part["text"] for part in pieces)
 
 
-def _messages(value: Any, images: list | None = None) -> list[dict]:
+def _messages(value: Any, images: list | None = None, *, preserve_text_parts: bool = False) -> list[dict]:
     if not isinstance(value, list) or not value:
         raise _bad("messages must be a non-empty array.")
     result = []
@@ -126,7 +126,7 @@ def _messages(value: Any, images: list | None = None) -> list[dict]:
         elif "content" not in message:
             raise _bad("Messages require content unless an assistant supplies tool_calls.")
         else:
-            content = _content(content, images if role == "user" else None)
+            content = _content(content, images if role == "user" else None, preserve_text_parts=preserve_text_parts)
         normalized = {"role": role, "content": content}
         if calls:
             normalized["tool_calls"] = calls
@@ -149,7 +149,13 @@ def _messages(value: Any, images: list | None = None) -> list[dict]:
 
 
 def parse_chat_request(
-    payload: Any, max_output: int, vocab_size: int, *, allow_images: bool = False, allow_tools: bool = False
+    payload: Any,
+    max_output: int,
+    vocab_size: int,
+    *,
+    allow_images: bool = False,
+    allow_tools: bool = False,
+    preserve_text_parts: bool = False,
 ) -> dict[str, Any]:
     """Normalize content without exposing image bytes to templates or worker JSON."""
     if not isinstance(payload, dict):
@@ -254,7 +260,7 @@ def parse_chat_request(
     ):
         raise _bad("stop must contain at most four non-empty strings of at most 1024 characters.")
     images = [] if allow_images else None
-    messages = _messages(payload.get("messages"), images)
+    messages = _messages(payload.get("messages"), images, preserve_text_parts=preserve_text_parts)
     tool_options = normalize_tool_options(payload)
     has_tool_history = validate_history(messages)
     if not allow_tools and (tool_options["tools"] or has_tool_history):

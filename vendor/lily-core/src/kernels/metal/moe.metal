@@ -207,6 +207,50 @@ MOE_ROUTER_TOPK_KERNELS(8)
 MOE_ROUTER_TOPK_KERNELS(16)
 MOE_ROUTER_TOPK_KERNELS(32)
 
+// MLX v0.32.5 sigmoid and the BF16 operation boundaries used by Qwen4.
+// The stable sigmoid follows unary_ops.h, Copyright (c) 2023-2024 Apple Inc.
+// See LICENSE.mlx for the MIT license.
+static inline bfloat qwen4_moe_sigmoid(bfloat x) {
+#pragma METAL fp math_mode(safe)
+#pragma METAL fp contract(off)
+    const bfloat e = bfloat(precise::exp(abs(float(x))));
+    const bfloat denom = bfloat(1.0f + float(e));
+    const bfloat y = bfloat(1.0f / float(denom));
+    return float(x) < 0.0f ? y : bfloat(1.0f - float(y));
+}
+
+static inline bfloat qwen4_moe_swiglu(bfloat gate, bfloat up) {
+#pragma METAL fp math_mode(safe)
+#pragma METAL fp contract(off)
+    const bfloat activated = bfloat(float(gate) * float(qwen4_moe_sigmoid(gate)));
+    return bfloat(float(activated) * float(up));
+}
+
+static inline float qwen4_moe_weighted_add(float acc, float score, float expert) {
+#pragma METAL fp math_mode(safe)
+#pragma METAL fp contract(off)
+    const bfloat weighted = bfloat(score * expert);
+    return float(bfloat(acc + float(weighted)));
+}
+
+static inline bfloat qwen4_moe_shared_add(float routed, float gate, bfloat shared) {
+#pragma METAL fp math_mode(safe)
+#pragma METAL fp contract(off)
+    const bfloat weighted = bfloat(float(qwen4_moe_sigmoid(bfloat(gate))) * float(shared));
+    return bfloat(routed + float(weighted));
+}
+
+kernel void qwen4_moe_silu_mul(
+    device const bfloat* gate [[buffer(0)]],
+    device const bfloat* up [[buffer(1)]],
+    device bfloat* out [[buffer(2)]],
+    constant uint& width [[buffer(3)]],
+    constant uint& stride [[buffer(4)]],
+    uint2 id [[thread_position_in_grid]]) {
+    const ulong base = (ulong)id.y * stride + id.x;
+    out[(ulong)id.y * width + id.x] = qwen4_moe_swiglu(gate[base], up[base]);
+}
+
 // Fuses selected-expert gate/up projections and writes SwiGLU output.
 kernel void moe_gather_gemv_q4_gate_up(
     device const uint* gate_codes [[buffer(0)]],
@@ -876,6 +920,7 @@ kernel void moe_combine_rows_gate_add(device const bfloat* ed     [[buffer(0)]],
                                       device bfloat*       out    [[buffer(5)]],  // [m, H]
                                       constant uint&       H      [[buffer(6)]],
                                       constant uint&       TOPK   [[buffer(7)]],
+                                      constant uint&       qwen4_precision [[buffer(8)]],
                                       uint2 gid [[thread_position_in_grid]]) {
     const uint c4 = gid.x;
     const uint row = gid.y;
@@ -886,12 +931,27 @@ kernel void moe_combine_rows_gate_add(device const bfloat* ed     [[buffer(0)]],
     for (uint k = 0; k < TOPK; ++k) {
         uint slot = slots[row * TOPK + k];
         float s = scores[row * TOPK + k];
-        acc += s * float4(((device const bfloat4*)(ed + (ulong)slot * H))[c4]);
+        const float4 expert = float4(((device const bfloat4*)(ed + (ulong)slot * H))[c4]);
+        if (qwen4_precision) {
+            for (uint col = 0; col < 4; ++col) {
+                acc[col] = qwen4_moe_weighted_add(acc[col], s, expert[col]);
+            }
+        } else {
+            acc += s * expert;
+        }
     }
     const float g = 1.0f / (1.0f + exp(-float(gate[row])));
     const float4 src = float4(((device const bfloat4*)(shared + (ulong)row * H))[c4]);
-    ((device bfloat4*)(out + (ulong)row * H))[c4] =
-        bfloat4(float4(bfloat4(acc)) + g * src);
+    if (qwen4_precision) {
+        bfloat4 value;
+        for (uint col = 0; col < 4; ++col) {
+            value[col] = qwen4_moe_shared_add(acc[col], float(gate[row]), bfloat(src[col]));
+        }
+        ((device bfloat4*)(out + (ulong)row * H))[c4] = value;
+    } else {
+        ((device bfloat4*)(out + (ulong)row * H))[c4] =
+            bfloat4(float4(bfloat4(acc)) + g * src);
+    }
 }
 
 kernel void fill_zero_u32(device uint* dst [[buffer(0)]],

@@ -21,7 +21,7 @@ from pathlib import Path
 
 from huggingface_hub import snapshot_download
 
-from . import hy4_prepare, hy4_stq_preflight, inkling_prepare, qwen38_external
+from . import hy4_prepare, hy4_stq_preflight, inkling_prepare, qwen4_oq4e, qwen38_external
 from .cli import _publish
 from .progress import (
     FDProgressSink,
@@ -39,6 +39,7 @@ SOURCES = {
     # derived 8-bit artifact; the original stays available under its own name.
     inkling_prepare.CHOICE: inkling_prepare.AFFINE8_SOURCE,
     inkling_prepare.ORIGINAL_CHOICE: inkling_prepare.SOURCE,
+    qwen4_oq4e.CHOICE: qwen4_oq4e.SOURCE,
     "ripple-q4-k-m": {
         "architecture": "ricursive",
         "weights_repo": "AtomicChat/Ripple-65B-Preview-GGUF",
@@ -557,6 +558,8 @@ def prepared_identity(directory: Path) -> dict | None:
     try:
         config_path = directory / "config.json"
         config = _json(config_path)
+        if config.get("model_type") == "qwen4_moe":
+            return qwen4_oq4e.prepared_identity(directory)
         if config.get("model_type") == inkling_prepare.FAMILY:
             receipt = _json(directory / "native-source.json")
             return inkling_prepare.prepared_identity(directory, config, receipt)
@@ -750,14 +753,19 @@ def prepare(
     *,
     offline: bool = False,
     progress: ProgressCallback | ProgressReporter | None = None,
-    artifact_mode: str = "text",
+    artifact_mode: str | None = None,
 ) -> dict:
     inkling = choice in inkling_prepare.CHOICES
     stq = choice == hy4_stq_preflight.CHOICE
+    qwen4 = choice == qwen4_oq4e.CHOICE
+    if artifact_mode is None:
+        artifact_mode = "vision-language" if qwen4 else "text"
+    if qwen4 and artifact_mode != "vision-language":
+        raise ValueError("the pinned Qwen4 artifact requires vision-language mode")
     if artifact_mode not in {"text", "vision-language"} or (
         artifact_mode == "vision-language"
         and choice not in {"qwen38-mlx-serve-mixed", "qwen38-lily-q4-xl", "hy4-q3-k"}
-        and not (inkling or stq)
+        and not (inkling or stq or qwen4)
     ):
         raise ValueError("unsupported native artifact mode")
     progress = reporter(progress)
@@ -806,6 +814,9 @@ def prepare(
     if published is not source:
         # The download and the derived folder coexist until the derived one is verified.
         disk_bytes += published["weight_bytes"]
+    if qwen4:
+        # The download and repacked shards coexist until the new receipt is verified.
+        disk_bytes += 36_000_000_000
     if not offline and shutil.disk_usage(output.parent).free < disk_bytes + 4 * 1024**3:
         # Account for a resumable completed shard already in our owned staging
         # directory. Hugging Face handles its own incomplete-file recovery.
@@ -856,7 +867,19 @@ def prepare(
             max_workers=3,
             **download_options,
         )
-    if choice == "hy4-q3-k":
+    if qwen4:
+        tokenizer_dir = stage / "qwen4-metadata"
+        if tokenizer_dir.is_symlink():
+            raise ValueError("invalid Qwen4 metadata directory")
+        snapshot_download(
+            source["metadata_repo"],
+            revision=source["metadata_revision"],
+            allow_patterns=source["metadata_patterns"],
+            local_dir=tokenizer_dir,
+            local_files_only=offline,
+            max_workers=2,
+        )
+    elif choice == "hy4-q3-k":
         snapshot_download(
             source["metadata_repo"],
             revision=source["metadata_revision"],
@@ -906,6 +929,10 @@ def prepare(
     if progress is not None:
         progress.emit("download", "complete", weight_bytes, weight_bytes, force=True)
         progress.emit("conversion", "running", force=True)
+    if qwen4:
+        receipt = qwen4_oq4e.prepare(stage, output, tokenizer_dir=tokenizer_dir, progress=progress)
+        shutil.rmtree(stage)
+        return {**receipt, "status": "prepared"}
     if choice == "hy4-q3-k":
         from . import hy4_prepare
 
@@ -1064,7 +1091,7 @@ def main(argv=None):
     parser.add_argument("model", choices=tuple(SOURCES))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--offline", action="store_true")
-    parser.add_argument("--artifact-mode", choices=("text", "vision-language"), default="text")
+    parser.add_argument("--artifact-mode", choices=("text", "vision-language"))
     parser.add_argument("--upgrade-images", action="store_true", help="Upgrade the existing --output folder in place")
     parser.add_argument(
         "--upgrade-8bit",
@@ -1087,7 +1114,7 @@ def main(argv=None):
 
             receipt = prepare_image_artifact(args.output, args.model)
         else:
-            options = {"artifact_mode": args.artifact_mode} if args.artifact_mode != "text" else {}
+            options = {"artifact_mode": args.artifact_mode} if args.artifact_mode is not None else {}
             receipt = prepare(args.model, args.output, offline=args.offline, progress=progress_sink, **options)
     except (Exception, KeyboardInterrupt) as error:
         if progress_sink is not None and not isinstance(error, KeyboardInterrupt):

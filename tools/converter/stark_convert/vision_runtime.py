@@ -11,6 +11,8 @@ from pathlib import Path
 
 from . import inkling_prepare
 from ._build_metadata import ConversionError, file_hash
+from .qwen4_chat import TEMPLATE_SHA256 as QWEN4_TEMPLATE_SHA256
+from .qwen4_chat import TOKENIZER_SHA256 as QWEN4_TOKENIZER_SHA256
 from .vision_contract import REPO, REVISION
 
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
@@ -32,6 +34,8 @@ _GEMMA4_PROFILES = {
 }
 GEMMA3_FAMILY_PROFILE = "gemma3-siglip-bf16-v1"
 LILY_FAMILY_PROFILE = "qwen38-lily-retained-bf16-vision-v1"
+QWEN4_FAMILY_PROFILE = "qwen4-retained-bf16-vision-v1"
+_RETAINED_VISION_PROFILES = {LILY_FAMILY_PROFILE, QWEN4_FAMILY_PROFILE}
 HY4_VISION_PROFILE = "hy4-flash-gguf-bf16-vision-v1"
 HY4_STQ_VISION_PROFILE = "hy4-flash-stq-bf16-vision-v1"
 _HY4_SOURCE = "AngelSlim/Hy4-flash-GGUF"
@@ -70,6 +74,7 @@ _FAMILY_VERSIONS = {
     "qwen35-moe-affine-merged-v4": 4,
     "qwen35-moe-bf16-merged-v5": 5,
     LILY_FAMILY_PROFILE: 1,
+    QWEN4_FAMILY_PROFILE: 1,
     inkling_prepare.VISION_PROFILE: 1,
     HY4_VISION_PROFILE: 1,
     HY4_STQ_VISION_PROFILE: 1,
@@ -270,7 +275,7 @@ def image_input_contract(value: object) -> dict | None:
         return None
     if (value["artifact_schema_version"] == 5) != (value.get("family_profile") == GEMMA3_FAMILY_PROFILE):
         return None
-    if (value["artifact_schema_version"] == 6) != (value.get("family_profile") == LILY_FAMILY_PROFILE):
+    if (value["artifact_schema_version"] == 6) != (value.get("family_profile") in _RETAINED_VISION_PROFILES):
         return None
     if (value["artifact_schema_version"] == 7) != (
         value.get("family_profile") in {inkling_prepare.VISION_PROFILE, HY4_VISION_PROFILE, HY4_STQ_VISION_PROFILE}
@@ -319,7 +324,18 @@ def family_image_input_contract(value: object) -> bool:
         or value.get("max_processed_pixels") != 1_638_400
     ):
         return False
-    if value.get("family_profile") == LILY_FAMILY_PROFILE and (
+    if profile == QWEN4_FAMILY_PROFILE:
+        from .qwen4_oq4e import SOURCE
+
+        if (
+            (source, revision) != (SOURCE["weights_repo"], SOURCE["weights_revision"])
+            or value.get("tokenizer_sha256") != QWEN4_TOKENIZER_SHA256
+            or value.get("template_sha256") != QWEN4_TEMPLATE_SHA256
+            or value.get("processor_sha256") != "87f21cf5bc2c54d3932ae6f9c1a7a7bae4fa08f622a78b92242ff291f1aaad3b"
+        ):
+            return False
+    retained = profile in _RETAINED_VISION_PROFILES
+    if retained and (
         value.get("artifact_schema_version") != 6
         or not isinstance(source, str)
         or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}/[A-Za-z0-9][A-Za-z0-9._-]{0,127}", source) is None
@@ -342,7 +358,6 @@ def family_image_input_contract(value: object) -> bool:
         or value.get("max_processed_pixels") != 645120
     ):
         return False
-    retained = value.get("family_profile") == LILY_FAMILY_PROFILE
     return (
         supported_image_family({"profile": value.get("family_profile"), "version": value.get("family_version")})
         and isinstance(source, str)
@@ -395,7 +410,7 @@ def artifact_image_family(config: object) -> dict | None:
         family
         if supported_image_family(family)
         and family["profile"] not in _GEMMA4_PROFILES
-        and family["profile"] not in {GEMMA3_FAMILY_PROFILE, LILY_FAMILY_PROFILE}
+        and family["profile"] not in _RETAINED_VISION_PROFILES | {GEMMA3_FAMILY_PROFILE}
         else None
     )
 
@@ -405,6 +420,10 @@ def model_image_family(config: object, model: Path) -> dict | None:
     family = artifact_image_family(config)
     if family is not None:
         return family
+    if isinstance(config, dict) and config.get("model_type") == "qwen4_moe":
+        from .qwen4_oq4e import prepared_identity
+
+        return {"profile": QWEN4_FAMILY_PROFILE, "version": 1} if prepared_identity(model) is not None else None
     if isinstance(config, dict) and config.get("model_type") == inkling_prepare.FAMILY:
         from .hybrid_prepare import prepared_identity
 

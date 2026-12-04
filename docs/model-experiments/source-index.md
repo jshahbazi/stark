@@ -30,6 +30,17 @@ For before/after results, use the [family speed histories](../MODEL_RESEARCH.md)
 - [Exact native qualification records](../../tools/converter/stark_convert/native_qualifications.json) and [vision runtime qualifications](../../tools/converter/stark_convert/vision_runtime_qualifications.json)
 - [Frozen scoring validation](../../provenance/SCORING_VALIDATION.json) and [ColGrep generation validation](../../provenance/COLGREP_GENERATION_VALIDATION.json)
 
+## Qwen4-35B-A3B
+
+- [Concurrent decode in Stark Desktop](2026-12-04-qwen4-desktop-batching.md) · Production scheduling, resource admission and public chat qualification, 2026-12-04
+- [Qwen4-35B-A3B oQ4e-MTP standard benchmark](../benchmarks/2026-12-04-qwen4-standard.md) · Benchmark, 2026-12-04
+- [Qwen4-35B-A3B oQ4e-MTP on the Stark API](../benchmarks/2026-12-04-qwen4-quick-server.md) · Server diagnostic, 2026-12-04
+- [Qwen4 oQ4e-MTP on the Sushi release benchmark](../benchmarks/2026-12-04-qwen4-sushi-fixed-corpus.md) · Fixed-corpus benchmark, 2026-12-04
+- [Qwen4 oQ4e versus Lily Q4-XL](../benchmarks/2026-12-04-qwen4-lily.md) · Same-host worker diagnostic, 2026-12-04
+- [Qwen4 solo timing with one and four slots](2026-12-04-qwen4-four-slot-solo-timing.md) · Experiment, 2026-12-04
+- [Qwen4-35B-A3B oQ4e-MTP agreement with MLX](2026-12-04-qwen4-mlx-agreement.md) · Experiment, 2026-12-04
+- [Released architecture, oQ4e-MTP preparation and qualification](2026-12-03-qwen4-35b-a3b.md) · 2026-12-03
+
 ## Qwen3.8-Flash-Next and Lily
 
 - [Generation context policy follow-up](2026-11-26-context-sizing-follow-up.md) · Experiment, 2026-11-26, attempt 20261126-CTX-02

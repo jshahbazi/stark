@@ -701,7 +701,9 @@ kernel void conv_window_rollback_bf16(device const bfloat* win_in  [[buffer(0)]]
 // Tiled conv1d prefill uses separate input/output windows to avoid races.
 #define CONV_TILE 64  // must match CONV1D_PREFILL_TILE in kernels/gdn.rs
 
-template<bool CAPTURE>
+static inline bfloat official_gdn_silu(float acc);
+
+template<bool CAPTURE, bool ROUND = false>
 static inline void conv1d_prefill_bf16_body(
         device const bfloat* win_in,
         device bfloat*       win_out,
@@ -732,7 +734,8 @@ static inline void conv1d_prefill_bf16_body(
         }
         float xc = float(x[(ulong)m * C + c]);
         acc += xc * float(w[taps * C + c]);
-        out[(ulong)m * C + c] = bfloat(acc / (1.0f + exp(-acc)));
+        out[(ulong)m * C + c] = ROUND ? official_gdn_silu(acc)
+                                      : bfloat(acc / (1.0f + exp(-acc)));
         for (uint t = 0; t + 1 < taps; ++t) {
             win[t] = win[t + 1];
         }
@@ -775,9 +778,15 @@ kernel void stark_conv1d_prefill_bf16_capture(
         constant uint&       KD           [[buffer(7)]],
         constant uint&       M            [[buffer(8)]],
         constant uint&       capture_after[[buffer(9)]],
+        constant uint&       round_conv   [[buffer(10)]],
         uint2 gid [[thread_position_in_grid]]) {
-    conv1d_prefill_bf16_body<true>(
-        win_in, win_out, x, w, out, snapshot, C, KD, M, capture_after, gid);
+    if (round_conv) {
+        conv1d_prefill_bf16_body<true, true>(
+            win_in, win_out, x, w, out, snapshot, C, KD, M, capture_after, gid);
+    } else {
+        conv1d_prefill_bf16_body<true>(
+            win_in, win_out, x, w, out, snapshot, C, KD, M, capture_after, gid);
+    }
 }
 
 // Gated RMSNorm, one threadgroup per row.
@@ -1709,6 +1718,163 @@ kernel void gated_rmsnorm_bf16_mlx(device const bfloat* x    [[buffer(0)]],  // 
     for (uint i = tid; i < D; i += TG) {
         out[row * D + i] = official_gdn_normgate(
             float(x[row * D + i]), inv_rms, w[i], gate[row * D + i], gate_act);
+    }
+}
+
+// Released Qwen4 normalizes with a BF16 square/reduction/rsqrt chain, then
+// separately applies the query scale. Each MLX lane reads four adjacent keys.
+static inline bfloat qwen4_gdn_inv_norm(device const bfloat* values, uint lane) {
+#pragma METAL fp math_mode(safe)
+#pragma METAL fp contract(off)
+    bfloat local = bfloat(0.0f);
+    for (uint i = 0; i < DIM / 32; ++i) {
+        const float x = float(values[lane * (DIM / 32) + i]);
+        const bfloat square = bfloat(x * x);
+        local = bfloat(float(local) + float(square));
+    }
+    const bfloat sum = bfloat(simd_sum(float(local)));
+    const bfloat with_eps = bfloat(float(sum) + float(bfloat(1e-6f)));
+    return bfloat(precise::rsqrt(float(with_eps)));
+}
+
+static inline float qwen4_gdn_decay(bfloat a, float a_log, bfloat dt) {
+#pragma METAL fp math_mode(safe)
+#pragma METAL fp contract(off)
+    const float x = float(bfloat(float(a) + float(dt)));
+    const float exp_tail = float(bfloat(exp(-abs(x))));
+    const float log_tail = float(bfloat(official_gdn_log1p(exp_tail)));
+    const float softplus = float(bfloat(max(x, 0.0f) + log_tail));
+    return precise::exp(-precise::exp(a_log) * softplus);
+}
+
+static inline bfloat qwen4_gdn_normgate(float value, float inv, float weight,
+                                      bfloat z, uint gate_act) {
+#pragma METAL fp math_mode(safe)
+#pragma METAL fp contract(off)
+    // MLX v0.32.5 rms_single_row casts the normalized value before the gain.
+    const bfloat normalized = bfloat(value * inv);
+    const bfloat weighted = bfloat(float(normalized) * weight);
+    const float gate = float(z);
+    const float y = 1.0f / (1.0f + precise::exp(abs(gate)));
+    const float sig = gate < 0.0f ? y : 1.0f - y;
+    const float act = gate_act == GDN_GATE_SIGMOID ? sig : gate * sig;
+    return bfloat(float(weighted) * act);
+}
+
+// State stays [head, key, value]. Each SIMD group reduces contiguous sets of
+// four keys, as in MLX's [head, value, key] scan, and keeps four value columns.
+kernel void qwen4_gdn_scan(device const bfloat* qkv [[buffer(0)]],
+                           device const bfloat* a [[buffer(1)]],
+                           device const bfloat* b [[buffer(2)]],
+                           device const float* a_log [[buffer(3)]],
+                           device const bfloat* dt_bias [[buffer(4)]],
+                           device const float* state_in [[buffer(5)]],
+                           device float* state_out [[buffer(6)]],
+                           device bfloat* raw [[buffer(7)]],
+                           device float* mid [[buffer(8)]],
+                           constant uint& rows [[buffer(9)]],
+                           constant uint& heads [[buffer(10)]],
+                           constant uint& key_heads [[buffer(11)]],
+                           constant float& scale [[buffer(12)]],
+                           constant uint& mid_rows [[buffer(13)]],
+                           constant uint& mid_start [[buffer(14)]],
+                           uint2 group [[threadgroup_position_in_grid]],
+                           uint simdgroup [[simdgroup_index_in_threadgroup]],
+                           uint lane [[thread_index_in_simdgroup]]) {
+#pragma METAL fp math_mode(safe)
+    // Keep the source scan's default contraction in the F32 state update.
+    constexpr uint columns = 4;
+    constexpr uint keys_per_lane = DIM / 32;
+    const uint head = group.x;
+    const uint key_head = head / (heads / key_heads);
+    const uint key_column = lane * keys_per_lane;
+    const uint value_column = (group.y * 4 + simdgroup) * columns;
+    const ulong state_offset = ((ulong)head * DIM + key_column) * DIM + value_column;
+    const uint row_width = (2 * key_heads + heads) * DIM;
+    float state[columns][keys_per_lane];
+    for (uint c = 0; c < columns; ++c) {
+        for (uint i = 0; i < keys_per_lane; ++i) {
+            state[c][i] = state_in[state_offset + i * DIM + c];
+        }
+    }
+    for (uint row = 0; row < rows; ++row) {
+        device const bfloat* row_data = qkv + (ulong)row * row_width;
+        device const bfloat* q = row_data + (ulong)key_head * DIM;
+        device const bfloat* k = row_data + (ulong)(key_heads + key_head) * DIM;
+        device const bfloat* v = row_data + (ulong)(2 * key_heads + head) * DIM + value_column;
+        const float q_inv = float(qwen4_gdn_inv_norm(q, lane));
+        const float k_inv = float(qwen4_gdn_inv_norm(k, lane));
+        const ulong gate_index = (ulong)row * heads + head;
+        float decay = 0.0f;
+        float beta = 0.0f;
+        if (lane == 0) {
+            decay = qwen4_gdn_decay(a[gate_index], a_log[head], dt_bias[head]);
+            beta = float(official_gdn_sigmoid(b[gate_index]));
+        }
+        decay = simd_broadcast(decay, 0);
+        beta = simd_broadcast(beta, 0);
+
+        float normalized_q[keys_per_lane], normalized_k[keys_per_lane];
+        for (uint i = 0; i < keys_per_lane; ++i) {
+            normalized_q[i] = float(official_gdn_scaled_rms(
+                float(q[key_column + i]), q_inv, bfloat(scale)));
+            normalized_k[i] = float(bfloat(float(k[key_column + i]) * k_inv));
+        }
+        for (uint c = 0; c < columns; ++c) {
+            float prediction = 0.0f;
+            for (uint i = 0; i < keys_per_lane; ++i) {
+                state[c][i] *= decay;
+                prediction += normalized_k[i] * state[c][i];
+            }
+            const float delta = (float(v[c]) - simd_sum(prediction)) * beta;
+            float value = 0.0f;
+            for (uint i = 0; i < keys_per_lane; ++i) {
+                state[c][i] += normalized_k[i] * delta;
+                value += normalized_q[i] * state[c][i];
+            }
+            value = simd_sum(value);
+            if (lane == 0) {
+                raw[gate_index * DIM + value_column + c] = bfloat(value);
+            }
+        }
+        if (row >= mid_start && row - mid_start < mid_rows) {
+            const ulong mid_offset = (ulong)(row - mid_start) * heads * DIM * DIM + state_offset;
+            for (uint c = 0; c < columns; ++c) {
+                for (uint i = 0; i < keys_per_lane; ++i) {
+                    mid[mid_offset + i * DIM + c] = state[c][i];
+                }
+            }
+        }
+    }
+    for (uint c = 0; c < columns; ++c) {
+        for (uint i = 0; i < keys_per_lane; ++i) {
+            state_out[state_offset + i * DIM + c] = state[c][i];
+        }
+    }
+}
+
+kernel void qwen4_gdn_norm_rows(device const bfloat* raw [[buffer(0)]],
+                                device const bfloat* z [[buffer(1)]],
+                                device const float* weight [[buffer(2)]],
+                                device bfloat* out [[buffer(3)]],
+                                constant float& eps [[buffer(4)]],
+                                constant uint& gate_act [[buffer(5)]],
+                                uint row [[threadgroup_position_in_grid]],
+                                uint lane [[thread_index_in_simdgroup]]) {
+#pragma METAL fp math_mode(safe)
+#pragma METAL fp contract(off)
+    constexpr uint items = DIM / 32;
+    const ulong start = (ulong)row * DIM + lane * items;
+    float squares = 0.0f;
+    float values[items];
+    for (uint i = 0; i < items; ++i) {
+        values[i] = float(raw[start + i]);
+        squares += values[i] * values[i];
+    }
+    const float inv = precise::rsqrt(simd_sum(squares) / float(DIM) + eps);
+    for (uint i = 0; i < items; ++i) {
+        out[start + i] = qwen4_gdn_normgate(values[i], inv, weight[lane * items + i],
+                                             z[start + i], gate_act);
     }
 }
 

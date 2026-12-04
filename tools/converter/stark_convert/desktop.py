@@ -41,16 +41,20 @@ from .catalog_ranking import RELATIONSHIPS as REFERENCE_RELATIONSHIPS
 from .catalog_reasons import REPOSITORY as ORIGINAL_REPOSITORY
 from .chat import (
     MIN_THINKING_BUDGET_OUTPUT_TOKENS,
+    QWEN4_GENERATION_SLOTS,
+    ChatBatchUnavailable,
     ChatBudgetUnavailable,
     ChatCancelled,
     ChatError,
     ChatImageError,
     ChatRequestTooLarge,
+    Qwen4ChatTemplate,
     Worker,
     automatic_generation_budget,
     load_template,
     read_model_config,
     render_template,
+    tokenize_prompt,
 )
 from .decision import DecisionInputError, ScoreWorker, decide
 from .desktop_decider import DesktopDeciderWorker, is_decider, prepared_decider, validate_desktop_inputs
@@ -83,7 +87,7 @@ from .model_removal import RemovalError, prepare_removal, removal_info, remove_m
 from .model_support import support_matrix
 from .mtp import mtp_capabilities, resolve_mtp
 from .native_catalog import FAMILY_ID as NATIVE_FAMILY_ID
-from .native_catalog import HY4_FAMILY_ID, INKLING_FAMILY_ID, RIPPLE_FAMILY_ID
+from .native_catalog import HY4_FAMILY_ID, INKLING_FAMILY_ID, QWEN4_FAMILY_ID, RIPPLE_FAMILY_ID
 from .native_catalog import allowed_choice as native_choice_allowed
 from .native_catalog import catalog_item as native_catalog_item
 from .native_catalog import catalog_items as native_catalog_items
@@ -103,6 +107,7 @@ from .tool_protocols import protocol_stop_ids
 from .vision_runtime import (
     HY4_STQ_VISION_PROFILE,
     HY4_VISION_PROFILE,
+    QWEN4_FAMILY_PROFILE,
     VISION_MODEL_TYPES,
     model_image_family,
     supported_image_family,
@@ -505,6 +510,7 @@ class Desktop:
         self.api_primary_job = None
         self.api_primary_text = False
         self.api_auxiliary_jobs = {}
+        self.api_batch_jobs = {}
         self.worker = None
         self.converter = None
         self.catalog_process = None
@@ -882,6 +888,14 @@ class Desktop:
                 or any(ord(char) < 32 or ord(char) == 127 for char in item["name"])
                 or not isinstance(item.get("quantization"), str)
                 or not 0 < len(item["quantization"].encode()) <= MAX_QUANTIZATION_LABEL_BYTES
+                or (
+                    "quantization_name" in item
+                    and (
+                        not isinstance(item["quantization_name"], str)
+                        or not 0 < len(item["quantization_name"].encode()) <= MAX_QUANTIZATION_LABEL_BYTES
+                        or any(ord(char) < 32 or ord(char) == 127 for char in item["quantization_name"])
+                    )
+                )
                 or type(item.get("downloadable")) is not bool
                 or not isinstance(item.get("artifact_modes"), list)
                 or not item["artifact_modes"]
@@ -1137,7 +1151,7 @@ class Desktop:
             native_choice = native_source_choice(family, native_identity)
             fixed_native_ids = {native_item["id"] for native_item in native_catalog_items(family)}
             if (
-                family in {NATIVE_FAMILY_ID, RIPPLE_FAMILY_ID, INKLING_FAMILY_ID, HY4_FAMILY_ID}
+                family in {NATIVE_FAMILY_ID, RIPPLE_FAMILY_ID, INKLING_FAMILY_ID, HY4_FAMILY_ID, QWEN4_FAMILY_ID}
                 or item["id"] in fixed_native_ids
             ) and native_choice is None:
                 raise DesktopError("Refresh this family before downloading a model.")
@@ -2383,6 +2397,11 @@ class Desktop:
                 raise DesktopError("This Stark folder is incomplete or has no supported chat template.")
             if converted:
                 config = read_model_config(path)
+                if config.get("model_type") == QWEN4_FAMILY_ID:
+                    from .qwen4_oq4e import prepared_identity as qwen4_identity
+
+                    if qwen4_identity(path, verify_payload=True) is None:
+                        raise DesktopError("The prepared Qwen4 folder failed its checkpoint integrity check.")
                 stored_mode = (
                     "decision"
                     if is_decider(config)
@@ -2612,6 +2631,11 @@ class Desktop:
                 # A completed download may remain after cancellation or a
                 # registry failure. Validate and reuse it before any new child.
                 if kind == "native" and output.exists():
+                    if NATIVE_SOURCES[source]["architecture"] == QWEN4_FAMILY_ID:
+                        from .qwen4_oq4e import prepared_identity as qwen4_identity
+
+                        if qwen4_identity(output, verify_payload=True) is None:
+                            raise DesktopError("The cached Qwen4 download failed its checkpoint integrity check.")
                     result, failure_category = 0, None
                 else:
                     converter_result = (
@@ -2637,13 +2661,18 @@ class Desktop:
                     raise DesktopError("The downloaded model does not match its checked source. Check models again.")
                 if kind == "native":
                     pinned = NATIVE_SOURCES[source]
-                    if prepared_identity(output) != {
+                    prepared = prepared_identity(output)
+                    expected = {
                         "repo": pinned["weights_repo"],
                         "revision": pinned["weights_revision"],
                         "architecture": pinned["architecture"],
                         "weight_bytes": pinned["weight_bytes"],
                         "quantization": pinned["quantization"],
-                    }:
+                    }
+                    if prepared is not None and expected["architecture"] == QWEN4_FAMILY_ID:
+                        # Preparation rewrites the shards; its checked receipt measures the output.
+                        expected["weight_bytes"] = prepared["weight_bytes"]
+                    if prepared != expected:
                         raise DesktopError("The prepared model does not match the pinned catalogue source.")
                 with self.lock:
                     if epoch != self.epoch:
@@ -2708,6 +2737,7 @@ class Desktop:
                 "inkling2-mini-native-v1",
                 HY4_VISION_PROFILE,
                 HY4_STQ_VISION_PROFILE,
+                QWEN4_FAMILY_PROFILE,
             }
             and contract.get("schema_version") not in (3, 4, 5)
         ):
@@ -3269,7 +3299,7 @@ class Desktop:
         except (MediaError, ChatImageError) as error:
             raise DesktopError(str(error)) from None
         except APIError as error:
-            if error.code == "automatic_output_unavailable":
+            if error.code in {"automatic_output_unavailable", "batch_generation_failed"}:
                 raise DesktopError(error.message) from None
             raise
         with self.lock:
@@ -3356,6 +3386,7 @@ class Desktop:
         estimate_key=None,
         cache_scope=None,
         fit_output_to_context=False,
+        adaptive_batch_mtp=False,
         lane=None,
     ):
         with self.lock:
@@ -3392,6 +3423,12 @@ class Desktop:
             capability, default_mtp = self.mtp_settings()
             enabled_mtp = (default_mtp and image is None) if mtp is None else mtp
             drafts = self.resolve_request_mtp(enabled_mtp, capability, image, sampling)
+            native_mtp_default = (
+                adaptive_batch_mtp
+                and drafts == capability["default_drafts"] > 0
+                and getattr(primary, "qwen4_batch_rows", 0) > 1
+                and (sampling is None or sampling.get("mode") == "greedy")
+            )
             context_capacity_known = self.context_capacity_known
             estimate_key = estimate_key or self.estimate_key(
                 context=context,
@@ -3527,9 +3564,7 @@ class Desktop:
             if not isinstance(reply.get("text"), str) or "error" in reply:
                 raise ValueError
             return completed_reply(reply)
-        tokens = worker.request(
-            {"operation": "tokenize", "text": prompt, "add_special_tokens": False}, cancelled=cancelled
-        )
+        tokens = tokenize_prompt(worker, prompt, cancelled=cancelled)
         count = tokens.get("token_count")
         if type(count) is not int or count < 0:
             raise ValueError
@@ -3591,17 +3626,33 @@ class Desktop:
         )
         if protocol_ids:
             request["stop_token_ids"] = protocol_ids
-        if capability["supported"]:
+        if capability["supported"] and not native_mtp_default:
             request["mtp_drafts"] = drafts
+        if native_mtp_default and getattr(primary, "qwen4_batch_peer_hint", False):
+            with self.lock:
+                current = threading.current_thread()
+                if current in self.api_batch_jobs and any(
+                    peer is not current and not control.is_set() for peer, control in self.api_batch_jobs.items()
+                ):
+                    request["qwen4_batch_peer"] = True
         if prefix_cache and cache_scope is not None:
             request["cache_scope"] = cache_scope
         if stop:
             request["stop"] = stop
-        if on_delta is not None:
-            request["stream"] = True
-            reply = worker.request(request, on_delta=on_delta, cancelled=cancelled, **progress_options)
-        else:
-            reply = worker.request(request, cancelled=cancelled)
+        try:
+            if on_delta is not None:
+                request["stream"] = True
+                reply = worker.request(request, on_delta=on_delta, cancelled=cancelled, **progress_options)
+            else:
+                reply = worker.request(request, cancelled=cancelled)
+        except ChatBatchUnavailable as error:
+            with self.lock:
+                if self.worker is not primary or self.epoch != dispatch_epoch:
+                    raise APIError(503, "Model changed or stopped during this request.", "model_changed") from None
+                primary.qwen4_batch_rows = 0
+            if cancelled is not None and cancelled.is_set():
+                raise cancellation_error(cancelled) from None
+            raise APIError(503, str(error), "batch_generation_failed") from None
         if not isinstance(reply.get("text"), str) or "error" in reply:
             raise ValueError
         if prefix_cache and not valid_reuse(
@@ -3612,7 +3663,7 @@ class Desktop:
         ):
             raise ValueError
         if capability["supported"]:
-            self.validate_mtp_reply(reply, capability, drafts)
+            self.validate_mtp_reply(reply, capability, drafts, allow_batch_fallback=native_mtp_default)
         return completed_reply(reply)
 
     def api_cache_scope(self, principal):
@@ -3666,10 +3717,10 @@ class Desktop:
             raise APIError(400, "MTP is not supported by the loaded model and worker.", "mtp_not_supported") from None
 
     @staticmethod
-    def validate_mtp_reply(reply, capability, drafts):
+    def validate_mtp_reply(reply, capability, drafts, *, allow_batch_fallback=False):
         ack = reply.get("mtp")
-        # A worker may decode serially instead of a slower draft route; it then
-        # acknowledges zero drafts and echoes the requested count.
+        # A worker falling back to target-only decode acknowledges zero drafts
+        # and echoes the requested count.
         fallback = (
             isinstance(ack, dict)
             and drafts > 0
@@ -3677,6 +3728,7 @@ class Desktop:
             and ack.get("drafts") == 0
             and type(ack.get("requested_drafts")) is int
             and ack.get("requested_drafts") == drafts
+            and (allow_batch_fallback or ack.get("fallback_reason") != "concurrent_batch")
         )
         if fallback:
             drafts = 0
@@ -3721,6 +3773,9 @@ class Desktop:
                 self.api_complete,
                 api_key=key,
                 port=port,
+                # Leave room for health and a queue-full response while every
+                # worker lane and FIFO place is occupied.
+                max_connections=QWEN4_GENERATION_SLOTS + self.api_queue_limit + 2,
                 status=self.api_status,
                 decide=self.api_decide,
                 cancellable=True,
@@ -3862,6 +3917,7 @@ class Desktop:
                 "model_loaded": loaded,
                 "busy": self.job is not None or bool(self.api_auxiliary_jobs),
                 "worker_slots": 1 + len(self.api_auxiliary_workers()) if loaded else 0,
+                "qwen4_batch_rows": getattr(self.worker, "qwen4_batch_rows", 0) if loaded else 0,
                 "running_requests": int(self.api_primary_job is not None) + len(self.api_auxiliary_jobs),
                 "queued_requests": len(self.api_queue),
                 "queue_limit": self.api_queue_limit,
@@ -3964,6 +4020,7 @@ class Desktop:
     def release_api_request(self):
         """Release the caller's lane while holding self.lock."""
         current = threading.current_thread()
+        self.api_batch_jobs.pop(current, None)
         if self.api_primary_job is current:
             if self.job is current:
                 self.job = None
@@ -4003,6 +4060,7 @@ class Desktop:
                     self.context_capacity_known and self.worker and getattr(self.worker, "images", False)
                 ),
                 allow_tools=True,
+                preserve_text_parts=isinstance(self.template, Qwen4ChatTemplate),
             )
             maximum = request["maximum"]
             messages = request["messages"]
@@ -4055,6 +4113,14 @@ class Desktop:
             lane = self.reserve_api_request(
                 epoch, identifier, cancelled, text=request["image"] is None, maximum=maximum or self.api_maximum
             )
+            if (
+                getattr(worker, "qwen4_batch_peer_hint", False)
+                and request["image"] is None
+                and request["sampling"]["mode"] == "greedy"
+                and (maximum or self.api_maximum) > 1
+                and (drafts == 0 or request["mtp"] is None and drafts == capability["default_drafts"])
+            ):
+                self.api_batch_jobs[threading.current_thread()] = cancelled
             principal = getattr(cancelled, "cache_principal", None)
             cache_scope = self.api_cache_scope(principal)
             # OpenCode sizes explicit output from a client-side prompt estimate.
@@ -4102,6 +4168,7 @@ class Desktop:
                 estimate_key=estimate_key,
                 cache_scope=cache_scope,
                 fit_output_to_context=fit_output_to_context,
+                adaptive_batch_mtp=request["mtp"] is None,
                 lane=lane,
             )
             with self.lock:
@@ -4122,6 +4189,7 @@ class Desktop:
                         call_id_prefix=uuid.uuid4().hex,
                         tool_choice=request["tool_choice"],
                         initial_thinking=reply.get("_tool_initial_thinking", False),
+                        generated_token_ids=reply.get("generated_token_ids"),
                     )
                     if tool_request
                     else (

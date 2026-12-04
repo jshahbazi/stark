@@ -4,7 +4,7 @@
 use anyhow::{Result, bail, ensure};
 
 use crate::kernels::u32_bytes;
-use crate::metal::{ComputePass, Grid, MetalContext, MslVersion};
+use crate::metal::{ComputePass, Grid, MetalContext, MslMathMode, MslVersion};
 use crate::tensor::{DType, Tensor};
 use crate::weights::QuantWeights;
 
@@ -14,6 +14,244 @@ const DECODE_ROWS_SOURCE: &str = concat!(
     "\n",
     include_str!("metal/stark_moe_decode_rows.metal"),
 );
+
+const QWEN4_GATHER_SOURCE: &str = concat!(
+    include_str!("metal/official_q8_gdn_decode.metal"),
+    "\n",
+    include_str!("metal/moe.metal"),
+    "\n",
+    include_str!("metal/qwen4_gather_qmv.metal"),
+);
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn qwen4_gather_gate_up(
+    ctx: &MetalContext,
+    pass: &ComputePass<'_>,
+    gate: &QuantWeights,
+    up: &QuantWeights,
+    n: usize,
+    x: &Tensor,
+    indices: &Tensor,
+    y: &Tensor,
+) -> Result<()> {
+    let m = indices.numel() / 8;
+    ensure!(
+        n == 512
+            && gate.in_features() == 2048
+            && gate.group_size == 64
+            && gate.bits == 4
+            && up.bits == 4
+            && up.group_size == 64
+            && up.in_features() == gate.in_features()
+            && up.out_features() == gate.out_features()
+            && gate.out_features().is_multiple_of(n)
+            && indices.dtype() == DType::U32
+            && y.dtype() == DType::BF16
+            && m > 0
+            && indices.numel() == m * 8
+            && x.dtype() == DType::BF16
+            && x.numel() == m * 2048
+            && y.numel() == m * 8 * n,
+        "Qwen4 gathered gate/up geometry"
+    );
+    let pipeline = ctx.pipeline_with_math_mode(
+        "qwen4_gather_q4_gate_up",
+        QWEN4_GATHER_SOURCE,
+        MslVersion::V4_0,
+        MslMathMode::Safe,
+    )?;
+    pass.dispatch_at(
+        &pipeline,
+        &[
+            gate.codes.binding(),
+            gate.scales.binding(),
+            gate.biases.binding(),
+            up.codes.binding(),
+            up.scales.binding(),
+            up.biases.binding(),
+            x.binding(),
+            indices.binding(),
+            y.binding(),
+        ],
+        &[],
+        Grid::Threadgroups { groups: (n / 8, m, 8), threadgroup: (32, 2, 1) },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn qwen4_gather_down(
+    ctx: &MetalContext,
+    pass: &ComputePass<'_>,
+    w: &QuantWeights,
+    h: usize,
+    x: &Tensor,
+    indices: &Tensor,
+    scores: &Tensor,
+    shared: &Tensor,
+    gate: &Tensor,
+    out: &Tensor,
+) -> Result<()> {
+    let m = gate.numel();
+    ensure!(
+        h == 2048
+            && w.in_features() == 512
+            && w.group_size == 64
+            && w.bits == 4
+            && m > 0
+            && indices.numel() == m * 8
+            && x.numel() == m * 8 * 512
+            && w.out_features().is_multiple_of(h)
+            && indices.dtype() == DType::U32
+            && scores.numel() == indices.numel()
+            && scores.dtype() == DType::F32
+            && x.dtype() == DType::BF16
+            && shared.dtype() == DType::BF16
+            && out.dtype() == DType::BF16
+            && shared.numel() == m * h
+            && out.numel() == m * h,
+        "Qwen4 gathered down geometry"
+    );
+    let name = match gate.dtype() {
+        DType::BF16 => "qwen4_gather_down_bf16",
+        DType::F32 => "qwen4_gather_down_f32",
+        dtype => bail!("unsupported Qwen4 shared gate dtype {dtype:?}"),
+    };
+    let pipeline = ctx.pipeline_with_math_mode(
+        name,
+        QWEN4_GATHER_SOURCE,
+        MslVersion::V4_0,
+        MslMathMode::Safe,
+    )?;
+    pass.dispatch_at(
+        &pipeline,
+        &[
+            w.codes.binding(),
+            w.scales.binding(),
+            w.biases.binding(),
+            x.binding(),
+            indices.binding(),
+            scores.binding(),
+            shared.binding(),
+            gate.binding(),
+            out.binding(),
+        ],
+        &[],
+        Grid::Threadgroups { groups: (h / 4, m, 1), threadgroup: (32, 8, 1) },
+    )
+}
+
+/// Project the released BF16 expert router with MLX's row-dependent reduction.
+pub(crate) fn qwen4_router_projection(
+    ctx: &MetalContext,
+    pass: &ComputePass<'_>,
+    weights: &QuantWeights,
+    input: &Tensor,
+    out: &Tensor,
+    independent: bool,
+) -> Result<bool> {
+    let m = input.numel() / 2048;
+    if ctx.apple_gpu_family() != 10 || m == 0 || m >= 1024 {
+        return Ok(false);
+    }
+    ensure!(
+        weights.bits == 16
+            && weights.codes.shape() == [256, 2048]
+            && weights.codes.dtype() == DType::BF16
+            && input.dtype() == DType::BF16
+            && input.numel() == m * 2048
+            && out.numel() == m * 256,
+        "Qwen4 router projection geometry"
+    );
+    const SOURCE: &str = include_str!("metal/qwen4_router_projection.metal");
+    if independent || m <= 15 {
+        let singleton = independent || m == 1;
+        let lanes = if singleton || m <= 5 { 32 } else { 16 };
+        let name = match out.dtype() {
+            DType::BF16 => "qwen4_router_vector_bf16",
+            DType::F32 => "qwen4_router_vector_f32",
+            _ => bail!("Qwen4 router vector output dtype"),
+        };
+        let pipeline = ctx.pipeline_with_math_mode(
+            name,
+            SOURCE,
+            MslVersion::V4_0,
+            MslMathMode::Safe,
+        )?;
+        pass.dispatch_at(
+            &pipeline,
+            &[weights.codes.binding(), input.binding(), out.binding()],
+            &[&u32_bytes(lanes), &u32_bytes(singleton as usize)],
+            Grid::Threadgroups {
+                groups: (256 * lanes / 32, m, 1),
+                threadgroup: (32, 1, 1),
+            },
+        )?;
+    } else {
+        ensure!(out.dtype() == DType::BF16, "Qwen4 router matrix output dtype");
+        let parts = if m <= 64 { 4 } else { 2 };
+        let pipeline = ctx.pipeline_with_math_mode(
+            "qwen4_router_matrix",
+            SOURCE,
+            MslVersion::V4_0,
+            MslMathMode::Safe,
+        )?;
+        pass.dispatch_at(
+            &pipeline,
+            &[weights.codes.binding(), input.binding(), out.binding()],
+            &[&u32_bytes(m), &u32_bytes(parts)],
+            Grid::Threadgroups {
+                groups: (8, m.div_ceil(16), 1),
+                threadgroup: (32, parts, 1),
+            },
+        )?;
+    }
+    Ok(true)
+}
+
+pub(crate) fn qwen4_moe_silu_mul(
+    ctx: &MetalContext,
+    pass: &ComputePass<'_>,
+    projection: Qwen4SwiGluInput<'_>,
+    out: &Tensor,
+) -> Result<()> {
+    let width =
+        *out.shape().last().ok_or_else(|| anyhow::anyhow!("missing SwiGLU width"))?;
+    ensure!(width > 0 && out.dtype() == DType::BF16, "SwiGLU output geometry");
+    let up_view;
+    let (gate, up, stride) = match projection {
+        Qwen4SwiGluInput::Separate(gate, up) => {
+            ensure!(
+                gate.numel() == out.numel() && up.numel() == out.numel(),
+                "separate SwiGLU geometry"
+            );
+            (gate, up, width)
+        }
+        Qwen4SwiGluInput::Stacked(stack) => {
+            ensure!(stack.numel() == 2 * out.numel(), "stacked SwiGLU geometry");
+            up_view = stack.view(width, &[stack.numel() - width])?;
+            (stack, &up_view, 2 * width)
+        }
+    };
+    ensure!(
+        gate.dtype() == DType::BF16 && up.dtype() == DType::BF16,
+        "SwiGLU input precision"
+    );
+    let pipeline = ctx.pipeline("qwen4_moe_silu_mul", SOURCE, MslVersion::V3_1)?;
+    pass.dispatch_at(
+        &pipeline,
+        &[gate.binding(), up.binding(), out.binding()],
+        &[&u32_bytes(width), &u32_bytes(stride)],
+        Grid::Threads {
+            grid: (width, out.numel() / width, 1),
+            threadgroup: (32, 1, 1),
+        },
+    )
+}
+
+pub(crate) enum Qwen4SwiGluInput<'a> {
+    Separate(&'a Tensor, &'a Tensor),
+    Stacked(&'a Tensor),
+}
 
 /// Decode's F32 router body over independently addressed rows.
 pub(crate) fn moe_router_topk_decode_rows(
@@ -297,6 +535,46 @@ const MAX_K: usize = 16;
 /// Experts the router top-k kernels select at most (`MOE_ROUTER_MAX_K`):
 /// above `MAX_K` only for the prediction log's wider selection.
 pub const ROUTER_MAX_K: usize = 32;
+
+/// The released Qwen4 router keeps BF16 projection/softmax/normalization
+/// boundaries and the stable sort order of the upstream Metal partition.
+pub(crate) fn qwen4_router(
+    ctx: &MetalContext,
+    pass: &ComputePass<'_>,
+    logits: &Tensor,
+    indices: &Tensor,
+    scores: &Tensor,
+) -> Result<()> {
+    let shape = logits.shape();
+    let rows = logits.numel() / 256;
+    ensure!(
+        shape.last() == Some(&256) && rows > 0,
+        "Qwen4 router requires 256 experts"
+    );
+    ensure!(
+        matches!(logits.dtype(), DType::BF16 | DType::F32)
+            && indices.dtype() == DType::U32
+            && scores.dtype() == DType::F32
+            && indices.numel() == rows * 8
+            && scores.numel() == rows * 8,
+        "Qwen4 router tensor geometry"
+    );
+    let kernel = match logits.dtype() {
+        DType::BF16 => "qwen4_router_bf16",
+        _ => "qwen4_router_f32",
+    };
+    let pipeline = ctx.pipeline(
+        kernel,
+        include_str!("metal/qwen4_router.metal"),
+        MslVersion::V3_1,
+    )?;
+    pass.dispatch_at(
+        &pipeline,
+        &[logits.binding(), indices.binding(), scores.binding()],
+        &[],
+        Grid::Threadgroups { groups: (rows, 1, 1), threadgroup: (64, 1, 1) },
+    )
+}
 
 /// Optional single-token HC write following the decode MoE projection.
 /// The projection's BF16 branch value is retained before the F32 write gate.
@@ -1089,6 +1367,7 @@ pub fn moe_combine_rows_gate_add(
     gate: &Tensor,
     out: &Tensor,
     top_k: usize,
+    qwen4_precision: bool,
 ) -> Result<()> {
     ensure!(out.shape().len() == 2, "out must be [m, h]");
     let (m, h) = (out.shape()[0], out.shape()[1]);
@@ -1125,7 +1404,7 @@ pub fn moe_combine_rows_gate_add(
             gate.binding(),
             out.binding(),
         ],
-        &[&u32_bytes(h), &u32_bytes(top_k)],
+        &[&u32_bytes(h), &u32_bytes(top_k), &u32_bytes(qwen4_precision as usize)],
         Grid::Threads { grid: (h / 4, m, 1), threadgroup: (32, 1, 1) },
     )
 }

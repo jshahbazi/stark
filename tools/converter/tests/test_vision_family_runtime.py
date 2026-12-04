@@ -18,6 +18,28 @@ def test_family_contract_accepts_immutable_or_local_source_identity(revision):
     assert vision_runtime.family_image_input_contract(value) is True
 
 
+def test_qwen4_image_protocol_requires_its_pinned_artifact_metadata():
+    from stark_convert.qwen4_oq4e import OFFICIAL_FILES, WEIGHTS_SOURCE
+
+    value = family_contract(
+        family_profile=vision_runtime.QWEN4_FAMILY_PROFILE,
+        family_version=1,
+        artifact_schema_version=6,
+        model_source=WEIGHTS_SOURCE["repo"],
+        model_revision=WEIGHTS_SOURCE["revision"],
+        tokenizer_sha256=OFFICIAL_FILES["tokenizer-compat/tokenizer.json"],
+        template_sha256=OFFICIAL_FILES["tokenizer-compat/chat_template.jinja"],
+        processor_sha256=OFFICIAL_FILES["preprocessor_config.json"],
+        max_processed_pixels=16_777_216,
+        max_patches=65_536,
+        max_image_tokens=16_384,
+    )
+    assert vision_runtime.image_input_contract(value) == value
+    assert vision_runtime.image_input_contract({**value, "artifact_schema_version": 7}) is None
+    assert vision_runtime.image_input_contract({**value, "model_revision": "a" * 40}) is None
+    assert vision_runtime.image_input_contract({**value, "tokenizer_sha256": "a" * 64}) is None
+
+
 @pytest.mark.parametrize(
     "changes",
     [

@@ -18,6 +18,10 @@ mod glm_exl3_ffi;
 mod glm_metal;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 mod lily;
+#[cfg(all(feature = "metal", target_os = "macos"))]
+pub use lily::batch_validation::{Qwen4Batch, Qwen4BatchEvent, Qwen4BatchRequest, Qwen4BatchStats};
+#[cfg(all(feature = "metal", target_os = "macos"))]
+pub use stark_lily_core::qwen4exp::{BatchDecodeRow, BatchDecodeState, SharedBatchDecoder, model::SharedTextWeights};
 pub mod math;
 mod memory;
 pub mod mtp_lookup;
@@ -50,6 +54,8 @@ pub enum Error {
     Invalid(&'static str),
     #[error("unsupported native hybrid model: {0}")]
     Unsupported(&'static str),
+    #[error("Qwen4 shared decode failed")]
+    BatchDecode,
     #[error("native hybrid model I/O failed")]
     Io(#[from] std::io::Error),
     #[error("native hybrid model metadata is invalid")]
@@ -57,6 +63,20 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Dispatch a completed greedy sequence boundary through a shared owner.
+///
+/// # Safety
+/// A returned row must be the state from the same input row, with every GPU
+/// command accessing it complete. A missing row leaves the lane fenced.
+#[cfg(all(feature = "metal", target_os = "macos"))]
+pub unsafe trait Qwen4BatchDecode {
+    fn wants_row(&self) -> bool;
+    fn decode_row(
+        &mut self,
+        row: BatchDecodeRow,
+    ) -> Option<(BatchDecodeRow, Result<u32>)>;
+}
 
 /// The pinned image-loaded Lily Q4-XL generation artifact. Its model-level
 /// defaults (midpoint prefix boundaries, the MTP round schedule) were
@@ -295,6 +315,7 @@ fn extend_eos(
 pub fn recognizes(path: &Path) -> Result<bool> {
     let value = config(path)?;
     Ok(value.get("type").and_then(Value::as_str) == Some(uzu::CONFIG_TYPE)
+        || released_qwen_checkpoint(&value)
         || matches!(
             value.get("model_type").and_then(Value::as_str),
             Some("glm5_next" | "qwen4_exp" | "flint" | "ricursive")
@@ -343,20 +364,27 @@ fn glm_exl3_checkpoint(config: &Value) -> bool {
         && config.pointer("/expert_streaming/quant").and_then(Value::as_str) == Some("exl3-k3-mul1")
 }
 
+fn released_qwen_checkpoint(config: &Value) -> bool {
+    config.get("model_type").and_then(Value::as_str) == Some("qwen4_moe")
+        && config.pointer("/text_config/model_type").and_then(Value::as_str) == Some("qwen4_moe_text")
+        && config.pointer("/lily/format").and_then(Value::as_str) == Some("qwen4_moe-affine-v1")
+}
+
 fn mixed_precision_checkpoint(config: &Value) -> bool {
-    config.get("model_type").and_then(Value::as_str) == Some("qwen4_exp")
-        && (config.pointer("/lily/format").and_then(Value::as_str) == Some("qwen4_exp-affine-v1")
-            || (config.pointer("/text_config/ple_storage/manifest").and_then(Value::as_str)
-                == Some("ple_manifest.json")
-                && config.pointer("/quantization/mode").and_then(Value::as_str) == Some("affine")
-                && config.pointer("/quantization/bits").and_then(Value::as_u64) == Some(4)
-                && config.pointer("/quantization/group_size").and_then(Value::as_u64) == Some(64))
-            || (config.pointer("/ngram_table/file").and_then(Value::as_str) == Some("ngram_table.bin")
-                && config.pointer("/ngram_table/bits").and_then(Value::as_u64) == Some(4)
-                && config.pointer("/ngram_table/group_size").and_then(Value::as_u64) == Some(32)
-                && config.pointer("/quantization/mode").and_then(Value::as_str) == Some("affine")
-                && config.pointer("/quantization/bits").and_then(Value::as_u64) == Some(4)
-                && config.pointer("/quantization/group_size").and_then(Value::as_u64) == Some(64)))
+    released_qwen_checkpoint(config)
+        || config.get("model_type").and_then(Value::as_str) == Some("qwen4_exp")
+            && (config.pointer("/lily/format").and_then(Value::as_str) == Some("qwen4_exp-affine-v1")
+                || (config.pointer("/text_config/ple_storage/manifest").and_then(Value::as_str)
+                    == Some("ple_manifest.json")
+                    && config.pointer("/quantization/mode").and_then(Value::as_str) == Some("affine")
+                    && config.pointer("/quantization/bits").and_then(Value::as_u64) == Some(4)
+                    && config.pointer("/quantization/group_size").and_then(Value::as_u64) == Some(64))
+                || (config.pointer("/ngram_table/file").and_then(Value::as_str) == Some("ngram_table.bin")
+                    && config.pointer("/ngram_table/bits").and_then(Value::as_u64) == Some(4)
+                    && config.pointer("/ngram_table/group_size").and_then(Value::as_u64) == Some(32)
+                    && config.pointer("/quantization/mode").and_then(Value::as_str) == Some("affine")
+                    && config.pointer("/quantization/bits").and_then(Value::as_u64) == Some(4)
+                    && config.pointer("/quantization/group_size").and_then(Value::as_u64) == Some(64)))
 }
 
 pub struct Model {
@@ -439,6 +467,36 @@ impl SharedRequestSlot {
 }
 
 impl Model {
+    /// Shared row decode is qualified for this prepared, image-loaded pack.
+    /// Keep other quantizations, expert streaming and unqualified artifacts on
+    /// the ordinary per-lane decoder.
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    pub fn qwen4_batch_weights(&self) -> Option<(SharedTextWeights, usize)> {
+        const ARTIFACT_SHA256: &str = "7b70b5c74947e9500a2cbb0327634ce26955a7d28ac7308409948c959cd917eb";
+        let image = self.image_artifact.as_ref()?;
+        if image.identity.artifact_sha256 != ARTIFACT_SHA256 || !self.supports_images() {
+            return None;
+        }
+        match &self.forward {
+            Forward::Lily(model) => model.qwen4_batch_weights(),
+            _ => None,
+        }
+    }
+
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    pub fn greedy_decode_qwen4_batch<'a>(
+        &'a mut self,
+        first: u32,
+        remaining: usize,
+        batch: &'a mut dyn Qwen4BatchDecode,
+    ) -> Result<impl Iterator<Item = Result<u32>> + 'a> {
+        let Forward::Lily(model) = &mut self.forward else {
+            return Err(Error::Unsupported("Qwen4 shared decode unavailable"));
+        };
+        let mut stream = model.greedy_decode(first, remaining)?;
+        Ok(std::iter::from_fn(move || stream.next_controlled(Some(batch))))
+    }
+
     /// Estimate a cold Lily text lane. Resident shared weights are already
     /// reflected in live headroom, while each lane needs its own allocation.
     pub fn cold_shared_slot_bytes(
@@ -448,6 +506,14 @@ impl Model {
         match &self.forward {
             #[cfg(all(feature = "metal", target_os = "macos"))]
             Forward::Lily(model) => model.auxiliary_startup_bytes(_context_tokens),
+            _ => None,
+        }
+    }
+
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    pub fn qwen4_shared_slot_bootstrap_bytes(&self) -> Option<usize> {
+        match &self.forward {
+            Forward::Lily(model) => model.auxiliary_bootstrap_bytes(),
             _ => None,
         }
     }
@@ -512,10 +578,14 @@ impl Model {
         ))
     }
 
-    /// A model-specific default established by the explicitly selected stage.
+    /// The default draft depth for the loaded model and execution path.
     pub fn default_mtp_drafts(&self) -> u32 {
         #[cfg(all(feature = "glm-exl3", target_os = "macos", target_arch = "aarch64"))]
         if let Forward::GlmExl3(model) = &self.forward {
+            return model.default_mtp_drafts();
+        }
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        if let Forward::Lily(model) = &self.forward {
             return model.default_mtp_drafts();
         }
         0
@@ -711,6 +781,31 @@ impl Model {
         false
     }
 
+    /// Text-only, greedy diagnostic on the image-loaded official Qwen4 pack.
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    pub fn qwen4_batch_validation(
+        &mut self,
+        context_tokens: usize,
+    ) -> Result<Qwen4Batch<'_>> {
+        self.qwen4_batch_validation_with_rows(context_tokens, 4)
+    }
+
+    /// Select the state and decode capacity for an explicit Qwen4 validation run.
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    pub fn qwen4_batch_validation_with_rows(
+        &mut self,
+        context_tokens: usize,
+        batch_rows: usize,
+    ) -> Result<Qwen4Batch<'_>> {
+        if self.image_family_profile().map(|(profile, _)| profile) != Some(image::artifact::QWEN4_PROFILE) {
+            return Err(Error::Unsupported("official image-loaded Qwen4 batch validation required"));
+        }
+        let Forward::Lily(model) = &mut self.forward else {
+            return Err(Error::Unsupported("Qwen4 batch validation unavailable"));
+        };
+        Qwen4Batch::new(model, &self.eos, context_tokens, batch_rows)
+    }
+
     pub fn image_artifact_identity(&self) -> Option<&crate::engine::vision::VisionArtifactIdentity> {
         self.image_artifact.as_ref().map(|artifact| &artifact.identity)
     }
@@ -720,7 +815,7 @@ impl Model {
     }
 
     pub fn image_family_profile(&self) -> Option<(&'static str, u32)> {
-        self.image_artifact.as_ref().map(|_| (image::artifact::PROFILE, 1))
+        self.image_artifact.as_ref().map(|artifact| (artifact.profile, 1))
     }
 
     pub fn prepare_image(
@@ -1719,6 +1814,27 @@ mod tests {
         assert!(!mixed_precision_checkpoint(&serde_json::json!({
             "model_type": "flint", "lily": {"format": "qwen4_exp-affine-v1"}
         })));
+    }
+
+    #[stark_test]
+    fn mixed_precision_selection_requires_the_prepared_qwen4_contract() {
+        let prepared = serde_json::json!({
+            "model_type": "qwen4_moe",
+            "text_config": {"model_type": "qwen4_moe_text"},
+            "lily": {"format": "qwen4_moe-affine-v1"},
+        });
+        assert!(released_qwen_checkpoint(&prepared));
+        assert!(mixed_precision_checkpoint(&prepared));
+        for (pointer, replacement) in [
+            ("/lily", serde_json::Value::Null),
+            ("/lily/format", serde_json::json!("qwen4_exp-affine-v1")),
+            ("/text_config/model_type", serde_json::json!("qwen4_exp_text")),
+            ("/model_type", serde_json::json!("qwen4_exp")),
+        ] {
+            let mut invalid = prepared.clone();
+            *invalid.pointer_mut(pointer).unwrap() = replacement;
+            assert!(!mixed_precision_checkpoint(&invalid), "{pointer}");
+        }
     }
 
     #[stark_test]

@@ -70,10 +70,10 @@ fn official_head_verifier_rows_match_ordinary_bytes() -> Result<()> {
     let k = 2560;
     let mut checked = 0;
     // The odd output width exercises the ordinary per-row fallback. The
-    // aligned widths use the fused weight-reuse kernel for M2 through M4.
+    // aligned widths use the fused weight-reuse kernel for multiple rows.
     for n in [128, 256, 129] {
         let (w, _) = stock_fixture(&ctx, n)?;
-        for m in 1..=4 {
+        for m in 1..=crate::qwen4exp::QWEN4_HOST_VERIFY_ROWS {
             let values: Vec<f32> = (0..m * k)
                 .map(|i| {
                     let row = i / k;

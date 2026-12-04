@@ -275,6 +275,122 @@ pub struct GdnReplayRows<'a> {
     pub b: &'a Tensor,
 }
 
+/// Scan released Qwen4 rows over F32 `[head, key, value]` state. An optional
+/// capture records a contiguous range of intermediate post-token states.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn qwen4_gdn_scan(
+    ctx: &MetalContext,
+    pass: &ComputePass<'_>,
+    inputs: GdnReplayRows<'_>,
+    a_log: &Tensor,
+    dt_bias: &Tensor,
+    state_in: &Tensor,
+    state_out: &Tensor,
+    raw: &Tensor,
+    scale: f32,
+    key_heads: usize,
+    mid: Option<(usize, &Tensor)>,
+) -> Result<()> {
+    let heads = a_log.numel();
+    let dim = GDN_HEAD_DIM;
+    ensure!(
+        heads > 0 && key_heads > 0 && heads.is_multiple_of(key_heads),
+        "Qwen4 GDN heads"
+    );
+    let m = inputs.a.numel() / heads;
+    ensure!(
+        m > 0
+            && inputs.a.numel() == m * heads
+            && inputs.b.numel() == m * heads
+            && dt_bias.numel() == heads
+            && inputs.qkv.numel() == m * (2 * key_heads + heads) * dim
+            && raw.numel() == m * heads * dim,
+        "Qwen4 GDN input geometry"
+    );
+    ensure!(
+        [inputs.qkv, inputs.a, inputs.b, dt_bias, raw]
+            .iter()
+            .all(|t| t.dtype() == DType::BF16)
+            && [a_log, state_in, state_out].iter().all(|t| t.dtype() == DType::F32)
+            && state_in.numel() == heads * dim * dim
+            && state_out.numel() == state_in.numel(),
+        "Qwen4 GDN input precision and state geometry"
+    );
+    let mid_rows = match mid {
+        Some((start, mid)) => {
+            ensure!(
+                mid.dtype() == DType::F32
+                    && mid.shape().len() == 4
+                    && mid.shape()[1..] == [heads, dim, dim]
+                    && start <= m
+                    && mid.shape()[0] <= m - start,
+                "Qwen4 GDN prefix states"
+            );
+            mid.shape()[0]
+        }
+        None => 0,
+    };
+    let pipeline = ctx.pipeline("qwen4_gdn_scan", SOURCE, MslVersion::V3_1)?;
+    pass.dispatch_at(
+        &pipeline,
+        &[
+            inputs.qkv.binding(),
+            inputs.a.binding(),
+            inputs.b.binding(),
+            a_log.binding(),
+            dt_bias.binding(),
+            state_in.binding(),
+            state_out.binding(),
+            raw.binding(),
+            mid.map_or(state_out, |(_, tensor)| tensor).binding(),
+        ],
+        &[
+            &u32_bytes(m),
+            &u32_bytes(heads),
+            &u32_bytes(key_heads),
+            &scale.to_ne_bytes(),
+            &u32_bytes(mid_rows),
+            &u32_bytes(mid.map_or(0, |(start, _)| start)),
+        ],
+        Grid::Threadgroups { groups: (heads, dim / 16, 1), threadgroup: (32, 4, 1) },
+    )
+}
+
+/// Apply the released Qwen4 gated RMSNorm to completed BF16 recurrence rows.
+pub(crate) fn qwen4_gdn_norm_rows(
+    ctx: &MetalContext,
+    pass: &ComputePass<'_>,
+    raw: &Tensor,
+    z: &Tensor,
+    weight: &Tensor,
+    out: &Tensor,
+    eps: f32,
+    gate_act: GdnGate,
+) -> Result<()> {
+    let dim = GDN_HEAD_DIM;
+    ensure!(
+        weight.dtype() == DType::F32 && weight.numel() == dim,
+        "Qwen4 GDN norm weight"
+    );
+    ensure!(
+        raw.numel().is_multiple_of(dim)
+            && [raw, z, out]
+                .iter()
+                .all(|t| t.dtype() == DType::BF16 && t.numel() == raw.numel()),
+        "Qwen4 GDN gate geometry"
+    );
+    let pipeline = ctx.pipeline("qwen4_gdn_norm_rows", SOURCE, MslVersion::V3_1)?;
+    pass.dispatch_at(
+        &pipeline,
+        &[raw.binding(), z.binding(), weight.binding(), out.binding()],
+        &[&eps.to_ne_bytes(), &u32_bytes(gate_act as usize)],
+        Grid::Threadgroups {
+            groups: (raw.numel() / dim, 1, 1),
+            threadgroup: (32, 1, 1),
+        },
+    )
+}
+
 /// Replay rollback: reruns the exact verify recurrence of `layout` from the
 /// retained pre-verify state `state_in` over the first rows of `rows` (all of
 /// them; pass prefix views for an accepted prefix), writing the state after
@@ -1072,6 +1188,7 @@ pub(crate) fn conv1d_prefill_capture(
     out: &Tensor,
     capture_after: usize,
     snapshot: &Tensor,
+    round_conv: bool,
 ) -> Result<()> {
     conv1d_prefill_with_checkpoint(
         ctx,
@@ -1081,7 +1198,7 @@ pub(crate) fn conv1d_prefill_capture(
         x,
         w,
         out,
-        false,
+        round_conv,
         Some((capture_after, snapshot)),
     )
 }
@@ -1123,8 +1240,7 @@ fn conv1d_prefill_with_checkpoint(
     if let Some((after, snapshot)) = checkpoint {
         let snapshot_buf = snapshot.buffer();
         ensure!(
-            !official
-                && after > 0
+            after > 0
                 && after < m
                 && after.is_multiple_of(CONV1D_PREFILL_TILE)
                 && snapshot.shape() == [c, kd - 1]
@@ -1158,7 +1274,13 @@ fn conv1d_prefill_with_checkpoint(
                 out.binding(),
                 snapshot.binding(),
             ],
-            &[&u32_bytes(c), &u32_bytes(kd), &u32_bytes(m), &u32_bytes(after)],
+            &[
+                &u32_bytes(c),
+                &u32_bytes(kd),
+                &u32_bytes(m),
+                &u32_bytes(after),
+                &u32_bytes(usize::from(official)),
+            ],
             Grid::Threads { grid: (c, tiles, 1), threadgroup: (256.min(c), 1, 1) },
         )
     } else {

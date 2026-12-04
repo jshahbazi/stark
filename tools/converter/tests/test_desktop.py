@@ -9,6 +9,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -58,6 +59,22 @@ def test_serial_fallback_acknowledgement_is_accepted_only_for_the_requested_coun
     ):
         with pytest.raises(ValueError):
             Desktop.validate_mtp_reply({"mtp": ack}, INKLING_MTP, 3)
+
+
+def test_qwen4_batch_mtp_acknowledgement_requires_an_implicit_default():
+    capability = {"sampling": "exact-rejection-v1", "verification": "qwen4-batched-decode-exact-v1"}
+    reply = {
+        "mtp": {
+            **capability,
+            "enabled": False,
+            "drafts": 0,
+            "requested_drafts": 2,
+            "fallback_reason": "concurrent_batch",
+        }
+    }
+    Desktop.validate_mtp_reply(reply, capability, 2, allow_batch_fallback=True)
+    with pytest.raises(ValueError, match="invalid_mtp_acknowledgement"):
+        Desktop.validate_mtp_reply(reply, capability, 2)
 
 
 API_PROGRESS_FIELDS = {
@@ -686,14 +703,22 @@ def test_serialized_api_requests_never_interleave_progress(desktop, model, monke
 
 @pytest.mark.parametrize(
     ("action", "dynamic"),
-    [("complete", False), ("complete", True), ("cancel", False), ("eof", False), ("stop", False)],
+    [
+        ("complete", False),
+        ("complete", True),
+        ("cancel", False),
+        ("batch_failure", False),
+        ("cancelled_batch_failure", False),
+        ("eof", False),
+        ("stop", False),
+    ],
 )
 def test_api_second_lane_runs_while_first_is_active(desktop, model, monkeypatch, action, dynamic):
     import threading
     from concurrent.futures import ThreadPoolExecutor
     from types import SimpleNamespace
 
-    from stark_convert.chat import ChatCancelled, ChatError
+    from stark_convert.chat import ChatBatchUnavailable, ChatCancelled, ChatError
     from stark_convert.local_api import APIError
 
     running(desktop, model)
@@ -702,6 +727,9 @@ def test_api_second_lane_runs_while_first_is_active(desktop, model, monkeypatch,
         desktop.api_context = 0xFFFFFFFF
     primary = desktop.worker
     primary_request = primary.request
+    batch_failure = action in {"batch_failure", "cancelled_batch_failure"}
+    if batch_failure:
+        primary.qwen4_batch_rows = 2
     generating, release = threading.Event(), threading.Event()
     secondary_generating, release_secondary = threading.Event(), threading.Event()
 
@@ -716,8 +744,11 @@ def test_api_second_lane_runs_while_first_is_active(desktop, model, monkeypatch,
             return {"token_count": 2, "token_ids": [4, 5]}
         assert "cache_scope" not in payload
         assert payload["context_tokens"] == (18 if dynamic else desktop.api_context)
+        first_secondary_request = not secondary_generating.is_set()
         secondary_generating.set()
         assert release_secondary.wait(5)
+        if batch_failure and first_secondary_request:
+            raise ChatBatchUnavailable("Shared decode stopped.")
         if cancelled.is_set():
             raise ChatCancelled("Request cancelled.")
         if action == "eof":
@@ -754,7 +785,7 @@ def test_api_second_lane_runs_while_first_is_active(desktop, model, monkeypatch,
             if action == "stop":
                 desktop.stop(quiet=True)
             else:
-                if action == "cancel":
+                if action in {"cancel", "cancelled_batch_failure"}:
                     cancelled.set()
                 release_secondary.set()
             if action == "complete":
@@ -766,11 +797,21 @@ def test_api_second_lane_runs_while_first_is_active(desktop, model, monkeypatch,
                     error.value.code
                     == {
                         "cancel": "request_cancelled",
+                        "batch_failure": "batch_generation_failed",
+                        "cancelled_batch_failure": "request_cancelled",
                         "eof": "generation_failed",
                         "stop": "model_changed",
                     }[action]
                 )
-            if action in {"complete", "cancel"}:
+            if batch_failure:
+                assert error.value.status == (499 if action == "cancelled_batch_failure" else 503)
+                status = desktop.api_status()
+                assert status["qwen4_batch_rows"] == 0
+                assert status["worker_slots"] == 2
+                assert desktop.worker is primary
+                retry = desktop.api_complete(payload)
+                assert retry["choices"][0]["message"]["content"] == "secondary answer"
+            if action in {"complete", "cancel"} or batch_failure:
                 assert desktop.current_state == "generating"
                 assert desktop.prefix_reset_pending is True
                 assert desktop.api_status()["running_requests"] == 1
@@ -778,7 +819,7 @@ def test_api_second_lane_runs_while_first_is_active(desktop, model, monkeypatch,
         finally:
             release.set()
             release_secondary.set()
-        if action in {"complete", "cancel"}:
+        if action in {"complete", "cancel"} or batch_failure:
             assert first.result(timeout=3)["choices"][0]["message"]["content"] == "synthetic answer"
             assert desktop.current_state == "ready"
         else:
@@ -2218,6 +2259,68 @@ def test_api_fifo_wait_pauses_http_inactivity_timer(desktop, model, monkeypatch)
         api.close()
 
 
+def test_http_serves_health_and_queues_while_sixteen_text_lanes_run(desktop, model, monkeypatch):
+    import threading
+    import urllib.error
+    import urllib.request
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    running(desktop, model)
+    desktop.worker.qwen4_batch_rows = 16
+    desktop.worker.generation_lanes = tuple(
+        SimpleNamespace(context_limit=desktop.api_context, max_new_tokens=16, close=lambda: None) for _ in range(15)
+    )
+    active = threading.Barrier(17)
+    release = threading.Event()
+
+    def infer(messages, maximum, **options):
+        if not release.is_set():
+            active.wait(timeout=5)
+            assert release.wait(10)
+        return {"text": "answer", "input_tokens": 1, "output_tokens": 1, "finish_reason": "stop"}
+
+    monkeypatch.setattr(desktop, "infer", infer)
+    key = "a" * 64
+    desktop.start_api(key, port=0)
+    api = desktop.api
+    assert api is not None
+    base = f"http://127.0.0.1:{desktop.api_port}/v1"
+    headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+    body = json.dumps({"messages": [{"role": "user", "content": "fixture"}], "max_tokens": 16}).encode()
+
+    def request(path, data=None):
+        http_request = urllib.request.Request(base + path, headers=headers, data=data)
+        with urllib.request.urlopen(http_request, timeout=15) as reply:
+            return json.load(reply)
+
+    try:
+        with ThreadPoolExecutor(max_workers=24) as pool:
+            try:
+                served = [pool.submit(request, "/chat/completions", body) for _ in range(16)]
+                active.wait(timeout=5)
+                queued = [pool.submit(request, "/chat/completions", body) for _ in range(8)]
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    health = request("/health")
+                    if health["queued_requests"] == 8:
+                        break
+                    time.sleep(0.02)
+                assert health["queued_requests"] == 8
+                assert health["worker_slots"] == health["running_requests"] == health["qwen4_batch_rows"] == 16
+                with pytest.raises(urllib.error.HTTPError) as over_limit:
+                    request("/chat/completions", body)
+                with over_limit.value as reply:
+                    assert reply.code == 429
+                    assert json.load(reply)["error"]["code"] == "queue_full"
+            finally:
+                release.set()
+            for response in served + queued:
+                assert response.result(timeout=5)["choices"][0]["message"]["content"] == "answer"
+    finally:
+        api.close()
+
+
 def test_api_fifo_queue_and_waiter_cancellation(desktop, model):
     import threading
 
@@ -3009,7 +3112,7 @@ def mtp_executable(tmp_path):
         "    if request['operation']=='tokenize':\n"
         "        reply={'token_count':20,'token_ids':[2]*20}\n"
         "    else:\n"
-        "        drafts=request.get('mtp_drafts',0)\n"
+        "        drafts=request.get('mtp_drafts',mtp.get('default_drafts',0))\n"
         "        reply={'text':'synthetic answer','input_tokens':20,'output_tokens':4,"
         "'finish_reason':'length','mtp':{'enabled':drafts>0,'drafts':drafts,"
         "'sampling':'exact-rejection-v1','verification':mtp.get('verification')}}\n"
@@ -3256,6 +3359,75 @@ def test_mtp_api_overrides_are_request_local_and_streaming_uses_same_selection(d
         desktop.dispatch({"command": "generate", "text": "fixture"})
         finish(desktop)
         assert request.call_args_list[-1].args[0]["mtp_drafts"] == 0
+
+
+@pytest.mark.parametrize("batch_rows", [0, 16])
+def test_qwen4_mtp_default_and_persisted_opt_out_reach_generation(desktop, model, mtp_executable, batch_rows):
+    config = json.loads((model / "config.json").read_text())
+    capability = {
+        "supported": True,
+        "max_drafts": 4,
+        "recommended_drafts": 2,
+        "default_drafts": 2,
+        "sampling": "exact-rejection-v1",
+        "verification": "qwen4-batched-decode-exact-v1",
+        "operations": ["generate"],
+    }
+    config["fixture_mtp"] = capability
+    (model / "config.json").write_text(json.dumps(config))
+    desktop.executable = mtp_executable
+    identifier = running(desktop, model)
+    desktop.worker.qwen4_batch_rows = batch_rows
+    desktop.worker.qwen4_batch_peer_hint = batch_rows > 1
+    assert desktop.api_models()[0]["capabilities"]["mtp"] == capability
+    assert desktop.api_status()["defaults"]["mtp"] is True
+    assert "mtp_enabled" not in desktop.models[0]
+    payload = {"messages": [{"role": "user", "content": "fixture"}]}
+    with patch.object(desktop.worker, "request", wraps=desktop.worker.request) as request:
+        desktop.dispatch({"command": "generate", "text": "fixture"})
+        finish(desktop)
+        assert request.call_args_list[-1].args[0]["mtp_drafts"] == 2
+        for override, expected in (
+            ({}, None if batch_rows else 2),
+            ({"mtp": True}, 2),
+            ({"mtp": False}, 0),
+            ({"temperature": 0.7}, 2),
+        ):
+            desktop.api_complete({**payload, **override}, on_delta=lambda _: None)
+            generated = request.call_args_list[-1].args[0]
+            assert generated.get("mtp_drafts") == expected
+            assert "qwen4_batch_peer" not in generated
+
+        # A peer that has reserved a compatible lane during template
+        # rendering need not have submitted its native generation yet.
+        peer = threading.Thread()
+        peer_control = threading.Event()
+        desktop.api_batch_jobs[peer] = peer_control
+        try:
+            desktop.api_complete(payload)
+            assert request.call_args_list[-1].args[0].get("qwen4_batch_peer", False) is (batch_rows > 1)
+            desktop.api_complete({**payload, "mtp": True})
+            assert "qwen4_batch_peer" not in request.call_args_list[-1].args[0]
+            peer_control.set()
+            desktop.api_complete(payload)
+            assert "qwen4_batch_peer" not in request.call_args_list[-1].args[0]
+        finally:
+            desktop.api_batch_jobs.pop(peer)
+
+    set_mtp(desktop, identifier, False)
+    desktop.stop(quiet=True)
+    replacement = Desktop(mtp_executable, desktop.data_dir, io.StringIO(), timeout=2)
+    try:
+        replacement.dispatch({"command": "run", "model_id": identifier})
+        finish(replacement)
+        replacement.worker.qwen4_batch_rows = batch_rows
+        assert replacement.api_status()["defaults"]["mtp"] is False
+        with patch.object(replacement.worker, "request", wraps=replacement.worker.request) as request:
+            for override, expected in (({}, 0), ({"mtp": True}, 2), ({}, 0)):
+                replacement.api_complete({**payload, **override})
+                assert request.call_args_list[-1].args[0]["mtp_drafts"] == expected
+    finally:
+        replacement.stop(quiet=True)
 
 
 def test_unsupported_mtp_is_rejected_without_touching_worker_and_false_is_compatible(desktop, model):

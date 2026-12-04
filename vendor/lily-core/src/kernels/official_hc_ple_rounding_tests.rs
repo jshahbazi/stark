@@ -266,6 +266,86 @@ fn official_ple_gate_matches_materialized_bf16_chain() -> Result<()> {
 }
 
 #[test]
+fn qwen4_ple_gate_matches_bf16_row_reduction() -> Result<()> {
+    let ctx = MetalContext::new()?;
+    let (h, g, rows) = (2048, 4, 3);
+    let key: Vec<f32> = (0..rows * g * h)
+        .map(|i| match i / h {
+            0 => 0.0,
+            1 => 1.0,
+            _ => bf(0.25 + (i % 73) as f32 / 128.0),
+        })
+        .collect();
+    // The first 1/64 in the second stream is lost in the BF16 thread sum.
+    // The resulting gated values differ from a sum accumulated in F32.
+    let query: Vec<f32> = (0..rows * g * h)
+        .map(|i| {
+            if i / h == 1 {
+                [8.0, 1.0 / 64.0, -8.0, 1.0 / 64.0][i % 4]
+            } else {
+                bf(((i * 17 % 113) as i32 - 60 + 2 * (i / h) as i32) as f32 / 64.0)
+            }
+        })
+        .collect();
+    let value: Vec<f32> =
+        (0..rows * h).map(|i| bf((i as i32 % 23 - 11) as f32 / 16.0)).collect();
+    let k = Tensor::from_f32_as_bf16(&ctx, &key, &[rows, g * h])?;
+    let q = Tensor::from_f32_as_bf16(&ctx, &query, &[rows, g * h])?;
+    let v = Tensor::from_f32_as_bf16(&ctx, &value, &[rows, h])?;
+    let candidate = Tensor::zeros(&ctx, &[rows, g * h], DType::BF16)?;
+    let external = Tensor::zeros(&ctx, &[rows, g * h], DType::BF16)?;
+    let pass = ctx.begin_concurrent()?;
+    ple::ple_gate_value_bf16_for_model(
+        &ctx,
+        &pass,
+        &k,
+        &q,
+        &v,
+        &candidate,
+        h,
+        g,
+        ple::PleRounding::Qwen4,
+    )?;
+    ple::ple_gate_value_bf16_with_rounding(
+        &ctx, &pass, &k, &q, &v, &external, h, g, true,
+    )?;
+    pass.commit()?.wait()?;
+
+    let mut reference = Vec::new();
+    for segment in 0..rows * g {
+        let first = segment * h;
+        let sum: f32 = (first..first + h)
+            .step_by(128)
+            .map(|simdgroup_start| {
+                let partial: f32 = (simdgroup_start..simdgroup_start + 128)
+                    .step_by(4)
+                    .map(|thread_start| {
+                        (thread_start..thread_start + 4)
+                            .fold(0.0, |acc, i| bf(acc + bf(key[i] * query[i])))
+                    })
+                    .sum();
+                bf(partial)
+            })
+            .sum();
+        let scaled = bf(bf(sum) / bf((h as f32).sqrt()));
+        let mag = bf(scaled.abs().max(bf(1e-6)).sqrt());
+        let sign = i32::from(scaled > 0.0) - i32::from(scaled < 0.0);
+        let gate = sig(sign as f32 * mag);
+        let value_first = segment / g * h;
+        reference
+            .extend(value[value_first..value_first + h].iter().map(|x| bf(gate * x)));
+    }
+    ensure!(
+        reference
+            .iter()
+            .zip(external.to_f32()?)
+            .any(|(a, b)| a.to_bits() != b.to_bits()),
+        "Qwen4 PLE gate fixture does not distinguish reduction policies"
+    );
+    exact(&candidate.to_f32()?, &reference, "Qwen4 PLE gate chain mismatch")
+}
+
+#[test]
 fn official_ple_conv_prefill_and_steps_match_host_rounding_and_state() -> Result<()> {
     let ctx = MetalContext::new()?;
     let (m, c, kd, dilation) = (7, 32, 4, 3);
@@ -288,9 +368,27 @@ fn official_ple_conv_prefill_and_steps_match_host_rounding_and_state() -> Result
     let b = Tensor::from_f32_as_bf16(&ctx, &base, &[m, c])?;
     let full = Tensor::from_f32_as_bf16(&ctx, &initial, &[m, c])?;
     let steps = Tensor::from_f32_as_bf16(&ctx, &initial, &[m, c])?;
+    let captured = Tensor::from_f32_as_bf16(&ctx, &initial, &[m, c])?;
+    let captured_end = Tensor::zeros(&ctx, &[c, state], DType::BF16)?;
+    let snapshot = Tensor::zeros(&ctx, &[c, state], DType::BF16)?;
+    let capture_after = 3;
     let pass = ctx.begin_concurrent()?;
     ple::ple_conv1d_prefill_with_rounding(
         &ctx, &pass, &wi, &wo, &x, &w, &b, &full, dilation, true,
+    )?;
+    ple::ple_conv1d_prefill_capture(
+        &ctx,
+        &pass,
+        &wi,
+        &captured_end,
+        &x,
+        &w,
+        &b,
+        &captured,
+        dilation,
+        true,
+        capture_after,
+        &snapshot,
     )?;
     for row in 0..m {
         ple::ple_conv1d_step_with_rounding(
@@ -309,6 +407,7 @@ fn official_ple_conv_prefill_and_steps_match_host_rounding_and_state() -> Result
     pass.commit()?.wait()?;
     let mut reference = initial.clone();
     let mut window = initial_window;
+    let mut expected_snapshot = Vec::new();
     let mut rounding_witness = false;
     for row in 0..m {
         for channel in 0..c {
@@ -329,6 +428,9 @@ fn official_ple_conv_prefill_and_steps_match_host_rounding_and_state() -> Result
             }
             window[channel * state + state - 1] = values[at];
         }
+        if row + 1 == capture_after {
+            expected_snapshot.clone_from(&window);
+        }
     }
     ensure!(
         rounding_witness,
@@ -336,6 +438,13 @@ fn official_ple_conv_prefill_and_steps_match_host_rounding_and_state() -> Result
     );
     exact(&full.to_f32()?, &reference, "official PLE prefill rounding mismatch")?;
     exact(&steps.to_f32()?, &reference, "official PLE step rounding mismatch")?;
+    exact(&captured.to_f32()?, &reference, "rounded PLE capture changed prefill")?;
+    exact(&captured_end.to_f32()?, &window, "rounded PLE capture changed final state")?;
+    exact(
+        &snapshot.to_f32()?,
+        &expected_snapshot,
+        "rounded PLE midpoint state mismatch",
+    )?;
     exact(&wo.to_f32()?, &window, "official PLE prefill state mismatch")?;
     exact(&ws.to_f32()?, &window, "official PLE step state mismatch")
 }

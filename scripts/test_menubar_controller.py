@@ -1357,7 +1357,7 @@ extension EngineController {
                   TopModelRanking.entries.first(where: { $0.id == "qwen3_5" })?.searchChoices.map(\.query) ==
                       ["Qwen3.5", "Qwen3.6-27B", "Qwen3.8-27B"] else { return false }
             return rows.map(\.name) == ["Decider Flash v1.3", "Decider v1.3", "Elephant 1", "Flint", "Gemma 2", "Gemma 3", "Gemma 3 images", "Gemma 4", "GLM-5.3 Flash", "Granite", "Hy4-flash", "Inkling 2 Mini", "LFM2", "Llama", "LLaMBA",
-                "Mistral", "OLMo 3", "Phi-3", "Qwen2", "Qwen3", "Qwen3.5 / 3.8", "Qwen3.5 MoE", "Qwen3.8 Flash Next", "Ripple-65B Preview", "SmolLM3"] &&
+                "Mistral", "OLMo 3", "Phi-3", "Qwen2", "Qwen3", "Qwen3.5 / 3.8", "Qwen3.5 MoE", "Qwen3.8 Flash Next", "Qwen4", "Ripple-65B Preview", "SmolLM3"] &&
                 !rows.contains(where: { $0.id == "modernbert" })
         case "models-display-event":
             engine.apply(["event": "models", "models": [
@@ -1396,6 +1396,7 @@ extension EngineController {
                 ("olmo3", "OLMo 3", "allenai/Olmo-3-7B-Instruct"),
                 ("gemma3", "Gemma 3 images", "google/gemma-3-4b-it"),
                 ("qwen3_5_moe", "Qwen3.5 MoE", "mlx-community/Qwen3.5-35B-A3B-4bit"),
+                ("qwen4_moe", "Qwen4", "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"),
                 ("gemma4_text", "Gemma 4", "google/gemma-4-E2B-it"),
                 ("hy4_flash", "Hy4-flash", "AngelSlim/Hy4-flash-GGUF")
             ] {
@@ -1417,6 +1418,38 @@ extension EngineController {
                       inventory.groups[0].name == repository.split(separator: "/").last.map(String.init) else { return false }
             }
             return true
+        case "qwen4-title-and-quantization":
+            let savedName = "qwen4-35b-a3b-oq4e-mtp"
+            let packName = "MLX Community oQ4e-MTP"
+            var display = modelDisplay("repo:mlx-community/Qwen4-35B-A3B-oQ4e-mtp", name: "Qwen4-35B-A3B")
+            display["family_id"] = "qwen4_moe"
+            display["quantization"] = "oQ4e MLX affine 4/6/8-bit"
+            display["quantization_name"] = packName
+            let local = variant("qwen4-local", name: savedName, display: display)
+            let catalog = variant("qwen4-catalog", name: "Qwen4-35B-A3B oQ4e MTP", display: display)
+            let other = variant("fixture-model", name: "Other", display: modelDisplay())
+            engine.models = [local, catalog, other]
+            engine.selectedID = other.id; engine.loadedID = local.id
+            let inventory = ModelsInventory(models: engine.models, loadedID: engine.loadedID, registry: nil)
+            guard let row = inventory.runningGroup?.models.first(where: { $0.id == local.id }),
+                  row.displayName == "Qwen4-35B-A3B", row.variantLabel == packName, row.name == savedName,
+                  row.quantization == "oQ4e MLX affine 4/6/8-bit", catalog.displayName == "Qwen4-35B-A3B",
+                  engine.headerModel?.displayName == row.displayName, engine.headerModelSubtitle == row.variantLabel
+            else { return false }
+            engine.loadedID = ""; engine.selectedID = local.id
+            guard engine.headerModel?.id == local.id, engine.headerModelSubtitle == packName else { return false }
+            engine.loadedID = other.id
+            var rawItem = catalogItem()
+            rawItem["name"] = row.displayName
+            rawItem["quantization"] = row.quantization
+            rawItem["quantization_name"] = packName
+            guard engine.headerModel?.id == other.id, engine.headerModelSubtitle == nil,
+                  let item = FamilyModelCatalog.Item(rawItem), item.quantizationLabel == packName
+            else { return false }
+            let filter = CatalogQuantizationFilter.quantization(item.quantization)
+            return CatalogQuantizationFilter.tabs(for: [item]) == [.all, filter] && filter.matches(item) &&
+                filter.title(in: [item]) == packName &&
+                CatalogBrowserInventory(items: [item], query: packName).groups.first?.name == row.displayName
         case "models-display-malformed":
             let mutations: [(String, Any)] = [
                 ("schema_version", 2), ("schema_version", true), ("group_id", ""),
@@ -3631,8 +3664,11 @@ class ControllerLifecycleTests(unittest.TestCase):
     def test_ripple_inventory_preserves_family_quantization_and_weight_size(self):
         self.exercise("models-ripple-display-event")
 
-    def test_installed_model_display_accepts_olmo3_and_gemma4_families(self):
+    def test_installed_model_display_accepts_native_families(self):
         self.exercise("models-display-native-families")
+
+    def test_qwen4_title_and_quantization_are_separate_for_installed_and_running_models(self):
+        self.exercise("qwen4-title-and-quantization")
 
     def test_tool_labels_distinguish_protocol_support_and_never_grant_live_capabilities(
         self,

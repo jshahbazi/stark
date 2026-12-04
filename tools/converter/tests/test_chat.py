@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 
 from stark_convert.chat import (
+    ChatBatchUnavailable,
     ChatCancelled,
     ChatError,
     ChatRequestTooLarge,
@@ -18,7 +19,7 @@ from stark_convert.chat import (
     run_chat,
     terminal_text,
 )
-from stark_convert.vision_runtime import HY4_STQ_VISION_PROFILE, HY4_VISION_PROFILE
+from stark_convert.vision_runtime import HY4_STQ_VISION_PROFILE, HY4_VISION_PROFILE, QWEN4_FAMILY_PROFILE
 
 
 @pytest.fixture
@@ -57,6 +58,14 @@ def model(tmp_path):
         ("1", None, True, 0, 0, "generation"),
         (None, None, True, 3, 0, "ignored"),
         (None, None, False, 0, 0, "ignored"),
+        ("16", None, True, 0, 0, "ignored"),
+        (None, QWEN4_FAMILY_PROFILE, True, 15, 15, "qwen4"),
+        (None, QWEN4_FAMILY_PROFILE, True, 15, 3, "qwen4"),
+        (None, QWEN4_FAMILY_PROFILE, True, 15, 3, "old-qwen4"),
+        (None, QWEN4_FAMILY_PROFILE, True, 15, 3, "invalid-qwen4"),
+        ("8", QWEN4_FAMILY_PROFILE, True, 7, 7, "qwen4"),
+        ("1", QWEN4_FAMILY_PROFILE, True, 0, 0, "generation"),
+        (None, QWEN4_FAMILY_PROFILE, False, 0, 0, "generation"),
     ],
 )
 def test_auxiliary_pipes_follow_readiness_and_cancel_independently(
@@ -73,7 +82,11 @@ def test_auxiliary_pipes_follow_readiness_and_cancel_independently(
         "else 'STARK_GENERATION_LANE_FDS')\n"
         "assert other_key not in os.environ\n"
         "fds = list(map(int, filter(None, os.environ.get(fd_key, '').split(','))))\n"
+        "wide_fds = list(map(int, filter(None, os.environ.get('STARK_QWEN4_GENERATION_LANE_FDS', '').split(','))))\n"
         "protocol = os.environ['STARK_TEST_LANE_PROTOCOL']\n"
+        "assert len(fds) <= 9\n"
+        "offered = (len(fds) + len(wide_fds)) // 3\n"
+        "if protocol == 'qwen4': fds.extend(wide_fds)\n"
         "capacity = 0xffffffff if protocol == 'dynamic' else 4096\n"
         "ready = {'ready': True, 'mode': 'text-generation-v1', 'vocab_size': 256, "
         "'max_context_tokens': capacity, 'max_new_tokens': 4095, 'streaming': 'text-delta-v1', "
@@ -90,7 +103,7 @@ def test_auxiliary_pipes_follow_readiness_and_cancel_independently(
         "            received = int.from_bytes(os.read(cancel_fd, 8), 'little')\n"
         "            if received != request['request_id']: return\n"
         "            write({'error': 'generation_cancelled'})\n"
-        "        else: write({'lane': name, 'auxiliaries': len(fds) // 3})\n"
+        "        else: write({'lane': name, 'auxiliaries': offered})\n"
         "for ordinal, (lane_in, lane_out, lane_cancel) in enumerate(zip(fds[::3], fds[1::3], fds[2::3])):\n"
         "    if ordinal < admitted:\n"
         "        args = (os.fdopen(lane_in), os.fdopen(lane_out, 'w'), str(ordinal), lane_cancel, ready)\n"
@@ -101,6 +114,8 @@ def test_auxiliary_pipes_follow_readiness_and_cancel_independently(
         "if protocol == 'legacy-hy4': primary['hy4_secondary_context_tokens'] = capacity\n"
         "elif protocol == 'hy4': primary['hy4_lane_context_tokens'] = [capacity] * admitted\n"
         "elif protocol != 'ignored': primary['generation_lane_context_tokens'] = [capacity] * admitted\n"
+        "if protocol == 'qwen4': primary['qwen4_batch_rows'] = admitted + 1\n"
+        "if protocol == 'invalid-qwen4': primary['qwen4_batch_rows'] = 16\n"
         "serve(sys.stdin, sys.stdout, 'primary', int(os.environ['STARK_CANCEL_FD']), primary)\n"
     )
     path.chmod(0o755)
@@ -111,18 +126,26 @@ def test_auxiliary_pipes_follow_readiness_and_cancel_independently(
         monkeypatch.setenv("STARK_HY4_CONCURRENT_SLOTS" if hy4 else "STARK_GENERATION_SLOTS", configured)
     monkeypatch.setenv("STARK_GENERATION_LANE_FDS", "stale")
     monkeypatch.setenv("STARK_HY4_LANE_FDS", "stale")
+    monkeypatch.setenv("STARK_QWEN4_GENERATION_LANE_FDS", "stale")
     monkeypatch.setenv("STARK_TEST_LANE_FD_KEY", "STARK_HY4_LANE_FDS" if hy4 else "STARK_GENERATION_LANE_FDS")
     monkeypatch.setenv("STARK_TEST_LANES_ADMITTED", str(admitted))
     monkeypatch.setenv("STARK_TEST_LANE_PROTOCOL", protocol)
-    monkeypatch.setattr("stark_convert.chat.model_image_family", lambda *_: {"profile": profile} if profile else None)
+    monkeypatch.setattr(
+        "stark_convert.chat.model_image_family", lambda *_: {"profile": profile, "version": 1} if profile else None
+    )
     monkeypatch.setattr("stark_convert.image_checks.preflight_family_memory", lambda *_: None)
-    worker = Worker(path, model, timeout=2, enable_generation_lanes=enabled)
+    worker = Worker(path, model, timeout=5, enable_generation_lanes=enabled)
     try:
         pending = tuple(worker._pending_generation_lanes)
+        if protocol == "invalid-qwen4":
+            with pytest.raises(ChatError, match="Invalid Qwen4 batch readiness"):
+                worker.read()
+            return
         assert worker.read()["ready"] is True
         primary_reply = {"lane": "primary", "auxiliaries": auxiliaries}
         assert worker.request({"operation": "tokenize"}) == primary_reply
         assert len(worker.generation_lanes) == admitted
+        assert worker.qwen4_batch_rows == (admitted + 1 if protocol == "qwen4" else 0)
         assert not worker._pending_generation_lanes
         assert all(
             lane._input_pipe.closed and lane._output_pipe.closed and lane.cancel_fd is None
@@ -653,6 +676,29 @@ def test_worker_resource_budget_reply_is_recoverable(error):
         worker.request({"text": "short request"})
 
 
+@pytest.mark.parametrize("cancel_at_terminal", [False, True])
+def test_worker_recovers_from_batch_failure(cancel_at_terminal):
+    import threading
+    from types import SimpleNamespace
+
+    worker = Worker.__new__(Worker)
+    worker.process = SimpleNamespace(stdin=io.BytesIO())
+    worker.mtp = {"supported": True, "default_drafts": 2}
+    cancelled = threading.Event()
+
+    def fail_batch(*_):
+        if cancel_at_terminal:
+            cancelled.set()
+        return {"error": "batch_generation_failed"}
+
+    worker.read = fail_batch
+    with pytest.raises(ChatBatchUnavailable):
+        worker.request({"operation": "generate"}, cancelled=cancelled)
+    assert worker.mtp == {"supported": True, "default_drafts": 2}
+    worker.read = lambda: {"text": "ok"}
+    assert worker.request({"operation": "generate"}) == {"text": "ok"}
+
+
 def test_startup_failure_does_not_echo_worker_diagnostics(model, capsys):
     worker = FakeWorker()
     worker.read = lambda: {"ready": False, "error": "private marker"}
@@ -933,6 +979,22 @@ class InklingWorker(FakeWorker):
 def test_cli_drafts_by_default_through_the_inkling_verifier_and_respects_opt_out(model, enabled, expected):
     worker = InklingWorker()
     with patch("sys.stdin", io.StringIO("synthetic turn\n/exit\n")):
+        assert run_chat(options(model, mtp=enabled), worker) == 0
+    generated = [r for r in worker.requests if r["operation"] == "generate"]
+    assert len(generated) == 1
+    assert generated[0]["mtp_drafts"] == expected
+
+
+@pytest.mark.parametrize("enabled, expected", [(None, 2), (True, 2), (False, 0)])
+def test_cli_uses_qwen4_worker_default_and_respects_opt_out(model, enabled, expected):
+    worker = FakeWorker()
+    ready = {
+        **worker.read(),
+        "mtp": mtp_descriptor(
+            max_drafts=4, recommended_drafts=2, default_drafts=2, verification="qwen4-batched-decode-exact-v1"
+        ),
+    }
+    with patch("sys.stdin", io.StringIO("synthetic turn\n/exit\n")), patch.object(worker, "read", return_value=ready):
         assert run_chat(options(model, mtp=enabled), worker) == 0
     generated = [r for r in worker.requests if r["operation"] == "generate"]
     assert len(generated) == 1

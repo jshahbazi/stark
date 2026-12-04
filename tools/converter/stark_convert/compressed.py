@@ -202,7 +202,7 @@ def plan_mlx_matrix(
 
 def validate_mlx_operation(op: TensorOperation) -> None:
     """Validate new writer operations before creating any output file."""
-    if op.kind not in {"mlx_repack", "mlx_params", "mlx_widen"}:
+    if op.kind not in {"mlx_repack", "mlx_params", "mlx_widen", "mlx_split_groups"}:
         raise ConversionError("Invalid MLX operation kind")
     if (
         not op.sources
@@ -216,10 +216,11 @@ def validate_mlx_operation(op: TensorOperation) -> None:
     rows = sum(source.shape[0] for source in op.sources)
     width = op.sources[0].shape[1]
     if op.kind == "mlx_widen":
-        columns = op.shape[1]
+        if op.dtype not in {"U8", "U32"}:
+            raise ConversionError("Invalid MLX integer widening dtype")
+        columns = op.shape[1] * DTYPE_BYTES[op.dtype]
         if (
-            op.dtype != "U8"
-            or op.shape[0] != rows
+            op.shape[0] != rows
             or columns % 8
             or any(source.dtype not in {"I32", "U32"} for source in op.sources)
             or any(source.nbytes != math.prod(source.shape) * 4 for source in op.sources)
@@ -235,6 +236,15 @@ def validate_mlx_operation(op: TensorOperation) -> None:
             or sum(source.nbytes for source in op.sources) != op.nbytes
         ):
             raise ConversionError("Invalid MLX packed weight operation")
+    elif op.kind == "mlx_split_groups":
+        if (
+            len(op.sources) != 1
+            or op.dtype != "BF16"
+            or op.sources[0].dtype != op.dtype
+            or op.sources[0].nbytes != rows * width * DTYPE_BYTES[op.dtype]
+            or op.shape != (rows, 2 * width)
+        ):
+            raise ConversionError("Invalid MLX affine group split")
     elif (
         op.dtype not in _FLOAT_DTYPES
         or any(source.dtype not in _FLOAT_DTYPES for source in op.sources)
@@ -246,7 +256,7 @@ def validate_mlx_operation(op: TensorOperation) -> None:
 
 
 def write_mlx_widen(op: TensorOperation, output: BinaryIO, chunk_bytes: int) -> int:
-    """Expand packed integer codes to U8 without changing affine coefficients.
+    """Expand packed integer codes to byte lanes without changing coefficients.
 
     Eight logical values occupy exactly ``bits`` bytes at every supported
     source width. Working on these aligned packs also handles codes crossing
@@ -255,7 +265,7 @@ def write_mlx_widen(op: TensorOperation, output: BinaryIO, chunk_bytes: int) -> 
     validate_mlx_operation(op)
     if op.kind != "mlx_widen":
         raise ConversionError("Invalid MLX widening writer operation")
-    columns = op.shape[1]
+    columns = op.shape[1] * DTYPE_BYTES[op.dtype]
     peak = 0
     for source in op.sources:
         bits = source.shape[1] * 32 // columns
@@ -285,6 +295,29 @@ def write_mlx_widen(op: TensorOperation, output: BinaryIO, chunk_bytes: int) -> 
                 peak = max(peak, count * workspace_per_pack)
                 remaining -= count
                 del codes, packed, payload
+    return peak
+
+
+def write_mlx_split_groups(op: TensorOperation, output: BinaryIO, chunk_bytes: int) -> int:
+    """Duplicate each BF16 coefficient for two equal subgroups bit-for-bit."""
+    validate_mlx_operation(op)
+    if op.kind != "mlx_split_groups":
+        raise ConversionError("Invalid MLX group split writer operation")
+    (source,) = op.sources
+    capacity = chunk_bytes // 6
+    remaining = source.nbytes // source.itemsize
+    peak = 0
+    with _open_tensor(source) as stream:
+        while remaining:
+            count = min(capacity, remaining)
+            payload = stream.read(count * 2)
+            if len(payload) != count * 2:
+                raise ConversionError("Checkpoint tensor was truncated")
+            repeated = np.repeat(np.frombuffer(payload, dtype="<u2"), 2)
+            output.write(memoryview(repeated).cast("B"))
+            peak = max(peak, count * 6)
+            remaining -= count
+            del payload, repeated
     return peak
 
 

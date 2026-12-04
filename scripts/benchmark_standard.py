@@ -2383,7 +2383,7 @@ def fetch(port, route, body=None):
         return json.load(response)
 
 
-def native_metrics(port) -> dict:
+def native_metrics(port, *, native_decode_metric: bool = True) -> dict:
     names = {
         PREFILL_METRIC: PREFILL_METRIC,
         DECODE_METRIC: DECODE_METRIC,
@@ -2396,7 +2396,7 @@ def native_metrics(port) -> dict:
             name, _, value = line.partition(" ")
             if name in names:
                 metrics[names[name]] = float(value)
-    if set(metrics) != {PREFILL_METRIC, DECODE_METRIC}:
+    if PREFILL_METRIC not in metrics or (native_decode_metric and DECODE_METRIC not in metrics):
         raise BenchError("native_metrics_missing")
     return metrics
 
@@ -2500,6 +2500,7 @@ def exact_prefill(
     seed_prefix=EXACT_PREFILL_SEED,
     tokens=EXACT_PREFILL_TOKENS,
     first=0,
+    native_decode_metric=True,
 ) -> None:
     """Warmup trials, then measured trials numbered from warmups + first.
 
@@ -2513,13 +2514,13 @@ def exact_prefill(
         del text
         if len(ids) != tokens:
             raise BenchError("unseen_corpus_too_short")
-        before = native_metrics(port)
+        before = native_metrics(port, native_decode_metric=native_decode_metric)
         result = completion(
             port, model, ids, EXACT_PREFILL_CAP, None, f"exact-unseen-{index}"
         )
-        after = native_metrics(port)
+        after = native_metrics(port, native_decode_metric=native_decode_metric)
         prefill = after[PREFILL_METRIC] - before[PREFILL_METRIC]
-        decode = after[DECODE_METRIC] - before[DECODE_METRIC]
+        decode = after[DECODE_METRIC] - before[DECODE_METRIC] if native_decode_metric else None
         valid = result["prompt_tokens"] == tokens and result["cached_tokens"] == 0
         receipts.write(
             "prefill-8800",
@@ -2568,6 +2569,7 @@ def burst(
     warmups=1,
     repeats=3,
     first=0,
+    native_decode_metric=True,
 ) -> None:
     """The published 16-user protocol: drafting explicitly off on every request."""
     prompts = burst_prompts(width)
@@ -2583,14 +2585,14 @@ def burst(
             result["input_utf8_sha256"] = text_digest(prompts[slot])
             return result
 
-        before = native_metrics(port)
+        before = native_metrics(port, native_decode_metric=native_decode_metric)
         with ThreadPoolExecutor(max_workers=width) as executor:
             futures = [executor.submit(one, slot) for slot in range(width)]
             gate.wait()
             start = time.perf_counter()
             requests = [future.result() for future in futures]
             wall = time.perf_counter() - start
-        after = native_metrics(port)
+        after = native_metrics(port, native_decode_metric=native_decode_metric)
         total = sum(item["generated_tokens"] for item in requests)
         valid = all(
             item["generated_tokens"] == cap
@@ -2614,8 +2616,11 @@ def burst(
                 ),
                 "native_prefill_request_seconds_sum": after[PREFILL_METRIC]
                 - before[PREFILL_METRIC],
-                "native_decode_request_seconds_sum": after[DECODE_METRIC]
-                - before[DECODE_METRIC],
+                "native_decode_request_seconds_sum": (
+                    after[DECODE_METRIC] - before[DECODE_METRIC]
+                    if native_decode_metric
+                    else None
+                ),
                 "requests": requests,
             },
         )
@@ -2937,9 +2942,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self.error(404, "not_found")
 
     def tokenize(self, text):
-        reply = self.server.worker.request(
-            {"operation": "tokenize", "text": text, "add_special_tokens": False}
-        )
+        from stark_convert.chat import tokenize_prompt
+
+        reply = tokenize_prompt(self.server.worker, text)
         if reply.get("error") or "token_ids" not in reply:
             raise ValueError("tokenization_failed")
         return reply["token_ids"]
@@ -3496,12 +3501,14 @@ class Engine:
     endpoint answers. The endpoint must provide /v1/models, /tokenize
     ({"content": text} to {"tokens": [...]}), the chat completions route the
     client uses, streamed /v1/completions that accepts token-ID prompts and
-    reports usage, and /metrics with the prefill and decode phase-time
-    counters. `launch_plan` describes the same launch for `plan`.
+    reports usage, and /metrics with a native prefill phase-time counter.
+    Engines with a native decode counter also record its delta on the
+    eight-token prefill control. `launch_plan` describes the same launch for `plan`.
     """
 
     key = ""
     label = ""
+    native_decode_metric = True
 
     def session(self, config, arm: Arm, receipts: Receipts, kind: str):
         raise NotImplementedError
@@ -3685,6 +3692,40 @@ class MlxServeEngine(ServerEngine):
         return "--mtp forced" if config.mlx_force_mtp else "engine default"
 
 
+class MlxVlmEngine(ServerEngine):
+    key = "mlx-vlm"
+    label = "MLX-VLM"
+    failure_prefix = "mlx_vlm"
+    native_decode_metric = False
+
+    def command(self, config, arm, port, kind):
+        reference = require_profile(config).reference(self.key)
+        if config.mlx_force_mtp:
+            raise BenchError("mlx_vlm_reference_drafting_unavailable")
+        return [
+            str(arm.binary.with_name("python")),
+            str(REPOSITORY / "scripts/benchmark_mlx_vlm.py"),
+            "--model", str(arm.model),
+            "--host", HOST,
+            "--port", str(port),
+            "--max-num-seqs", str(BURST_WIDTH if kind == "burst" else 1),
+            "--log-level", "CRITICAL",
+            "--log-progress-interval", "0",
+            *reference.flags,
+        ]
+
+    def console(self, config, lines, receipts, tail):
+        for line in lines:
+            event = line.strip()
+            if event == "mlx_vlm_reference_pinned":
+                receipts.write("native", {"event": event})
+            elif event == "mlx_vlm_reference_startup_failed":
+                tail.add(event)
+
+    def drafting_plan(self, config):
+        return "no drafter configured"
+
+
 class LlamaCppEngine(ServerEngine):
     key = "llama-cpp"
     label = "llama.cpp Metal"
@@ -3758,7 +3799,7 @@ class LlamaCppEngine(ServerEngine):
 # Adding a reference engine: subclass ServerEngine (command, console), register
 # it here, and declare a [[reference]] block for it in a model profile.
 ENGINES: dict[str, Engine] = {
-    engine.key: engine for engine in (StarkEngine(), MlxServeEngine(), LlamaCppEngine())
+    engine.key: engine for engine in (StarkEngine(), MlxServeEngine(), MlxVlmEngine(), LlamaCppEngine())
 }
 
 
@@ -3818,6 +3859,9 @@ def harness_files(config) -> dict:
     profile = getattr(config, "profile", None)
     if profile is not None and profile.path is not None:
         files[f"benchmark_profiles/{profile.path.name}"] = profile.sha256
+    if any(arm.engine == "mlx-vlm" for arm in config.arms):
+        adapter = Path(__file__).with_name("benchmark_mlx_vlm.py")
+        files[adapter.name] = sha256_file(adapter)
     return files
 
 
@@ -3958,7 +4002,11 @@ def run_matrix(
                     arm,
                     "prefill",
                     run_dir / arm.name,
-                    lambda port, model_id, receipts, first=repeat: exact_prefill(
+                    lambda port,
+                    model_id,
+                    receipts,
+                    first=repeat,
+                    native_decode_metric=ENGINES[arm.engine].native_decode_metric: exact_prefill(
                         port,
                         model_id,
                         receipts,
@@ -3966,6 +4014,7 @@ def run_matrix(
                         repeats=trials,
                         corpus=corpus,
                         first=first if blocks else 0,
+                        native_decode_metric=native_decode_metric,
                     ),
                 )
             else:
@@ -3973,13 +4022,18 @@ def run_matrix(
                     arm,
                     "burst",
                     run_dir / arm.name,
-                    lambda port, model_id, receipts, first=repeat: burst(
+                    lambda port,
+                    model_id,
+                    receipts,
+                    first=repeat,
+                    native_decode_metric=ENGINES[arm.engine].native_decode_metric: burst(
                         port,
                         model_id,
                         receipts,
                         warmups=config.warmups,
                         repeats=trials,
                         first=first if blocks else 0,
+                        native_decode_metric=native_decode_metric,
                     ),
                 )
         manifest["status"] = "partial" if failed else "complete"
@@ -4036,7 +4090,7 @@ def caffeinated():
 # against one bar that is the same for every model.
 QUALITY_FORMATS = (QUALITY_SCHEMA, "inkling-slice-quality-compare")
 QUALITY_CORPUS_KINDS = ("natural-text", "synthetic")
-QUALITY_PATHS = ("exact", "default")
+QUALITY_PATHS = ("exact", "default", "mlx-vlm", "image-loaded-serial")
 QUALITY_VERDICTS = ("pass", "fail", "not assessed")
 # The bar. A result passes when the arm's next-token accuracy is not more
 # than QUALITY_MAX_ACCURACY_SHORTFALL below the reference's and the two agree

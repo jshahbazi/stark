@@ -13,6 +13,7 @@ struct Arguments {
     staging: Option<PathBuf>,
     prefix_cache: bool,
     validation_gemma_text_only: bool,
+    validation_qwen4_batch: Option<usize>,
 }
 
 fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, &'static str> {
@@ -28,7 +29,9 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, &'st
         staging: None,
         prefix_cache: false,
         validation_gemma_text_only: false,
+        validation_qwen4_batch: None,
     };
+    let mut wide_qwen4_batch = false;
     while let Some(flag) = args.next() {
         if flag == OsStr::new("--vision-staging-root") && parsed.staging.is_none() {
             let root = args.next().filter(|root| !root.is_empty()).ok_or("invalid_arguments")?;
@@ -40,9 +43,34 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, &'st
             && !parsed.validation_gemma_text_only
         {
             parsed.validation_gemma_text_only = true;
+        } else if cfg!(all(feature = "metal", target_os = "macos"))
+            && flag == OsStr::new("--validation-qwen4-batch")
+            && parsed.validation_qwen4_batch.is_none()
+        {
+            parsed.validation_qwen4_batch = Some(4);
+        } else if cfg!(all(feature = "metal", target_os = "macos"))
+            && flag == OsStr::new("--validation-qwen4-batch-rows")
+            && !wide_qwen4_batch
+        {
+            if args.next().as_deref() != Some(OsStr::new("16")) {
+                return Err("invalid_arguments");
+            }
+            wide_qwen4_batch = true;
         } else {
             return Err("invalid_arguments");
         }
+    }
+    if wide_qwen4_batch {
+        if parsed.validation_qwen4_batch.is_some() {
+            parsed.validation_qwen4_batch = Some(16);
+        } else {
+            return Err("invalid_arguments");
+        }
+    }
+    if parsed.validation_qwen4_batch.is_some()
+        && (parsed.staging.is_some() || parsed.prefix_cache || parsed.validation_gemma_text_only)
+    {
+        return Err("invalid_arguments");
     }
     Ok(parsed)
 }
@@ -72,6 +100,7 @@ struct GenerationLane {
 #[cfg(feature = "metal")]
 struct GenerationLanes {
     channels: Vec<GenerationLane>,
+    standard_count: usize,
     legacy_hy4: bool,
 }
 
@@ -83,29 +112,46 @@ impl GenerationLanes {
         const ERROR: &str = "invalid_generation_lane_descriptors";
         let generic = std::env::var_os("STARK_GENERATION_LANE_FDS");
         let legacy = std::env::var_os("STARK_HY4_LANE_FDS");
+        let qwen4 = std::env::var_os("STARK_QWEN4_GENERATION_LANE_FDS");
         if generic.is_some() && legacy.is_some() && generic != legacy {
+            return Err(ERROR);
+        }
+        if qwen4.is_some() && (generic.is_none() || legacy.is_some()) {
             return Err(ERROR);
         }
         let legacy_hy4 = legacy.is_some();
         let Some(value) = generic.or(legacy) else {
             return Ok(Self {
                 channels: Vec::new(),
+                standard_count: 0,
                 legacy_hy4: false,
             });
         };
         unsafe {
             std::env::remove_var("STARK_GENERATION_LANE_FDS");
             std::env::remove_var("STARK_HY4_LANE_FDS");
+            std::env::remove_var("STARK_QWEN4_GENERATION_LANE_FDS");
         }
-        let descriptors = value
-            .to_str()
-            .ok_or(ERROR)?
-            .split(',')
-            .take(10)
-            .map(|part| part.parse::<i32>().ok().filter(|fd| *fd >= 3).ok_or(ERROR))
-            .collect::<Result<Vec<_>, _>>()?;
-        if descriptors.len() > 9 || !descriptors.len().is_multiple_of(3) {
-            return Err(ERROR);
+        let parse = |value: &OsStr, limit: usize| {
+            let descriptors = value
+                .to_str()
+                .ok_or(ERROR)?
+                .split(',')
+                .take(limit + 1)
+                .map(|part| part.parse::<i32>().ok().filter(|fd| *fd >= 3).ok_or(ERROR))
+                .collect::<Result<Vec<_>, _>>()?;
+            if descriptors.len() > limit || !descriptors.len().is_multiple_of(3) {
+                return Err(ERROR);
+            }
+            Ok(descriptors)
+        };
+        let mut descriptors = parse(&value, 9)?;
+        let standard_count = descriptors.len() / 3;
+        if let Some(qwen4) = qwen4 {
+            if standard_count != 3 {
+                return Err(ERROR);
+            }
+            descriptors.extend(parse(&qwen4, 36)?);
         }
         for name in ["STARK_CANCEL_FD", "STARK_GPU_MEMORY_FD"] {
             if let Some(fd) = std::env::var(name).ok().and_then(|fd| fd.parse::<i32>().ok())
@@ -149,6 +195,7 @@ impl GenerationLanes {
         }
         Ok(Self {
             channels,
+            standard_count,
             legacy_hy4,
         })
     }
@@ -223,6 +270,7 @@ pub fn main() {
             staging,
             prefix_cache,
             validation_gemma_text_only,
+            validation_qwen4_batch,
         } = arguments(std::env::args_os().skip(1))?;
         // Validate operator resource policy before model loading allocates native state.
         let _request_budget = stark_resource_budget::Budget::from_environment()?;
@@ -234,13 +282,22 @@ pub fn main() {
             // SAFETY: startup is single-threaded here, and the inherited pipe
             // write FD is transferred exclusively to the sampler.
             _gpu_memory_sampler = unsafe { stark_engine::backends::metal::memory_usage::start_from_environment() };
+            #[cfg(target_os = "macos")]
+            if let Some(batch_rows) = validation_qwen4_batch {
+                if !lanes.channels.is_empty() || cancellation.is_some() {
+                    return Err("invalid_arguments");
+                }
+                return crate::qwen4_batch_validation::run(&path, batch_rows, _request_budget, &mut output);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = validation_qwen4_batch;
             let media = staging.as_deref().map(crate::media::MediaStore::open).transpose()?;
             #[cfg(all(feature = "hy4", target_os = "macos", target_arch = "aarch64"))]
             if crate::hy4::recognizes(&path) {
                 if validation_gemma_text_only {
                     return Err("validation_family_not_supported");
                 }
-                let mut backend = crate::hy4::Hy4Backend::load(&path, cancellation, lanes.channels.len() + 1)?;
+                let mut backend = crate::hy4::Hy4Backend::load(&path, cancellation, lanes.standard_count + 1)?;
                 let capacities =
                     lanes.start(backend.take_additional_slots().into_iter().map(|(mut backend, capacity)| {
                         (capacity, move |cancellation| {
@@ -287,10 +344,14 @@ pub fn main() {
                 } else {
                     crate::hybrid::HybridBackend::load(&path, cancellation)?
                 };
-                let capacities =
-                    lanes.start(backend.take_additional_slots(lanes.channels.len()).into_iter().map(
-                        |(lane, capacity)| (capacity, move |cancellation| lane.into_backend(Some(cancellation))),
-                    ))?;
+                let capacities = lanes.start(
+                    backend
+                        .take_generation_slots(lanes.channels.len(), !lanes.legacy_hy4)
+                        .into_iter()
+                        .map(|(lane, capacity)| (capacity, move |cancellation| lane.into_backend(Some(cancellation)))),
+                )?;
+                #[cfg(target_os = "macos")]
+                backend.finish_lane_startup(capacities.len());
                 let mut worker = crate::generation::GenerationWorker::new_with_options(backend, media, prefix_cache)?;
                 worker.advertise_lanes(capacities, lanes.legacy_hy4);
                 return crate::generation::run_lines(
@@ -307,7 +368,7 @@ pub fn main() {
                 crate::native::NativeBackend::load(&path, cancellation)?
             };
             let capacities =
-                lanes.start(backend.take_additional_slots(lanes.channels.len()).into_iter().map(|mut backend| {
+                lanes.start(backend.take_additional_slots(lanes.standard_count).into_iter().map(|mut backend| {
                     let capacity = backend.context_capacity().limit().unwrap_or(u32::MAX);
                     (capacity, move |cancellation| {
                         backend.set_cancellation(cancellation);
@@ -320,7 +381,7 @@ pub fn main() {
         }
         #[cfg(not(feature = "metal"))]
         {
-            let _ = (path, staging, prefix_cache, validation_gemma_text_only);
+            let _ = (path, staging, prefix_cache, validation_gemma_text_only, validation_qwen4_batch);
             Err::<(), _>("native_backend_unavailable")
         }
     }));
@@ -386,6 +447,33 @@ mod tests {
             assert!(validation.unwrap().validation_gemma_text_only);
         } else {
             assert_eq!(validation, Err("invalid_arguments"));
+        }
+    }
+
+    #[test]
+    fn qwen4_wide_batch_requires_the_explicit_validation_mode() {
+        let parse_validation = |flags: &[&str]| {
+            arguments(["--model-path", "/model"].into_iter().chain(flags.iter().copied()).map(OsString::from))
+                .map(|parsed| parsed.validation_qwen4_batch)
+        };
+        let four = parse_validation(&["--validation-qwen4-batch"]);
+        let sixteen = parse_validation(&["--validation-qwen4-batch", "--validation-qwen4-batch-rows", "16"]);
+        assert_eq!(sixteen, parse_validation(&["--validation-qwen4-batch-rows", "16", "--validation-qwen4-batch"]));
+        if cfg!(all(feature = "metal", target_os = "macos")) {
+            assert_eq!(four, Ok(Some(4)));
+            assert_eq!(sixteen, Ok(Some(16)));
+        } else {
+            assert_eq!(four, Err("invalid_arguments"));
+            assert_eq!(sixteen, Err("invalid_arguments"));
+        }
+        for flags in [
+            &["--validation-qwen4-batch-rows", "16"][..],
+            &["--validation-qwen4-batch", "--validation-qwen4-batch-rows", "17"],
+            &["--validation-qwen4-batch", "--validation-qwen4-batch-rows"],
+            &["--validation-qwen4-batch", "--validation-qwen4-batch-rows", "16", "--prefix-cache"],
+            &["--validation-qwen4-batch", "--validation-qwen4-batch-rows", "16", "--validation-qwen4-batch-rows", "16"],
+        ] {
+            assert_eq!(parse_validation(flags), Err("invalid_arguments"));
         }
     }
 }

@@ -210,6 +210,114 @@ fn selected_gdn_chunk_capture_matches_standalone_prefix() -> Result<()> {
 
 #[test]
 #[ignore = "requires an Apple GPU with Metal 4 tensor operations"]
+fn qwen4_gdn_batched_capture_and_replay_match_serial() -> Result<()> {
+    const ROWS: usize = 4;
+    const HEADS: usize = 4;
+    const KEY_HEADS: usize = 2;
+    const DIM: usize = GDN_HEAD_DIM;
+    const WIDTH: usize = (2 * KEY_HEADS + HEADS) * DIM;
+    const STATE_WIDTH: usize = HEADS * DIM * DIM;
+    let ctx = MetalContext::new()?;
+    let activations = |size, shift| -> Vec<f32> {
+        (0..size).map(|i| ((i * 43 + shift) % 239) as f32 / 256.0 - 0.5).collect()
+    };
+    let qkv =
+        Tensor::from_f32_as_bf16(&ctx, &activations(ROWS * WIDTH, 0), &[ROWS, WIDTH])?;
+    let a =
+        Tensor::from_f32_as_bf16(&ctx, &activations(ROWS * HEADS, 19), &[ROWS, HEADS])?;
+    let b =
+        Tensor::from_f32_as_bf16(&ctx, &activations(ROWS * HEADS, 61), &[ROWS, HEADS])?;
+    let a_log = Tensor::from_f32(&ctx, &[-1.25, -0.75, -0.125, 0.5], &[HEADS])?;
+    let dt = Tensor::from_f32_as_bf16(&ctx, &[-0.25, 0.125, 0.5, 0.75], &[HEADS])?;
+    let state_shape = [HEADS, DIM, DIM];
+    let initial = activations(STATE_WIDTH, 11);
+    let batched_in = Tensor::from_f32(&ctx, &initial, &state_shape)?;
+    let batched_out = Tensor::zeros(&ctx, &state_shape, DType::F32)?;
+    let serial = Tensor::from_f32(&ctx, &initial, &state_shape)?;
+    let checkpoint = Tensor::zeros(&ctx, &[2, HEADS, DIM, DIM], DType::F32)?;
+    let raw_shape = [ROWS, HEADS, DIM];
+    let batched_raw = Tensor::zeros(&ctx, &raw_shape, DType::BF16)?;
+    let serial_raw = Tensor::zeros(&ctx, &raw_shape, DType::BF16)?;
+    let scale = (DIM as f32).sqrt().recip();
+
+    let pass = ctx.begin_concurrent()?;
+    qwen4_gdn_scan(
+        &ctx,
+        &pass,
+        GdnReplayRows { qkv: &qkv, a: &a, b: &b },
+        &a_log,
+        &dt,
+        &batched_in,
+        &batched_out,
+        &batched_raw,
+        scale,
+        KEY_HEADS,
+        Some((1, &checkpoint)),
+    )?;
+    pass.end()?.commit()?.wait()?;
+
+    for row in 0..ROWS {
+        let pass = ctx.begin_concurrent()?;
+        qwen4_gdn_scan(
+            &ctx,
+            &pass,
+            GdnReplayRows {
+                qkv: &qkv.view(row * WIDTH, &[WIDTH])?,
+                a: &a.view(row * HEADS, &[HEADS])?,
+                b: &b.view(row * HEADS, &[HEADS])?,
+            },
+            &a_log,
+            &dt,
+            &serial,
+            &serial,
+            &serial_raw.view(row * HEADS * DIM, &[HEADS, DIM])?,
+            scale,
+            KEY_HEADS,
+            None,
+        )?;
+        pass.end()?.commit()?.wait()?;
+        if (1..=2).contains(&row) {
+            let captured = checkpoint.view((row - 1) * STATE_WIDTH, &state_shape)?;
+            ensure!(
+                captured.raw_bytes() == serial.raw_bytes(),
+                "Qwen4 state after row {row}"
+            );
+        }
+    }
+    ensure!(serial.raw_bytes() == batched_out.raw_bytes(), "Qwen4 terminal state");
+    ensure!(
+        serial_raw.raw_bytes() == batched_raw.raw_bytes(),
+        "Qwen4 recurrent outputs"
+    );
+    let pass = ctx.begin_concurrent()?;
+    let replayed_raw = serial_raw.view(0, &[2, HEADS, DIM])?;
+    qwen4_gdn_scan(
+        &ctx,
+        &pass,
+        GdnReplayRows {
+            qkv: &qkv.view(0, &[2, WIDTH])?,
+            a: &a.view(0, &[2, HEADS])?,
+            b: &b.view(0, &[2, HEADS])?,
+        },
+        &a_log,
+        &dt,
+        &batched_in,
+        &serial,
+        &replayed_raw,
+        scale,
+        KEY_HEADS,
+        None,
+    )?;
+    pass.end()?.commit()?.wait()?;
+    ensure!(serial.raw_bytes() == checkpoint.view(0, &state_shape)?.raw_bytes());
+    ensure!(
+        replayed_raw.raw_bytes() == batched_raw.view(0, &[2, HEADS, DIM])?.raw_bytes()
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires an Apple GPU with Metal 4 tensor operations"]
 fn fused_midpoint_conv_windows_match_rollback() -> Result<()> {
     let ctx = MetalContext::new()?;
     let (m, c, kd, cut) = (257, 192, 4, 64);
@@ -228,33 +336,36 @@ fn fused_midpoint_conv_windows_match_rollback() -> Result<()> {
     let captured_window = Tensor::zeros(&ctx, &[c, kd - 1], DType::BF16)?;
     let expected = Tensor::zeros(&ctx, &[c, kd - 1], DType::BF16)?;
     let captured = Tensor::zeros(&ctx, &[c, kd - 1], DType::BF16)?;
-    let pass = ctx.begin_concurrent()?;
-    conv1d_prefill_with_rounding(
-        &ctx,
-        &pass,
-        &window_in,
-        &ordinary_window,
-        &x,
-        &w,
-        &ordinary_out,
-        false,
-    )?;
-    conv1d_prefill_capture(
-        &ctx,
-        &pass,
-        &window_in,
-        &captured_window,
-        &x,
-        &w,
-        &captured_out,
-        cut,
-        &captured,
-    )?;
-    conv_window_rollback(&ctx, &pass, &window_in, &x, &expected, cut)?;
-    pass.end()?.commit()?.wait()?;
-    ensure!(captured_out.raw_bytes() == ordinary_out.raw_bytes());
-    ensure!(captured_window.raw_bytes() == ordinary_window.raw_bytes());
-    ensure!(captured.raw_bytes() == expected.raw_bytes());
+    for round_conv in [false, true] {
+        let pass = ctx.begin_concurrent()?;
+        conv1d_prefill_with_rounding(
+            &ctx,
+            &pass,
+            &window_in,
+            &ordinary_window,
+            &x,
+            &w,
+            &ordinary_out,
+            round_conv,
+        )?;
+        conv1d_prefill_capture(
+            &ctx,
+            &pass,
+            &window_in,
+            &captured_window,
+            &x,
+            &w,
+            &captured_out,
+            cut,
+            &captured,
+            round_conv,
+        )?;
+        conv_window_rollback(&ctx, &pass, &window_in, &x, &expected, cut)?;
+        pass.end()?.commit()?.wait()?;
+        ensure!(captured_out.raw_bytes() == ordinary_out.raw_bytes());
+        ensure!(captured_window.raw_bytes() == ordinary_window.raw_bytes());
+        ensure!(captured.raw_bytes() == expected.raw_bytes());
+    }
 
     let (pm, pc, pkd, pdilation, pcut) = (257, 32, 4, 3, 128);
     let pstate = (pkd - 1) * pdilation;
@@ -293,6 +404,7 @@ fn fused_midpoint_conv_windows_match_rollback() -> Result<()> {
         &base,
         &captured_hyper,
         pdilation,
+        false,
         pcut,
         &captured,
     )?;
