@@ -217,15 +217,14 @@ struct InstalledModelDisplay: Equatable {
     let groupName: String
     let familyID: String?
     let quantization: String?
+    let quantizationName: String?
     let weightBytes: Int64?
     let sourceRevision: String?
     let upstreamRepo: String?
     let toolSupport: ModelToolSupport
 
     var variantLabel: String? {
-        if familyID == "qwen4_moe" {
-            return quantization?.split(separator: " ", maxSplits: 1).first.map(String.init)
-        }
+        if let quantizationName { return quantizationName }
         switch quantization?.components(separatedBy: " (").first {
         case "Lily q4-xl": return "Lily q4"
         case "MLX mixed 4/8-bit": return "MLX"
@@ -252,6 +251,7 @@ struct InstalledModelDisplay: Equatable {
         let quantization = value["quantization"] as? String
         if let quantization = quantization,
            Self.text(quantization, maximum: SupportMetadata.quantizationLabelMaxBytes) == nil { return nil }
+        quantizationName = Self.text(value["quantization_name"], maximum: SupportMetadata.quantizationLabelMaxBytes)
         let revision = value["source_revision"] as? String
         if let revision = revision, revision.utf8.count != 40 || !revision.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) { return nil }
         let upstream = value["upstream_repo"] as? String
@@ -836,6 +836,7 @@ struct FamilyModelCatalog {
         let parameterCount: Int64?
         let weightBytes: Int64?
         let quantization: String
+        let quantizationName: String?
         let artifactModes: [ModelArtifactMode]
         let defaultArtifactMode: ModelArtifactMode
         let downloadable: Bool
@@ -877,6 +878,8 @@ struct FamilyModelCatalog {
             self.id = id; self.repo = repo; self.revision = revision; self.name = name
             sizeLabel = raw["size_label"] as? String; parameterCount = SupportMetadata.integer(raw["parameter_count"])
             weightBytes = SupportMetadata.integer(raw["weight_bytes"]); self.quantization = quantization
+            quantizationName = SupportMetadata.string(raw["quantization_name"], maximum: SupportMetadata.quantizationLabelMaxBytes)
+                .flatMap { name in name.unicodeScalars.allSatisfy { $0.value >= 32 && $0.value != 127 } ? name : nil }
             self.artifactModes = artifactModes; defaultArtifactMode = defaultMode
             self.downloadable = downloadable; self.installedIDs = installedIDs
             self.unavailableReason = unavailableReason
@@ -922,6 +925,8 @@ struct FamilyModelCatalog {
             [sizeLabel, quantization, weightBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }]
                 .compactMap { $0 }
         }
+
+        var quantizationLabel: String { quantizationName ?? quantization }
 
         var numericSize: Double? {
             if let label = sizeLabel?.uppercased(), !label.isEmpty {
@@ -1001,6 +1006,11 @@ enum CatalogQuantizationFilter: Hashable {
 
     func matches(_ item: FamilyModelCatalog.Item) -> Bool {
         switch self { case .all: return true; case .quantization(let value): return item.quantization == value }
+    }
+
+    func title(in items: [FamilyModelCatalog.Item]) -> String {
+        guard case .quantization(let value) = self else { return title }
+        return items.first { $0.quantization == value && $0.quantizationName != nil }?.quantizationLabel ?? value
     }
 }
 
@@ -1091,7 +1101,7 @@ struct CatalogBrowserInventory {
         func makeGroup(id: String, name: String, publisher: String, items: [FamilyModelCatalog.Item]) -> Group? {
             var visible = items.filter {
                 quantization.matches($0) && ModelBrowserSearch.matches(query, fields: [name, publisher, $0.name, $0.repo, $0.revision,
-                                                           $0.sizeLabel ?? "", $0.quantization] + $0.artifactModes.map(\.title))
+                                                           $0.sizeLabel ?? "", $0.quantization, $0.quantizationLabel] + $0.artifactModes.map(\.title))
             }
             var foundByExport = false
             if visible.isEmpty, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1318,6 +1328,7 @@ struct ModelsInventory {
         let isRunning: Bool
         let isAvailable: Bool
         let quantization: String?
+        let quantizationName: String?
         let variantLabel: String?
         let weightBytes: Int64?
         let sourceRevision: String?
@@ -1328,7 +1339,7 @@ struct ModelsInventory {
         let toolSupport: ModelToolSupport
 
         var detailLabels: [String] {
-            [quantization,
+            [quantizationName, quantization,
              weightBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) },
              artifactMode == .text ? nil : artifactMode?.title,
              artifactMode == .decision ? nil : toolSupport.title,
@@ -1362,7 +1373,8 @@ struct ModelsInventory {
             Model(id: model.id, name: model.name, displayName: model.displayName,
                   isRunning: !loadedID.isEmpty && model.id == loadedID,
                   isAvailable: model.isAvailable,
-                  quantization: model.display?.quantization, variantLabel: model.display?.variantLabel,
+                  quantization: model.display?.quantization, quantizationName: model.display?.quantizationName,
+                  variantLabel: model.display?.variantLabel,
                   weightBytes: model.display?.weightBytes,
                   sourceRevision: model.display?.sourceRevision, removal: model.removal, artifactMode: model.artifactMode,
                   sourceName: model.display?.groupID ?? model.apiID, repositoryURL: model.display?.repositoryURL,
@@ -1846,10 +1858,7 @@ final class EngineController: ObservableObject {
     var activeModel: InstalledModel? { models.first { $0.id == loadedID } }
     var activeName: String { activeModel?.name ?? "No model running" }
     var headerModel: InstalledModel? { activeModel ?? startableModel }
-    var headerModelSubtitle: String? {
-        guard let display = headerModel?.display, display.familyID == "qwen4_moe" else { return nil }
-        return display.variantLabel
-    }
+    var headerModelSubtitle: String? { headerModel?.display?.quantizationName }
     var unavailableStartableModel: InstalledModel? {
         guard state == "idle", loadedID.isEmpty, let model = startableModel, !model.isAvailable else { return nil }
         return model
@@ -3464,6 +3473,14 @@ struct ModelMetricsView: View {
     }
 }
 
+struct ModelQuantizationCaption: View {
+    let name: String
+
+    var body: some View {
+        Text(name).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 struct RunningModelLabel: View {
     @ObservedObject var engine: EngineController
     var body: some View {
@@ -3471,7 +3488,7 @@ struct RunningModelLabel: View {
             Text(engine.headerModel?.displayName ?? engine.activeName)
                 .lineLimit(1).truncationMode(.middle)
             if let subtitle = engine.headerModelSubtitle {
-                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                ModelQuantizationCaption(name: subtitle)
             }
         }
         .accessibilityElement(children: .combine)
@@ -3566,10 +3583,11 @@ struct InstallStageView: View {
 struct CatalogQuantizationPicker: View {
     let choices: [CatalogQuantizationFilter]
     @Binding var selection: CatalogQuantizationFilter
+    var items: [FamilyModelCatalog.Item] = []
 
     private var picker: some View {
         Picker("Quantization", selection: $selection) {
-            ForEach(choices, id: \.self) { choice in Text(choice.title).tag(choice) }
+            ForEach(choices, id: \.self) { choice in Text(choice.title(in: items)).tag(choice) }
         }.labelsHidden().accessibilityLabel("Model quantization")
     }
 
@@ -3579,7 +3597,7 @@ struct CatalogQuantizationPicker: View {
         ViewThatFits(in: .horizontal) {
             picker.pickerStyle(.segmented).fixedSize(horizontal: true, vertical: false)
             picker.pickerStyle(.menu).frame(minWidth: 0, maxWidth: .infinity)
-                .help(selection.title)
+                .help(selection.title(in: items))
         }
     }
 }
@@ -3697,7 +3715,7 @@ struct ModelsView: View {
                             visionConversion: $navigation.visionConversion)
             } else {
                 if selectedFamily != nil {
-                    CatalogQuantizationPicker(choices: quantizationTabs, selection: quantizationBinding)
+                    CatalogQuantizationPicker(choices: quantizationTabs, selection: quantizationBinding, items: catalogItems)
                 }
                 HStack(spacing: 10) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -4035,7 +4053,8 @@ struct ModelsView: View {
                     Text("Decision and images").font(.caption).foregroundStyle(.secondary)
                 }
             }
-            .frame(minWidth: 100, idealWidth: 150, maxWidth: .infinity, alignment: .leading)
+            .frame(minWidth: model.quantizationName == nil ? 100 : 150, idealWidth: 150,
+                   maxWidth: .infinity, alignment: .leading)
             .layoutPriority(0)
             Text(model.quantization ?? "—").font(.caption).foregroundStyle(.secondary)
                 .lineLimit(1).minimumScaleFactor(0.8).frame(width: 68, alignment: .leading)
@@ -4071,7 +4090,9 @@ struct ModelsView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if let variantLabel {
+            if let quantizationName = model.quantizationName {
+                ModelQuantizationCaption(name: quantizationName)
+            } else if let variantLabel {
                 Text(variantLabel).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
         }

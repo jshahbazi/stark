@@ -145,6 +145,7 @@ def test_qwen4_preparation_checks_pins_and_retries_atomic_failure(tmp_path, monk
     display = model_display(installed)
     assert display["group_name"] == "Qwen4-35B-A3B"
     assert display["quantization"] == "oQ4e MLX affine 4/6/8-bit"
+    assert display["quantization_name"] == "MLX Community oQ4e-MTP"
     assert display["group_id"] == "repo:" + qwen4_oq4e.WEIGHTS_SOURCE["repo"]
     assert api_model_id(installed) == "qwen4-35b-a3b-oq4e-mtp"
 

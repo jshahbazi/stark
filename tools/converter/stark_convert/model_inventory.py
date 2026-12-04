@@ -18,6 +18,7 @@ from .hybrid_vision import prepared_image_identity
 from .model_support import normalize_architecture
 from .native_catalog import QWEN4_FAMILY_ID
 from .qwen4_oq4e import METADATA_SOURCE as QWEN4_METADATA_SOURCE
+from .qwen4_oq4e import QUANTIZATION_NAME as QWEN4_QUANTIZATION_NAME
 from .streaming import authorize_source_path
 from .vision_runtime import VISION_MODEL_TYPES
 
@@ -524,6 +525,8 @@ def model_display(model):
             weight_bytes=hybrid["weight_bytes"],
             source_revision=hybrid["revision"],
         )
+        if qwen4:
+            result["quantization_name"] = QWEN4_QUANTIZATION_NAME
         if qwen4 or prepared_image_identity(root) is not None:
             result["artifact_mode"] = "vision-language"
         return result

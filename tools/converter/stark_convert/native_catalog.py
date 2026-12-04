@@ -149,6 +149,7 @@ def catalog_item(choice: str = CHOICE) -> dict:
         "parameter_count": 64_782_689_360 if source["architecture"] == RIPPLE_FAMILY_ID else None,
         "weight_bytes": source["weight_bytes"],
         "quantization": source["quantization"],
+        **({"quantization_name": source["quantization_name"]} if "quantization_name" in source else {}),
         "artifact_modes": ["vision-language"]
         if choice in _VISION_ONLY_CHOICES
         else ["text", "vision-language"]
@@ -169,10 +170,16 @@ def source_choice(family: str, item: object) -> str | None:
     """Return a preparation choice only for an exact fixed catalog item."""
     if not isinstance(item, dict):
         return None
-    # A reference score only orders the catalogue; it is not part of the
-    # installable identity, which must still match in every other field.
-    identity = {key: value for key, value in item.items() if key != "reference_score"}
-    return next((choice for choice in _NATIVE_CHOICES.get(family, ()) if identity == catalog_item(choice)), None)
+
+    # Display metadata can change independently of the pinned install choice.
+    def install_identity(entry):
+        return {key: value for key, value in entry.items() if key not in {"reference_score", "quantization_name"}}
+
+    identity = install_identity(item)
+    return next(
+        (choice for choice in _NATIVE_CHOICES.get(family, ()) if identity == install_identity(catalog_item(choice))),
+        None,
+    )
 
 
 def unavailable_item(family: str, repo: str, revision: str, config, names, sizes) -> dict | None:

@@ -885,6 +885,14 @@ class Desktop:
                 or any(ord(char) < 32 or ord(char) == 127 for char in item["name"])
                 or not isinstance(item.get("quantization"), str)
                 or not 0 < len(item["quantization"].encode()) <= MAX_QUANTIZATION_LABEL_BYTES
+                or (
+                    "quantization_name" in item
+                    and (
+                        not isinstance(item["quantization_name"], str)
+                        or not 0 < len(item["quantization_name"].encode()) <= MAX_QUANTIZATION_LABEL_BYTES
+                        or any(ord(char) < 32 or ord(char) == 127 for char in item["quantization_name"])
+                    )
+                )
                 or type(item.get("downloadable")) is not bool
                 or not isinstance(item.get("artifact_modes"), list)
                 or not item["artifact_modes"]

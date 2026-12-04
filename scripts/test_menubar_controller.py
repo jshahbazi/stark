@@ -1420,9 +1420,11 @@ extension EngineController {
             return true
         case "qwen4-title-and-quantization":
             let savedName = "qwen4-35b-a3b-oq4e-mtp"
+            let packName = "MLX Community oQ4e-MTP"
             var display = modelDisplay("repo:mlx-community/Qwen4-35B-A3B-oQ4e-mtp", name: "Qwen4-35B-A3B")
             display["family_id"] = "qwen4_moe"
             display["quantization"] = "oQ4e MLX affine 4/6/8-bit"
+            display["quantization_name"] = packName
             let local = variant("qwen4-local", name: savedName, display: display)
             let catalog = variant("qwen4-catalog", name: "Qwen4-35B-A3B oQ4e MTP", display: display)
             let other = variant("fixture-model", name: "Other", display: modelDisplay())
@@ -1430,14 +1432,24 @@ extension EngineController {
             engine.selectedID = other.id; engine.loadedID = local.id
             let inventory = ModelsInventory(models: engine.models, loadedID: engine.loadedID, registry: nil)
             guard let row = inventory.runningGroup?.models.first(where: { $0.id == local.id }),
-                  row.displayName == "Qwen4-35B-A3B", row.variantLabel == "oQ4e", row.name == savedName,
+                  row.displayName == "Qwen4-35B-A3B", row.variantLabel == packName, row.name == savedName,
                   row.quantization == "oQ4e MLX affine 4/6/8-bit", catalog.displayName == "Qwen4-35B-A3B",
                   engine.headerModel?.displayName == row.displayName, engine.headerModelSubtitle == row.variantLabel
             else { return false }
             engine.loadedID = ""; engine.selectedID = local.id
-            guard engine.headerModel?.id == local.id, engine.headerModelSubtitle == "oQ4e" else { return false }
+            guard engine.headerModel?.id == local.id, engine.headerModelSubtitle == packName else { return false }
             engine.loadedID = other.id
-            return engine.headerModel?.id == other.id && engine.headerModelSubtitle == nil
+            var rawItem = catalogItem()
+            rawItem["name"] = row.displayName
+            rawItem["quantization"] = row.quantization
+            rawItem["quantization_name"] = packName
+            guard engine.headerModel?.id == other.id, engine.headerModelSubtitle == nil,
+                  let item = FamilyModelCatalog.Item(rawItem), item.quantizationLabel == packName
+            else { return false }
+            let filter = CatalogQuantizationFilter.quantization(item.quantization)
+            return CatalogQuantizationFilter.tabs(for: [item]) == [.all, filter] && filter.matches(item) &&
+                filter.title(in: [item]) == packName &&
+                CatalogBrowserInventory(items: [item], query: packName).groups.first?.name == row.displayName
         case "models-display-malformed":
             let mutations: [(String, Any)] = [
                 ("schema_version", 2), ("schema_version", true), ("group_id", ""),

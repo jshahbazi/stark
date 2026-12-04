@@ -1452,13 +1452,18 @@ def test_qwen4_catalog_pins_the_vision_and_mtp_pack(monkeypatch):
     assert report["next_offset"] is None
     assert item["name"] == "Qwen4-35B-A3B"
     assert item["quantization"] == "oQ4e MLX affine 4/6/8-bit"
+    assert item["quantization_name"] == "MLX Community oQ4e-MTP"
     assert item["repo"] == "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
     assert item["revision"] == "1818a053e7a73515b84be7661dd628c4db7e375f"
     assert item["artifact_modes"] == ["vision-language"]
     assert item["default_artifact_mode"] == "vision-language"
     assert source_choice(QWEN4_FAMILY_ID, item) == QWEN4_CHOICE
+    assert source_choice(QWEN4_FAMILY_ID, {**item, "quantization_name": "Alternate label"}) == QWEN4_CHOICE
     assert source_choice(QWEN_FAMILY_ID, item) is None
     assert catalog.search_catalog("Qwen4-35B-A3B", offline=True)["items"] == [{**item, "family_id": QWEN4_FAMILY_ID}]
+    assert catalog.search_catalog("MLX Community oQ4e-MTP", offline=True)["items"] == [
+        {**item, "family_id": QWEN4_FAMILY_ID}
+    ]
 
 
 def test_native_glm_source_choice_rejects_modified_entry():

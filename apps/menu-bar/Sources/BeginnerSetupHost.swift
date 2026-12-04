@@ -199,7 +199,9 @@ struct BeginnerSetupHost: View {
         result.canStartModel = !engine.busy
         result.runningModelID = engine.loadedID
         result.runningModelName = engine.activeModel?.displayName ?? ""
-        result.runningModelVariantName = engine.activeModel?.display?.quantization ?? ""
+        if let display = engine.activeModel?.display {
+            result.runningModelVariantName = display.quantizationName ?? display.quantization ?? ""
+        }
         result.runningModelRepositoryURL = engine.activeModel?.display?.repositoryURL
         let runningChoiceID = engine.beginnerReport?.items.first { $0.installedIDs.contains(engine.loadedID) }?.id
         if let running = result.choices.first(where: {

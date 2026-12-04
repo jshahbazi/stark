@@ -1649,7 +1649,9 @@ def _search_fixed_items(query):
         QWEN4_FAMILY_ID,
     ):
         for item in catalog_items(family):
-            if _search_matches(query, [family, item["repo"], item["name"], item["quantization"]]):
+            if _search_matches(
+                query, [family, item["repo"], item["name"], item["quantization"], item.get("quantization_name", "")]
+            ):
                 fixed.append({**item, "family_id": family})
     for family in sorted(_DECISION_FAMILIES):
         decision = family_catalog(family)

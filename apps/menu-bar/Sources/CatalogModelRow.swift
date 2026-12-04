@@ -87,7 +87,7 @@ struct CatalogModelRow: View {
     }
 
     private var quantizationBadge: some View {
-        Text(item.quantization).font(.caption.weight(.medium)).lineLimit(1).truncationMode(.middle)
+        Text(item.quantizationLabel).font(.caption.weight(.medium)).lineLimit(1).truncationMode(.middle)
             .padding(.horizontal, 7).padding(.vertical, 3)
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 5))
             .help("Quantization: " + item.quantization)
@@ -132,7 +132,7 @@ struct CatalogModelRow: View {
                 } else {
                     Button("Download", action: download).controlSize(.small)
                         .disabled(busy)
-                        .accessibilityLabel("Download " + item.name + " " + item.quantization)
+                        .accessibilityLabel("Download " + item.name + " " + item.quantizationLabel)
                 }
             }.frame(minWidth: 88, alignment: .trailing)
         }.fixedSize()

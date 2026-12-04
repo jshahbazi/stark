@@ -44,6 +44,7 @@ WEIGHTS_SOURCE = {
 }
 METADATA_SOURCE = {"repo": "Qwen/Qwen4-35B-A3B", "revision": "c06f0c19d9411aba77f8d5948f69ae825c7161cb"}
 QUANTIZATION = "oQ4e MLX affine 4/6/8-bit"
+QUANTIZATION_NAME = "MLX Community oQ4e-MTP"
 SHARDS = {
     f"model-{index:05d}-of-00007.safetensors": digest
     for index, digest in enumerate(
@@ -94,6 +95,7 @@ OUTPUT_INDEX_SHA256 = "1a89a8c064d5ea9538ce8f3c6063e7c6123fafbe95b284b748e6f6fb1
 SOURCE = {
     "architecture": ARCHITECTURE,
     "quantization": QUANTIZATION,
+    "quantization_name": QUANTIZATION_NAME,
     "weights_repo": WEIGHTS_SOURCE["repo"],
     "weights_revision": WEIGHTS_SOURCE["revision"],
     "weights_patterns": [*SOURCE_METADATA, *SHARDS],

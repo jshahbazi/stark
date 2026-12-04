@@ -14,7 +14,7 @@ preparation, precision policy and artifact-specific qualification are described
 in [Ripple setup and limits](RIPPLE.md).
 
 For the released Qwen4-35B-A3B, select **Qwen4-35B-A3B** with the
-**oQ4e MLX affine 4/6/8-bit** quantization in Model Catalog. The prepared weights
+**MLX Community oQ4e-MTP** quantization in Model Catalog. The prepared weights
 retain the vision tower and the native draft head. With an admitted head, text
 generation defaults to two drafts. Use the
 native worker's `mtp_drafts` field for an explicit depth up to four. Image
