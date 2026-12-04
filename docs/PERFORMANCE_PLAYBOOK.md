@@ -827,6 +827,8 @@ The source-qualified Qwen4 worker matched all 733 confident MLX predictions and 
 
 Stock MLX-VLM 0.8.2 can serve the original Qwen4 oQ4e-MTP shards for a client-timed HTTP comparison with the verified tokenizer and template. Include a Stark control with drafting off when the reference runs without a drafter. On the 5,919-token Rust prompt that control streamed 107.2 tok/s, the Stark default streamed 149.7, and MLX-VLM streamed 56.4. Both engines received identical token IDs and generated 128 tokens, but followed different greedy continuations. [Quick streaming API benchmark](benchmarks/2026-12-04-qwen4-quick-server.md)
 
+The three-block Qwen4 standard run measured 3,052 versus 2,343 client prefill tok/s on exactly 8,800 matched cold IDs. For an MLX-VLM comparison, use the pinned adapter to preserve Qwen4’s reasoning-disabled token IDs and read the engine’s completed-prompt timer. Its batched path lacks a native decode counter. The 16-request burst measures aggregate wall-clock throughput with drafting off. [Qwen4 standard results and timer boundaries](benchmarks/2026-12-04-qwen4-standard.md)
+
 1. Count per token: command submissions, waits, uploads, bytes read back. Get to one submission and one completion per token before anything else.
 2. Settle the precision policy against a reference, and record which pack and per-tensor widths are being run.
 3. Time the sampler on a real readout for each sampling mode.

@@ -28,6 +28,8 @@ engine diagnostic) and is not a standard result. Reports dated before
 
 ## Current result
 
+- [Qwen4-35B-A3B oQ4e-MTP standard benchmark](2026-12-04-qwen4-standard.md) compares the two-draft Stark server and MLX-VLM on the same weights, including the context ladder, exact prefill and 16-request burst.
+
 - [Qwen4-35B-A3B oQ4e streaming API benchmark](2026-12-04-qwen4-quick-server.md) measures cold time to first text and streaming decode for code and prose on an M5 Max.
 
 - [Qwen4 on the Sushi fixed-corpus benchmark](2026-12-04-qwen4-sushi-fixed-corpus.md) measures Stark on seeded code and natural prose with zero, two, three and four drafts, alongside Sushi's published results.

@@ -1,0 +1,98 @@
+# Qwen4-35B-A3B oQ4e-MTP standard benchmark
+
+## 20261204-QWEN4-STD-01
+
+**Stark with two drafts led MLX-VLM on all ten standard rows in every block.** On this 128 GiB M5 Max, initial coding streamed at 162.8 versus 61.1 tok/s, novel prose at 106.2 versus 61.5 tok/s, and the 16K coding rung at 146.9 versus 52.8 tok/s. Cold prefill of exactly 8,800 tokens measured 3,052 versus 2,343 tok/s at the client. With 16 simultaneous requests and drafting off, MLX-VLM delivered 365.7 aggregate tok/s versus Stark's 107.8.
+
+The tables give medians, sample ranges and the number of included measurements. Rates are tokens per second unless the row specifies seconds. Paired ratios divide the Stark median by the MLX-VLM median within each block and then take the median of those three ratios. For elapsed time the direction is reversed, so a ratio above one always favors Stark. Every row is server-level and client-timed except the explicitly marked engine prefill row.
+
+The coding prompts had 79 input tokens initially and 80 on the sustained pass. Novel prose had 50, repeated-sentence prefill had 10,419, and the four context rungs had 517, 4,258, 8,241 and 16,306. Both engines reported the same counts. Two Stark and three MLX-VLM prose samples stopped before 192 tokens and were excluded. Each block retained at least one full-length prose sample per engine. All scored client inputs were cold. The supplementary counting benchmark deliberately reuses prefixes; Stark restored 4,096 tokens at the 4K rung and 12,288 at 16K.
+
+### Standard rows
+
+| Workload | Stark median (range, n) | MLX-VLM median (range, n) | Paired speed ratio (range, blocks) |
+| --- | ---: | ---: | ---: |
+| Initial coding | 162.8 (156.6–167.2, 9) | 61.1 (53.1–61.7, 9) | 2.67× (2.61–2.75, 3) |
+| Sustained coding | 160.5 (151.2–166.4, 9) | 61.5 (61.2–61.6, 9) | 2.59× (2.52–2.68, 3) |
+| Novel prose | 106.2 (96.8–109.9, 7) | 61.5 (60.0–61.7, 6) | 1.66× (1.60–1.79, 3) |
+| ~512-token context | 159.3 (148.4–165.3, 3) | 60.9 (59.9–61.3, 3) | 2.62× (2.48–2.70, 3) |
+| ~4K context | 149.8 (145.1–164.2, 3) | 56.1 (56.0–56.3, 3) | 2.66× (2.59–2.93, 3) |
+| ~8K context | 163.1 (126.1–170.5, 3) | 55.1 (54.9–55.2, 3) | 2.96× (2.30–3.09, 3) |
+| ~16K context | 146.9 (146.5–160.3, 3) | 52.8 (50.8–53.0, 3) | 2.88× (2.78–3.03, 3) |
+| Repeated-sentence prefill | 3,159.2 (2,215.4–3,325.6, 9) | 2,140.3 (2,113.8–2,261.1, 9) | 1.41× (1.04–1.52, 3) |
+| Exact 8,800-token prefill, client | 3,051.6 (2,865.0–3,411.8, 3) | 2,343.3 (2,340.4–2,344.4, 3) | 1.30× (1.22–1.46, 3) |
+| Exact 8,800-token prefill, engine | 3,054.5 (2,867.6–3,415.3, 3) | 2,359.6 (2,356.1–2,360.9, 3) | 1.29× (1.22–1.45, 3) |
+
+### Supplementary rows
+
+| Workload | Stark median (range, n) | MLX-VLM median (range, n) | Paired speed ratio (range, blocks) |
+| --- | ---: | ---: | ---: |
+| Unseen-text prefill | 2,717.4 (2,466.0–2,817.2, 9) | 2,175.0 (2,100.6–2,265.1, 9) | 1.24× (1.18–1.27, 3) |
+| Predictable echo | 178.4 (172.7–186.7, 9) | 61.2 (60.4–61.5, 9) | 2.90× (2.84–2.96, 3) |
+| ~512-token counting | 175.9 (162.0–178.8, 3) | 60.7 (60.5–61.3, 3) | 2.90× (2.68–2.92, 3) |
+| ~4K counting | 169.8 (139.7–179.2, 3) | 56.0 (55.7–56.4, 3) | 3.03× (2.51–3.18, 3) |
+| ~8K counting | 167.3 (141.6–183.8, 3) | 54.9 (54.9–55.3, 3) | 3.05× (2.58–3.33, 3) |
+| ~16K counting | 170.7 (167.0–175.6, 3) | 54.0 (53.5–54.2, 3) | 3.16× (3.12–3.24, 3) |
+| 16 × 300 burst, aggregate tok/s | 107.8 (100.6–108.6, 3) | 365.7 (332.3–370.6, 3) | 0.29× (0.29–0.30, 3) |
+| 16 × 300 burst, seconds | 44.5 (44.2–47.7, 3) | 13.1 (13.0–14.4, 3) | 0.29× (0.29–0.30, 3) |
+
+All three measured bursts per engine finished all 16 streams at exactly 300 tokens with zero cached input. The supplementary burst ratios above are computed from matching trial numbers across all three physical blocks. The CLI pairs by run directory and automatically joins the last two burst pairs. Reviewing the first pair's timestamps and receipts gives the third pair. Every standard row has three pairs from the CLI.
+
+### Workload
+
+The benchmark compares Stark and MLX-VLM serving the same MLX Community oQ4e-MTP weights on an Apple M5 Max with 128 GiB unified memory. It uses the pinned llmprobe 0.6.18 client, greedy sampling, reasoning disabled and three blocks of fresh servers. Each block includes the full client suite, cold exact 8,800-token prefill and a 16-request burst. The two arms alternate by session, reversing their order in block two. Single-stream decode uses a 192-token cap. Each burst has 16 simultaneous requests capped at 300 tokens apiece. [Benchmark protocol](../BENCHMARK.md) · [Qwen4 profile](../../scripts/benchmark_profiles/qwen4-35b-a3b.toml)
+
+Stark ran its shipping two-draft text default with BF16 vision loaded. MLX-VLM ran the stock generation scheduler with no drafter configured. The protocol disables drafting on both engines for the burst. The standard Stark gateway serializes requests through one worker. The MLX-VLM reference allowed one sequence in single-stream sessions and 16 in the burst. The four-slot Desktop API has a separate qualification. [Four-slot serving results](../model-experiments/2026-12-04-qwen4-four-slot-solo-timing.md)
+
+The reference adapter adds raw completions, tokenizer access and the native prefill timer to the pinned MLX-VLM server. Its chat path translates the client's explicitly disabled reasoning effort from OpenAI's `none` to the Qwen4 template's `off`. An unmodified stock-server pilot rejected those requests. In a model-free replay of the pinned client, all 46 disabled-reasoning requests produced exactly the same rendered token IDs as Stark. MLX-VLM does not expose a native decode-phase timer on this path. All scored decode rates use the client's stream clock. [MLX-VLM adapter](../../scripts/benchmark_mlx_vlm.py)
+
+### Artifact and quality
+
+The source is `mlx-community/Qwen4-35B-A3B-oQ4e-mtp` at `1818a053e7a73515b84be7661dd628c4db7e375f`. Stark's prepared artifact has image-artifact SHA-256 `7b70b5c74947e9500a2cbb0327634ce26955a7d28ac7308409948c959cd917eb`. The reference loaded the seven original weight shards with the compatible pinned tokenizer and chat template. Both artifacts belong to the `mlx-oq4e-mtp` match class. [Source weights](https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ4e-mtp/tree/1818a053e7a73515b84be7661dd628c4db7e375f) · [Import and quantization evidence](../model-experiments/2026-12-03-qwen4-35b-a3b.md)
+
+| Identity | Revision or SHA-256 |
+| --- | --- |
+| Stark worker, Rust 1.98.1 | `959d265ef`, `033195b55802665fbf0bedfac85eb64666783bbbde9511830476e01711b0fb89` |
+| MLX-VLM 0.8.2, MLX 0.32.5 | `bb224121e7f5a88ba727635a2f1ae7a4a9b0ccb1`, server launcher `ad58e7e444d79753859b9b34673c4f8ea5065a4bc39cd0477d172b596dbae3f1` |
+| Reference adapter | `6c60d5ad2684d48832fcc443be2a93534bd18a545605e64a284e15de7090e0ee` |
+| Profile | `3903729c1f1d9d05c8ee807e0782e08b99604b2fbdb7f63ebf13a8cc5275b7a8` |
+| llmprobe 0.6.18 bundle | `5013dcfadcee02e6cdcd9dc210697acc90ad15e0f9c9984de41a1b2c3dcf0276` |
+
+The natural-text quality test for this release compared 960 teacher-forced predictions across 12 excerpts. Stark matched MLX on 959/960 overall, 733/733 with reference probability at least 0.5 and all 768 cached-decode positions. Both engines predicted the actual next token at 613/960 positions (63.85%). Mean reference-to-candidate KL divergence was 0.0000132, maximum 0.001951. The serial readout helper was built from the same source as the timed worker. The release separately qualified speculative verification against serial output. [Quality and speculative checks](2026-12-04-qwen4-sushi-fixed-corpus.md#worker-and-serving-checks)
+
+| Quality evidence | SHA-256 |
+| --- | --- |
+| Natural-text corpus | `0a0ead8d7e5be2a1ffb4a929528ce245412af22d7848c723b43b2d91105e63f0` |
+| Release readout helper | `fd49bfc615d45fda6978023f4dfedc38c00202e609b2ecae4ebb563624e8c1f0` |
+| Source quality receipt | `94c1888cf901df6d3ae69e0067983e53147d94c52c91e9b04124a12c744bcf4d` |
+
+### Reproduction
+
+The timing host ran macOS 26.7.2 (25G332) and Node.js 24.22.3, on AC power with 94 W negotiated on a 96 W adapter. Both run segments held the machine's exclusive scoring lock and inhibited sleep. The actual invocation used the pinned client at `/private/tmp/llmprobe-0.6.18-source`, the shared model-scoring lock, and offline model loading.
+
+The 18 measured sessions ran from 17:16:03 to 17:39:17 UTC on December 4, including warmups and server restarts. The host reported nominal or fair thermal state at session boundaries and zero sleeps. The matched 8,800-token inputs had identical token-ID hashes on both engines in all three measured blocks. The gateway confirmed two drafts on every single-stream Stark generation and zero on every burst request.
+
+| Private receipt | SHA-256 |
+| --- | --- |
+| Opening manifest, `runtime/benchmark/qwen4-standard-full-20261204/20261204-121603-qwen4-35b-a3b` | `d7ac2b5950104fb020d44d376edb7b03e62eb891dd15b171d116acd740c67858` |
+| Continuation manifest, `runtime/benchmark/qwen4-standard-full-20261204-continuation/20261204-122334-qwen4-35b-a3b` | `55637fb9b3c2ae9644bbe671e114d035bd0af7b1c6ff7f138c2641235a7219b7` |
+| Continuation wrapper | `ad766ade5c9d354f4802704ebfcf654631e3f458e6a053fe0033ca72726dcc82` |
+| Combined standard summary, JSON | `03ac8ce853658f0416df7c811180661bd9e2b7677f7f1be24d6bab3b27fdd35d` |
+
+The first five sessions used harness SHA-256 `9617b6ddc42f036caa49b8eb254b7f681e975d9d9d6d7283006d0b51160215d4`. The launch checkout was `eeac15997` with six modified paths. Commit `f1c08f9d8` preserves the measured harness, adapter and profile bytes. After the first Stark burst, the runner stopped at a session boundary to handle MLX-VLM's unavailable ancillary decode counter in the burst collector. The opening manifest records the intentional interruption.
+
+The continuation at clean commit `ee560d571` used harness SHA-256 `d9ae95289204a8f1a65debdd56787e0a5005652554f769c3400af97d0f95cb3f`. Its wrapper verified the five completed sessions, then selected the remaining 13 in their original order, starting with the first MLX-VLM burst. The adapter, profile, workloads, timers and both model artifacts had the same identities in both segments. Every single-stream and exact-prefill pair stayed together in a single run directory. Only the first supplementary burst pair straddled the two directories.
+
+Build the worker and template helper with Rust 1.98.1, prepare the specified source pack, and build the pinned client using the instructions in the protocol. The reference adapter's `--stage` command creates symlinks to the original weights and verified tokenizer files. The standard CLI can then run the whole comparison in one invocation. [Client build prerequisites](../BENCHMARK.md#running-it)
+
+```sh
+runtime/qwen4-reference-env/bin/python scripts/benchmark_mlx_vlm.py --stage \
+  models/qwen4-35b-a3b-oq4e-source \
+  models/qwen4-35b-a3b-tokenizer/tokenizer-compat \
+  runtime/qwen4-mlx-vlm-http-reference/model
+
+uv run --project tools/converter --locked --python 3.13.13 \
+  python scripts/benchmark_standard.py run --profile qwen4-35b-a3b \
+  --stark-binary target/release/stark-generate --llmprobe runtime/llmprobe-0.6.18 \
+  --repeats 3 --sessions probe,prefill,burst --output runtime/benchmark/qwen4
+```
