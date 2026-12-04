@@ -1,4 +1,5 @@
 # Preserve formatting in hash-bound experimental diff artifacts.
+scripts/benchmark_profiles/llmprobe-0.6.18-receipts.patch -text -whitespace
 docs/archive/experiments/deepinfer-adoption-2026-10-21/*.patch -whitespace
 docs/archive/experiments/2026-11-07-flashnext-pilot/*.patch -whitespace
 docs/archive/experiments/2026-11-07-flashnext-moe/*.patch -whitespace

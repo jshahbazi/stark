@@ -182,6 +182,8 @@ From the repository root. `BENCH` stands for `uv run --project tools/converter -
 
 Prerequisites: `stark-generate` and `stark-template` built with Rust 1.98.1 (`cargo +1.98.1 build --release --locked -p stark-generate`, and `-p stark-template`), the artifacts, the reference engine binary and packs, an llmprobe 0.6.18 checkout with `node_modules` and the receipt patch bundled, and Node.js 22.19 or newer.
 
+To reproduce the pinned client, check out the [upstream llmprobe repository](https://github.com/ddalcu/llmprobe) at commit `c0d8447bac906c4ea409fbad91babc0d3af7e341` (tag `v0.6.18`), apply [`llmprobe-0.6.18-receipts.patch`](../scripts/benchmark_profiles/llmprobe-0.6.18-receipts.patch), then run `npm ci --ignore-scripts --no-audit --no-fund` and `npm run build:cli`. The upstream checkout carries Apache-2.0 `LICENSE` and `NOTICE` files; retain them with the checkout. The patch changes only `src/bench/index.ts`. The resulting file must have SHA-256 `0936b4756578f713b85af025f78a0b00f78dc11e709e4041f929238f18b03600`, and `bin/dist/llmprobe.mjs` must have SHA-256 `5013dcfadcee02e6cdcd9dc210697acc90ad15e0f9c9984de41a1b2c3dcf0276`.
+
 The standard run for Inkling 2 Mini, with the original checkpoint and the 8-bit artifact on Stark and on MLX-Serve:
 
 ```sh
