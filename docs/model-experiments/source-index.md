@@ -32,6 +32,7 @@ For before/after results, use the [family speed histories](../MODEL_RESEARCH.md)
 
 ## Qwen4-35B-A3B
 
+- [Qwen4 oQ4e versus Lily Q4-XL](../benchmarks/2026-12-04-qwen4-lily.md) · Same-host worker diagnostic, 2026-12-04
 - [Released architecture, oQ4e-MTP preparation and qualification](2026-12-03-qwen4-35b-a3b.md) · 2026-12-03
 
 ## Qwen3.8-Flash-Next and Lily

@@ -1,5 +1,7 @@
 # Model change and experiment ledger
 
+- [20261204-QWEN4-01 · Qwen4 oQ4e and Lily Q4-XL on the same worker](../benchmarks/2026-12-04-qwen4-lily.md) compares fresh-prompt prefill and decode with both vision towers resident.
+
 - [20261203-QWEN4-01 through -06 · Qwen4-35B-A3B oQ4e-MTP](2026-12-03-qwen4-35b-a3b.md) records the release architecture, quantization choices, lossless repacking, model-bound feature checks, natural-text agreement, worker performance, numerical isolation and release verification.
 
 [Look up research and speed changes by model](../MODEL_RESEARCH.md), including benchmark comparisons and branch-only attempts. The [source index](source-index.md) groups individual reports by family and topic.
