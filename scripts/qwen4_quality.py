@@ -30,6 +30,25 @@ def log_softmax(values):
     return shifted - np.log(np.exp(shifted).sum(axis=1, keepdims=True))
 
 
+def reference_rows(model, tokens, reference_mode):
+    ids = mx.array([tokens[: LENGTHS[-1] + 4]])
+    if reference_mode == "full":
+        logits = model(ids).logits
+        return [np.array(logits[0, n - 1 : n + 4].astype(mx.float32)) for n in LENGTHS]
+    groups = []
+    for n in LENGTHS:
+        # Lily's first step flushes the pending prefix INCLUDING the last token.
+        # Subsequent positions advance the live recurrent/attention cache one row at a time.
+        cache = model.make_cache()
+        result = model(ids[:, :n], cache=cache)
+        rows = [np.array(result.logits[0, -1].astype(mx.float32))]
+        for position in range(n, n + 4):
+            result = model(ids[:, position : position + 1], cache=cache)
+            rows.append(np.array(result.logits[0, 0].astype(mx.float32)))
+        groups.append(np.stack(rows))
+    return groups
+
+
 def evaluate(args):
     if prepared_identity(args.model, verify_payload=True) is None or any(
         sha(args.source / name) != digest
@@ -50,13 +69,11 @@ def evaluate(args):
         samples.append((segment, tokens))
 
     model = load_model(args.source)
-    references = []
-    for _, tokens in samples:
-        logits = model.language_model(mx.array([tokens[: LENGTHS[-1] + 4]])).logits
-        references.append(
-            [np.array(logits[0, n - 1 : n + 4].astype(mx.float32)) for n in LENGTHS]
-        )
-    del model, logits
+    references = [
+        reference_rows(model.language_model, tokens, args.reference_mode)
+        for _, tokens in samples
+    ]
+    del model
     gc.collect()
     mx.clear_cache()
 
@@ -125,6 +142,7 @@ def evaluate(args):
         },
         "reference": {
             "path": "mlx-vlm",
+            "schedule": args.reference_mode,
             "mlx_vlm_version": version("mlx-vlm"),
             "mlx_version": version("mlx"),
         },
@@ -154,6 +172,12 @@ def main():
     for name in ("model", "source", "example", "corpus", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--excerpts", type=int, choices=range(1, 17), default=12)
+    parser.add_argument(
+        "--reference-mode",
+        choices=("matched", "full"),
+        default="matched",
+        help="Use the native prefill and cached decode schedule, or reproduce the full-sequence control.",
+    )
     args = parser.parse_args()
     try:
         report = evaluate(args)

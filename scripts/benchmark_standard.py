@@ -4036,7 +4036,7 @@ def caffeinated():
 # against one bar that is the same for every model.
 QUALITY_FORMATS = (QUALITY_SCHEMA, "inkling-slice-quality-compare")
 QUALITY_CORPUS_KINDS = ("natural-text", "synthetic")
-QUALITY_PATHS = ("exact", "default")
+QUALITY_PATHS = ("exact", "default", "mlx-vlm", "image-loaded-serial")
 QUALITY_VERDICTS = ("pass", "fail", "not assessed")
 # The bar. A result passes when the arm's next-token accuracy is not more
 # than QUALITY_MAX_ACCURACY_SHORTFALL below the reference's and the two agree

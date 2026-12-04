@@ -3253,7 +3253,7 @@ mod tests {
         request["image"]["path"] = json!("not-allowed");
         assert_eq!(post(&mut vision_worker, request)["error"], "invalid_request");
         let mut request = image_prepare(&root);
-        request["input_token_ids"] = json!([2]);
+        request["token_ids"] = json!([2]);
         assert_eq!(post(&mut vision_worker, request)["error"], "invalid_request");
         assert_eq!(vision_worker.backend.image_preparations, 0);
     }

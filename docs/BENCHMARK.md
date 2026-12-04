@@ -157,7 +157,7 @@ A report in the slot schema `stark-benchmark-quality-v1` (print it with `quality
 | `corpus.rows`, `corpus.inputs` | How many next-token positions were compared, over how many inputs. Pooling adds them up |
 | `corpus.prompt_tokens`, `corpus.context`, `corpus.window` | The geometry, kept when every pooled input has the same |
 | `corpus.kind`, `corpus.sha256` | `natural-text` or `synthetic`, and the hash of the private token file. Given at attach time |
-| `reference.path`, `candidate.path` | `exact` or `default`: which execution path each side used |
+| `reference.path`, `candidate.path` | Execution path on each side. In-engine probes use `exact` or `default`. The Qwen4 cross-engine probe uses `mlx-vlm` and `image-loaded-serial`. |
 | `metrics.next_token_accuracy.reference`, `.candidate` | Share of positions where each side's top token is the text's actual next token |
 | `metrics.top1_agreement.all` | Share of positions where both sides choose the same top token |
 | `metrics.top1_agreement.strata[]` | The same, restricted to positions where the reference's top probability is at least a threshold (`reference_top1_probability_min`, `rows`, `agreement`) |

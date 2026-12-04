@@ -1892,6 +1892,12 @@ def test_quality_report_is_reduced_to_numbers_and_fixed_codes():
     }
     assert PROMPT_SENTINEL not in json.dumps(clean)
     assert bench.normalize_quality(clean) == clean
+    qwen4 = {
+        **clean,
+        "reference": {"path": "mlx-vlm"},
+        "candidate": {"path": "image-loaded-serial"},
+    }
+    assert bench.normalize_quality(qwen4) == qwen4
     example = bench.normalize_quality(bench.QUALITY_SCHEMA_EXAMPLE)
     assert (
         example["metrics"]["top1_agreement"]["strata"] == []
