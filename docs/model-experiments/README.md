@@ -1,5 +1,7 @@
 # Model change and experiment ledger
 
+- [20261204-QWEN4-HTTP-01 · Qwen4 streaming API benchmark](../benchmarks/2026-12-04-qwen4-quick-server.md) measures a single active stream on natural code and prose with the release oQ4e weights.
+
 - [20261204-QWEN4-SLOTS-01 · Qwen4 solo timing with one and four slots](2026-12-04-qwen4-four-slot-solo-timing.md) records the passing eight-pair retest, memory cost and individual outliers on the shipping worker.
 
 - [20261204-QWEN4-SUSHI-02 · Two, three and four Qwen4 drafts](../benchmarks/2026-12-04-qwen4-sushi-fixed-corpus.md#20261204-qwen4-sushi-02) records the two-draft default, a five-row verifier and checks on real code, prose, prefix reuse, images and shared slots.

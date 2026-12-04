@@ -1,5 +1,7 @@
 # Qwen3.8-Flash-Next and Lily speed results
 
+On the M5 Max 128 GiB, the Qwen4 oQ4e-MTP streaming API with its default two drafts delivered 149.7 tok/s for a 5,919-token Rust prompt and 159.4 tok/s for a 1,000-token technical prose prompt. Client time to first text was 1.817 s and 0.348 s. Stock MLX-VLM with the same weights and drafting off delivered 56.4 and 60.5 tok/s. The short run used cold prefixes, three 128-token completions per prompt and one active stream. The rendered inputs matched and the continuations differed between engines. [Quick server benchmark](../benchmarks/2026-12-04-qwen4-quick-server.md)
+
 The released Qwen4 oQ4e worker now defaults to two drafts for text. Two gave the fastest median decode on all twelve 4K–128K Sushi workloads on the final worker. At 128K, two, three and four drafts measured 131.06, 119.41 and 106.37 tok/s on code and 100.57, 83.74 and 71.56 on prose. On the earlier bounded 8K prose workload, all three depths accepted 213 tokens over 168 rounds across three repeats. Additional proposals raised verification time. [Fixed-depth follow-up](../benchmarks/2026-12-04-qwen4-sushi-fixed-corpus.md#20261204-qwen4-sushi-02)
 
 On the Sushi release workload, Qwen4 oQ4e-MTP ran 4K code at 166.3 and 4K prose at 114.2 decode tokens/s with two drafts in Stark's bounded 4K/8K bracket. The same worker at its raw default of zero drafts measured 107.7 and 101.3. These use Sushi's decode numerator over 512 code or 128 prose tokens on an M5 Max 128 GiB. [Sushi fixed-corpus results](../benchmarks/2026-12-04-qwen4-sushi-fixed-corpus.md)

@@ -825,6 +825,8 @@ When tracing Qwen4 against MLX, preserve the batch dimension of each source proj
 
 The source-qualified Qwen4 worker matched all 733 confident MLX predictions and exceeded retained-vision Lily Q4-XL for fresh 1K and 4K prose on M5 Max 128 GB. At 4K with drafting off it measured 3,721 versus 2,309 prefill tokens/s and 106.7 versus 78.8 useful decode tokens/s. The earlier Qwen4 build measured 3,798 and 100.9 on that workload. Include draft acceptance counts when evaluating decode changes. At 1K the final build accepted 75/105 proposals and the earlier build accepted 58/137 on its continuation. [Matched cross-model worker comparison](benchmarks/2026-12-04-qwen4-lily.md)
 
+Stock MLX-VLM 0.8.2 can serve the original Qwen4 oQ4e-MTP shards for a client-timed HTTP comparison with the verified tokenizer and template. Include a Stark control with drafting off when the reference runs without a drafter. On the 5,919-token Rust prompt that control streamed 107.2 tok/s, the Stark default streamed 149.7, and MLX-VLM streamed 56.4. Both engines received identical token IDs and generated 128 tokens, but followed different greedy continuations. [Quick streaming API benchmark](benchmarks/2026-12-04-qwen4-quick-server.md)
+
 1. Count per token: command submissions, waits, uploads, bytes read back. Get to one submission and one completion per token before anything else.
 2. Settle the precision policy against a reference, and record which pack and per-tensor widths are being run.
 3. Time the sampler on a real readout for each sampling mode.
