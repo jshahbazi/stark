@@ -18,7 +18,7 @@ from stark_convert.chat import (
     run_chat,
     terminal_text,
 )
-from stark_convert.vision_runtime import HY4_STQ_VISION_PROFILE, HY4_VISION_PROFILE
+from stark_convert.vision_runtime import HY4_STQ_VISION_PROFILE, HY4_VISION_PROFILE, QWEN4_FAMILY_PROFILE
 
 
 @pytest.fixture
@@ -57,6 +57,14 @@ def model(tmp_path):
         ("1", None, True, 0, 0, "generation"),
         (None, None, True, 3, 0, "ignored"),
         (None, None, False, 0, 0, "ignored"),
+        ("16", None, True, 0, 0, "ignored"),
+        (None, QWEN4_FAMILY_PROFILE, True, 15, 15, "qwen4"),
+        (None, QWEN4_FAMILY_PROFILE, True, 15, 3, "qwen4"),
+        (None, QWEN4_FAMILY_PROFILE, True, 15, 3, "old-qwen4"),
+        (None, QWEN4_FAMILY_PROFILE, True, 15, 3, "invalid-qwen4"),
+        ("8", QWEN4_FAMILY_PROFILE, True, 7, 7, "qwen4"),
+        ("1", QWEN4_FAMILY_PROFILE, True, 0, 0, "generation"),
+        (None, QWEN4_FAMILY_PROFILE, False, 0, 0, "generation"),
     ],
 )
 def test_auxiliary_pipes_follow_readiness_and_cancel_independently(
@@ -73,7 +81,11 @@ def test_auxiliary_pipes_follow_readiness_and_cancel_independently(
         "else 'STARK_GENERATION_LANE_FDS')\n"
         "assert other_key not in os.environ\n"
         "fds = list(map(int, filter(None, os.environ.get(fd_key, '').split(','))))\n"
+        "wide_fds = list(map(int, filter(None, os.environ.get('STARK_QWEN4_GENERATION_LANE_FDS', '').split(','))))\n"
         "protocol = os.environ['STARK_TEST_LANE_PROTOCOL']\n"
+        "assert len(fds) <= 9\n"
+        "offered = (len(fds) + len(wide_fds)) // 3\n"
+        "if protocol == 'qwen4': fds.extend(wide_fds)\n"
         "capacity = 0xffffffff if protocol == 'dynamic' else 4096\n"
         "ready = {'ready': True, 'mode': 'text-generation-v1', 'vocab_size': 256, "
         "'max_context_tokens': capacity, 'max_new_tokens': 4095, 'streaming': 'text-delta-v1', "
@@ -90,7 +102,7 @@ def test_auxiliary_pipes_follow_readiness_and_cancel_independently(
         "            received = int.from_bytes(os.read(cancel_fd, 8), 'little')\n"
         "            if received != request['request_id']: return\n"
         "            write({'error': 'generation_cancelled'})\n"
-        "        else: write({'lane': name, 'auxiliaries': len(fds) // 3})\n"
+        "        else: write({'lane': name, 'auxiliaries': offered})\n"
         "for ordinal, (lane_in, lane_out, lane_cancel) in enumerate(zip(fds[::3], fds[1::3], fds[2::3])):\n"
         "    if ordinal < admitted:\n"
         "        args = (os.fdopen(lane_in), os.fdopen(lane_out, 'w'), str(ordinal), lane_cancel, ready)\n"
@@ -101,6 +113,8 @@ def test_auxiliary_pipes_follow_readiness_and_cancel_independently(
         "if protocol == 'legacy-hy4': primary['hy4_secondary_context_tokens'] = capacity\n"
         "elif protocol == 'hy4': primary['hy4_lane_context_tokens'] = [capacity] * admitted\n"
         "elif protocol != 'ignored': primary['generation_lane_context_tokens'] = [capacity] * admitted\n"
+        "if protocol == 'qwen4': primary['qwen4_batch_rows'] = admitted + 1\n"
+        "if protocol == 'invalid-qwen4': primary['qwen4_batch_rows'] = 16\n"
         "serve(sys.stdin, sys.stdout, 'primary', int(os.environ['STARK_CANCEL_FD']), primary)\n"
     )
     path.chmod(0o755)
@@ -111,18 +125,26 @@ def test_auxiliary_pipes_follow_readiness_and_cancel_independently(
         monkeypatch.setenv("STARK_HY4_CONCURRENT_SLOTS" if hy4 else "STARK_GENERATION_SLOTS", configured)
     monkeypatch.setenv("STARK_GENERATION_LANE_FDS", "stale")
     monkeypatch.setenv("STARK_HY4_LANE_FDS", "stale")
+    monkeypatch.setenv("STARK_QWEN4_GENERATION_LANE_FDS", "stale")
     monkeypatch.setenv("STARK_TEST_LANE_FD_KEY", "STARK_HY4_LANE_FDS" if hy4 else "STARK_GENERATION_LANE_FDS")
     monkeypatch.setenv("STARK_TEST_LANES_ADMITTED", str(admitted))
     monkeypatch.setenv("STARK_TEST_LANE_PROTOCOL", protocol)
-    monkeypatch.setattr("stark_convert.chat.model_image_family", lambda *_: {"profile": profile} if profile else None)
+    monkeypatch.setattr(
+        "stark_convert.chat.model_image_family", lambda *_: {"profile": profile, "version": 1} if profile else None
+    )
     monkeypatch.setattr("stark_convert.image_checks.preflight_family_memory", lambda *_: None)
-    worker = Worker(path, model, timeout=2, enable_generation_lanes=enabled)
+    worker = Worker(path, model, timeout=5, enable_generation_lanes=enabled)
     try:
         pending = tuple(worker._pending_generation_lanes)
+        if protocol == "invalid-qwen4":
+            with pytest.raises(ChatError, match="Invalid Qwen4 batch readiness"):
+                worker.read()
+            return
         assert worker.read()["ready"] is True
         primary_reply = {"lane": "primary", "auxiliaries": auxiliaries}
         assert worker.request({"operation": "tokenize"}) == primary_reply
         assert len(worker.generation_lanes) == admitted
+        assert worker.qwen4_batch_rows == (admitted + 1 if protocol == "qwen4" else 0)
         assert not worker._pending_generation_lanes
         assert all(
             lane._input_pipe.closed and lane._output_pipe.closed and lane.cancel_fd is None

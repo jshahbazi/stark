@@ -16,14 +16,15 @@ use stark_lily_core::{
     kernels::{attention::MAX_SEQ, sample::SamplingParams},
     metal::{EncodedPass, MetalContext, PendingPass, gpu_busy_ns, stage_profile},
     qwen4exp::{
-        DecodeState, HostVerification, ImageEmbeds, ImageSpan, NgramStorage, Qwen4ExpModel, Scratch, VisionInput,
+        BatchDecodeRow, BatchDecodeState, DecodeState, HostVerification, ImageEmbeds, ImageSpan, NgramStorage,
+        Qwen4ExpModel, Scratch, VisionInput,
         config::Qwen4ExpConfig,
         model::{SharedTextWeights, Snapshot},
         positions_for_prompt,
     },
 };
 
-use super::{Error, MtpSampler, MtpStats, Result, profile};
+use super::{Error, MtpSampler, MtpStats, Qwen4BatchDecode, Result, profile};
 
 #[path = "lily_batch_validation.rs"]
 pub(super) mod batch_validation;
@@ -338,6 +339,11 @@ impl LilyModel {
         self.model.shared_text_weights()
     }
 
+    pub(super) fn qwen4_batch_weights(&self) -> Option<(SharedTextWeights, usize)> {
+        let scratch = self.model.shared_batch_scratch_bytes(&self.context)?;
+        Some((self.shared_text_weights(), scratch))
+    }
+
     pub(super) fn from_shared_weights(weights: SharedTextWeights) -> Result<Self> {
         let (context, model) = weights.into_model().map_err(|_| Error::Invalid("mixed precision shared weights"))?;
         Self::from_model(context, model, AUXILIARY_INITIAL_CONTEXT)
@@ -348,6 +354,14 @@ impl LilyModel {
         input_tokens: u32,
     ) -> Option<usize> {
         self.model.request_memory_bytes(&self.context, input_tokens as usize, input_tokens as usize)
+    }
+
+    pub(super) fn auxiliary_bootstrap_bytes(&self) -> Option<usize> {
+        // Use the same logical capacity as from_shared_weights. The vendor
+        // inventory rounds physical cache allocations and includes the
+        // resident head and workspace for a cold prompt at this capacity.
+        let capacity = self.max_context.min(AUXILIARY_INITIAL_CONTEXT);
+        self.model.request_memory_bytes(&self.context, capacity, capacity)
     }
 
     fn from_model(
@@ -1020,6 +1034,7 @@ impl LilyModel {
             stopped: false,
             current: None,
             ahead: None,
+            restage: false,
         })
     }
 
@@ -1721,6 +1736,7 @@ pub struct GreedyDecode<'a> {
     stopped: bool,
     current: Option<Submitted<'a>>,
     ahead: Option<EncodedNext<'a>>,
+    restage: bool,
 }
 
 impl<'a> GreedyDecode<'a> {
@@ -1825,15 +1841,39 @@ impl<'a> GreedyDecode<'a> {
         Ok((token, current.output_slot))
     }
 
-    fn next_draw(&mut self) -> Result<u32> {
+    fn next_draw(
+        &mut self,
+        batch: Option<&mut dyn Qwen4BatchDecode>,
+    ) -> Result<u32> {
+        let wants_row = batch.as_ref().is_some_and(|batch| batch.wants_row());
         if self.current.is_none() {
+            if let Some(batch) = batch.filter(|_| wants_row) {
+                return self.next_batch_draw(batch);
+            }
+            if self.restage {
+                self.scratch
+                    .next_token
+                    .view(self.start.slot, &[1])
+                    .and_then(|slot| slot.write_bytes(&self.start.token.to_le_bytes()))
+                    .map_err(|_| Error::Invalid("Qwen4 serial resume token staging"))?;
+                self.restage = false;
+            }
             let next = self.encode(self.start.slot)?;
             self.submit(next, self.start.token)?;
             self.encode_ahead()?;
         }
         let (token, output_slot) = self.finish_current()?;
+        self.start = GreedyReadout {
+            token,
+            slot: output_slot,
+            position: self.state.pos,
+        };
         self.produced += 1;
-        if self.produced < self.remaining {
+        if wants_row {
+            // Only the draw we just read was committed. Release the unused
+            // encoding before another queue borrows the sequence state.
+            self.ahead = None;
+        } else if self.produced < self.remaining {
             let next = self.ahead.take().ok_or(Error::Invalid("mixed precision greedy encoding missing"))?;
             if next.input_slot != output_slot {
                 return Err(Error::Invalid("mixed precision greedy input slot"));
@@ -1846,6 +1886,34 @@ impl<'a> GreedyDecode<'a> {
         Ok(token)
     }
 
+    fn next_batch_draw(
+        &mut self,
+        batch: &mut dyn Qwen4BatchDecode,
+    ) -> Result<u32> {
+        // No committed or parked pass remains: the synchronous initial draw
+        // has returned, or the latest solo pass was drained before handoff.
+        let state = unsafe { BatchDecodeState::take(self.context, self.state) }
+            .map_err(|_| Error::Invalid("Qwen4 shared decode state handoff"))?;
+        let row = BatchDecodeRow {
+            state,
+            token: self.start.token,
+        };
+        let (row, draw) = batch.decode_row(row).ok_or(Error::Invalid("Qwen4 shared decode state lost"))?;
+        row.state.restore(self.state);
+        let token = draw?;
+        if token as usize >= self.vocab_size {
+            return Err(Error::BatchDecode);
+        }
+        self.start = GreedyReadout {
+            token,
+            slot: self.start.slot,
+            position: self.state.pos,
+        };
+        self.restage = true;
+        self.produced += 1;
+        Ok(token)
+    }
+
     fn drain(&mut self) {
         // Unsubmitted work may reference the current output slot, whose ID
         // is not known yet. Discard it before awaiting the submitted pass.
@@ -1854,22 +1922,28 @@ impl<'a> GreedyDecode<'a> {
             *self.usable = false;
         }
     }
+    pub(super) fn next_controlled(
+        &mut self,
+        batch: Option<&mut dyn Qwen4BatchDecode>,
+    ) -> Option<Result<u32>> {
+        if self.stopped || self.produced >= self.remaining {
+            return None;
+        }
+        let result = self.next_draw(batch);
+        if let Err(error) = &result {
+            self.stopped = true;
+            *self.usable &= matches!(error, Error::BatchDecode);
+            self.drain();
+        }
+        Some(result)
+    }
 }
 
 impl Iterator for GreedyDecode<'_> {
     type Item = Result<u32>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.stopped || self.produced >= self.remaining {
-            return None;
-        }
-        let result = self.next_draw();
-        if result.is_err() {
-            self.stopped = true;
-            *self.usable = false;
-            self.drain();
-        }
-        Some(result)
+        self.next_controlled(None)
     }
 }
 

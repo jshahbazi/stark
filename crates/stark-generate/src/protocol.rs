@@ -100,6 +100,7 @@ struct GenerationLane {
 #[cfg(feature = "metal")]
 struct GenerationLanes {
     channels: Vec<GenerationLane>,
+    standard_count: usize,
     legacy_hy4: bool,
 }
 
@@ -111,29 +112,46 @@ impl GenerationLanes {
         const ERROR: &str = "invalid_generation_lane_descriptors";
         let generic = std::env::var_os("STARK_GENERATION_LANE_FDS");
         let legacy = std::env::var_os("STARK_HY4_LANE_FDS");
+        let qwen4 = std::env::var_os("STARK_QWEN4_GENERATION_LANE_FDS");
         if generic.is_some() && legacy.is_some() && generic != legacy {
+            return Err(ERROR);
+        }
+        if qwen4.is_some() && (generic.is_none() || legacy.is_some()) {
             return Err(ERROR);
         }
         let legacy_hy4 = legacy.is_some();
         let Some(value) = generic.or(legacy) else {
             return Ok(Self {
                 channels: Vec::new(),
+                standard_count: 0,
                 legacy_hy4: false,
             });
         };
         unsafe {
             std::env::remove_var("STARK_GENERATION_LANE_FDS");
             std::env::remove_var("STARK_HY4_LANE_FDS");
+            std::env::remove_var("STARK_QWEN4_GENERATION_LANE_FDS");
         }
-        let descriptors = value
-            .to_str()
-            .ok_or(ERROR)?
-            .split(',')
-            .take(10)
-            .map(|part| part.parse::<i32>().ok().filter(|fd| *fd >= 3).ok_or(ERROR))
-            .collect::<Result<Vec<_>, _>>()?;
-        if descriptors.len() > 9 || !descriptors.len().is_multiple_of(3) {
-            return Err(ERROR);
+        let parse = |value: &OsStr, limit: usize| {
+            let descriptors = value
+                .to_str()
+                .ok_or(ERROR)?
+                .split(',')
+                .take(limit + 1)
+                .map(|part| part.parse::<i32>().ok().filter(|fd| *fd >= 3).ok_or(ERROR))
+                .collect::<Result<Vec<_>, _>>()?;
+            if descriptors.len() > limit || !descriptors.len().is_multiple_of(3) {
+                return Err(ERROR);
+            }
+            Ok(descriptors)
+        };
+        let mut descriptors = parse(&value, 9)?;
+        let standard_count = descriptors.len() / 3;
+        if let Some(qwen4) = qwen4 {
+            if standard_count != 3 {
+                return Err(ERROR);
+            }
+            descriptors.extend(parse(&qwen4, 36)?);
         }
         for name in ["STARK_CANCEL_FD", "STARK_GPU_MEMORY_FD"] {
             if let Some(fd) = std::env::var(name).ok().and_then(|fd| fd.parse::<i32>().ok())
@@ -177,6 +195,7 @@ impl GenerationLanes {
         }
         Ok(Self {
             channels,
+            standard_count,
             legacy_hy4,
         })
     }
@@ -278,7 +297,7 @@ pub fn main() {
                 if validation_gemma_text_only {
                     return Err("validation_family_not_supported");
                 }
-                let mut backend = crate::hy4::Hy4Backend::load(&path, cancellation, lanes.channels.len() + 1)?;
+                let mut backend = crate::hy4::Hy4Backend::load(&path, cancellation, lanes.standard_count + 1)?;
                 let capacities =
                     lanes.start(backend.take_additional_slots().into_iter().map(|(mut backend, capacity)| {
                         (capacity, move |cancellation| {
@@ -325,10 +344,12 @@ pub fn main() {
                 } else {
                     crate::hybrid::HybridBackend::load(&path, cancellation)?
                 };
-                let capacities =
-                    lanes.start(backend.take_additional_slots(lanes.channels.len()).into_iter().map(
-                        |(lane, capacity)| (capacity, move |cancellation| lane.into_backend(Some(cancellation))),
-                    ))?;
+                let capacities = lanes.start(
+                    backend
+                        .take_generation_slots(lanes.channels.len(), !lanes.legacy_hy4)
+                        .into_iter()
+                        .map(|(lane, capacity)| (capacity, move |cancellation| lane.into_backend(Some(cancellation)))),
+                )?;
                 let mut worker = crate::generation::GenerationWorker::new_with_options(backend, media, prefix_cache)?;
                 worker.advertise_lanes(capacities, lanes.legacy_hy4);
                 return crate::generation::run_lines(
@@ -345,7 +366,7 @@ pub fn main() {
                 crate::native::NativeBackend::load(&path, cancellation)?
             };
             let capacities =
-                lanes.start(backend.take_additional_slots(lanes.channels.len()).into_iter().map(|mut backend| {
+                lanes.start(backend.take_additional_slots(lanes.standard_count).into_iter().map(|mut backend| {
                     let capacity = backend.context_capacity().limit().unwrap_or(u32::MAX);
                     (capacity, move |cancellation| {
                         backend.set_cancellation(cancellation);

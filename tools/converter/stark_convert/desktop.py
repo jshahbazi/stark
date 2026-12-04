@@ -41,6 +41,7 @@ from .catalog_ranking import RELATIONSHIPS as REFERENCE_RELATIONSHIPS
 from .catalog_reasons import REPOSITORY as ORIGINAL_REPOSITORY
 from .chat import (
     MIN_THINKING_BUDGET_OUTPUT_TOKENS,
+    QWEN4_GENERATION_SLOTS,
     ChatBudgetUnavailable,
     ChatCancelled,
     ChatError,
@@ -3383,6 +3384,7 @@ class Desktop:
         estimate_key=None,
         cache_scope=None,
         fit_output_to_context=False,
+        adaptive_batch_mtp=False,
         lane=None,
     ):
         with self.lock:
@@ -3419,6 +3421,12 @@ class Desktop:
             capability, default_mtp = self.mtp_settings()
             enabled_mtp = (default_mtp and image is None) if mtp is None else mtp
             drafts = self.resolve_request_mtp(enabled_mtp, capability, image, sampling)
+            native_mtp_default = (
+                adaptive_batch_mtp
+                and drafts == capability["default_drafts"] > 0
+                and getattr(primary, "qwen4_batch_rows", 0) > 1
+                and (sampling is None or sampling.get("mode") == "greedy")
+            )
             context_capacity_known = self.context_capacity_known
             estimate_key = estimate_key or self.estimate_key(
                 context=context,
@@ -3616,7 +3624,7 @@ class Desktop:
         )
         if protocol_ids:
             request["stop_token_ids"] = protocol_ids
-        if capability["supported"]:
+        if capability["supported"] and not native_mtp_default:
             request["mtp_drafts"] = drafts
         if prefix_cache and cache_scope is not None:
             request["cache_scope"] = cache_scope
@@ -3637,7 +3645,7 @@ class Desktop:
         ):
             raise ValueError
         if capability["supported"]:
-            self.validate_mtp_reply(reply, capability, drafts)
+            self.validate_mtp_reply(reply, capability, drafts, allow_batch_fallback=native_mtp_default)
         return completed_reply(reply)
 
     def api_cache_scope(self, principal):
@@ -3691,10 +3699,10 @@ class Desktop:
             raise APIError(400, "MTP is not supported by the loaded model and worker.", "mtp_not_supported") from None
 
     @staticmethod
-    def validate_mtp_reply(reply, capability, drafts):
+    def validate_mtp_reply(reply, capability, drafts, *, allow_batch_fallback=False):
         ack = reply.get("mtp")
-        # A worker may decode serially instead of a slower draft route; it then
-        # acknowledges zero drafts and echoes the requested count.
+        # A worker falling back to target-only decode acknowledges zero drafts
+        # and echoes the requested count.
         fallback = (
             isinstance(ack, dict)
             and drafts > 0
@@ -3702,6 +3710,7 @@ class Desktop:
             and ack.get("drafts") == 0
             and type(ack.get("requested_drafts")) is int
             and ack.get("requested_drafts") == drafts
+            and (allow_batch_fallback or ack.get("fallback_reason") != "concurrent_batch")
         )
         if fallback:
             drafts = 0
@@ -3746,6 +3755,9 @@ class Desktop:
                 self.api_complete,
                 api_key=key,
                 port=port,
+                # Leave room for health and a queue-full response while every
+                # worker lane and FIFO place is occupied.
+                max_connections=QWEN4_GENERATION_SLOTS + self.api_queue_limit + 2,
                 status=self.api_status,
                 decide=self.api_decide,
                 cancellable=True,
@@ -3887,6 +3899,7 @@ class Desktop:
                 "model_loaded": loaded,
                 "busy": self.job is not None or bool(self.api_auxiliary_jobs),
                 "worker_slots": 1 + len(self.api_auxiliary_workers()) if loaded else 0,
+                "qwen4_batch_rows": getattr(self.worker, "qwen4_batch_rows", 0) if loaded else 0,
                 "running_requests": int(self.api_primary_job is not None) + len(self.api_auxiliary_jobs),
                 "queued_requests": len(self.api_queue),
                 "queue_limit": self.api_queue_limit,
@@ -4128,6 +4141,7 @@ class Desktop:
                 estimate_key=estimate_key,
                 cache_scope=cache_scope,
                 fit_output_to_context=fit_output_to_context,
+                adaptive_batch_mtp=request["mtp"] is None,
                 lane=lane,
             )
             with self.lock:

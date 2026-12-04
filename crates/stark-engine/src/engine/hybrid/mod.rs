@@ -20,6 +20,8 @@ mod glm_metal;
 mod lily;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 pub use lily::batch_validation::{Qwen4Batch, Qwen4BatchEvent, Qwen4BatchRequest, Qwen4BatchStats};
+#[cfg(all(feature = "metal", target_os = "macos"))]
+pub use stark_lily_core::qwen4exp::{BatchDecodeRow, BatchDecodeState, SharedBatchDecoder, model::SharedTextWeights};
 pub mod math;
 mod memory;
 pub mod mtp_lookup;
@@ -52,6 +54,8 @@ pub enum Error {
     Invalid(&'static str),
     #[error("unsupported native hybrid model: {0}")]
     Unsupported(&'static str),
+    #[error("Qwen4 shared decode failed")]
+    BatchDecode,
     #[error("native hybrid model I/O failed")]
     Io(#[from] std::io::Error),
     #[error("native hybrid model metadata is invalid")]
@@ -59,6 +63,16 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Dispatch a completed greedy sequence boundary through a shared owner.
+#[cfg(all(feature = "metal", target_os = "macos"))]
+pub trait Qwen4BatchDecode {
+    fn wants_row(&self) -> bool;
+    fn decode_row(
+        &mut self,
+        row: BatchDecodeRow,
+    ) -> Option<(BatchDecodeRow, Result<u32>)>;
+}
 
 /// The pinned image-loaded Lily Q4-XL generation artifact. Its model-level
 /// defaults (midpoint prefix boundaries, the MTP round schedule) were
@@ -449,6 +463,36 @@ impl SharedRequestSlot {
 }
 
 impl Model {
+    /// Shared row decode is qualified for this prepared, image-loaded pack.
+    /// Keep other quantizations, expert streaming and unqualified artifacts on
+    /// the ordinary per-lane decoder.
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    pub fn qwen4_batch_weights(&self) -> Option<(SharedTextWeights, usize)> {
+        const ARTIFACT_SHA256: &str = "7b70b5c74947e9500a2cbb0327634ce26955a7d28ac7308409948c959cd917eb";
+        let image = self.image_artifact.as_ref()?;
+        if image.identity.artifact_sha256 != ARTIFACT_SHA256 || !self.supports_images() {
+            return None;
+        }
+        match &self.forward {
+            Forward::Lily(model) => model.qwen4_batch_weights(),
+            _ => None,
+        }
+    }
+
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    pub fn greedy_decode_qwen4_batch<'a>(
+        &'a mut self,
+        first: u32,
+        remaining: usize,
+        batch: &'a mut dyn Qwen4BatchDecode,
+    ) -> Result<impl Iterator<Item = Result<u32>> + 'a> {
+        let Forward::Lily(model) = &mut self.forward else {
+            return Err(Error::Unsupported("Qwen4 shared decode unavailable"));
+        };
+        let mut stream = model.greedy_decode(first, remaining)?;
+        Ok(std::iter::from_fn(move || stream.next_controlled(Some(batch))))
+    }
+
     /// Estimate a cold Lily text lane. Resident shared weights are already
     /// reflected in live headroom, while each lane needs its own allocation.
     pub fn cold_shared_slot_bytes(
@@ -458,6 +502,14 @@ impl Model {
         match &self.forward {
             #[cfg(all(feature = "metal", target_os = "macos"))]
             Forward::Lily(model) => model.auxiliary_startup_bytes(_context_tokens),
+            _ => None,
+        }
+    }
+
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    pub fn qwen4_shared_slot_bootstrap_bytes(&self) -> Option<usize> {
+        match &self.forward {
+            Forward::Lily(model) => model.auxiliary_bootstrap_bytes(),
             _ => None,
         }
     }

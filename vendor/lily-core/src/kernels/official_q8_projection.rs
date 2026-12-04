@@ -267,7 +267,7 @@ pub(crate) fn qwen4_shared_decode_rows(
     let (n, k, rows) = qwen4_shared_q8_shape(w, x, y)?;
     ensure!(
         matches!((n, k), (512 | 1024, 2048) | (2048, 512))
-            && rows <= crate::qwen4exp::QWEN4_BATCH_VALIDATION_ROWS
+            && rows <= crate::qwen4exp::QWEN4_MAX_BATCH_ROWS
             && y.dtype() == DType::BF16,
         "invalid Qwen4 shared decode projection"
     );

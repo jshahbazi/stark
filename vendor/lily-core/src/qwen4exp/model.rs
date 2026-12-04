@@ -71,7 +71,7 @@ use crate::kernels::spec::ctrl_words;
 use crate::kernels::{Arg, Pos, Rope};
 use crate::kernels::{quant, skinny};
 use crate::metal::{
-    BlitCopy, ComputePass, EncodedPass, MetalContext, PendingPass, SharedEvent, WeightAttachment,
+    BlitCopy, ComputePass, EncodedPass, MetalContext, PendingPass, SharedEvent, ResidencyAttachment,
 };
 use crate::moe_ffn::{
     DecodeMoeIo, MoeDims, MoeScratch, PrefillMoeIo, PrefillMoeScratch, SharedExpertRows, decode_moe,
@@ -396,7 +396,7 @@ impl SharedTextWeights {
 
 pub struct Qwen4ExpModel {
     pub config: Qwen4ExpConfig,
-    _weight_attachment: WeightAttachment,
+    _weight_attachment: ResidencyAttachment,
     pub(super) weights: Arc<ResidentWeights>,
     images_enabled: bool,
     pub(super) attn_scale: f32,
@@ -486,6 +486,9 @@ impl PleState {
 }
 
 pub struct DecodeState {
+    /// Identifies the immutable checkpoint when a request moves to its
+    /// shared decode queue. State allocations stay owned by their lane.
+    owner: std::sync::Weak<ResidentWeights>,
     pub pos: usize,
     /// What every token fed from now on adds to its sequence index to get
     /// its rotary position on all three axes (VISION.md `rope_deltas`): 0
@@ -2081,6 +2084,7 @@ impl Qwen4ExpModel {
             None => None,
         };
         Ok(DecodeState {
+            owner: Arc::downgrade(&self.weights),
             pos: 0,
             rope_delta: 0,
             capacity,
@@ -6674,6 +6678,9 @@ impl LanguageModel for Qwen4ExpModel {
 // helpers and scratch.
 #[path = "batch.rs"]
 mod batch;
+#[path = "shared_decode.rs"]
+mod shared_decode;
+pub use shared_decode::{BatchDecodeRow, BatchDecodeState, SharedBatchDecoder};
 
 #[cfg(test)]
 #[path = "official_gdn_state_lifecycle_tests.rs"]

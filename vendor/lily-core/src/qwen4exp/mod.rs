@@ -16,7 +16,8 @@ mod vision;
 mod vision_weights;
 pub mod weights;
 pub use model::{
-    DecodeState, Encoder, ImageEmbeds, Qwen4ExpModel, Scratch, VisionInput,
+    BatchDecodeRow, BatchDecodeState, DecodeState, Encoder, ImageEmbeds, Qwen4ExpModel, Scratch,
+    SharedBatchDecoder, VisionInput,
 };
 pub use ngram::NgramStorage;
 pub use positions::{ImageSpan, Positions, positions_for_prompt};
@@ -24,8 +25,8 @@ pub use positions::{ImageSpan, Positions, positions_for_prompt};
 /// The released Qwen4 verifier processes one pending token and four drafts.
 pub(crate) const QWEN4_HOST_VERIFY_ROWS: usize = 5;
 
-/// Maximum independent rows in the opt-in Qwen4 decode validation.
-pub(crate) const QWEN4_BATCH_VALIDATION_ROWS: usize = 16;
+/// Maximum independent requests advanced in one Qwen4 decode pass.
+pub(crate) const QWEN4_MAX_BATCH_ROWS: usize = 16;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ExpertCacheStats;

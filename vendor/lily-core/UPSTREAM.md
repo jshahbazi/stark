@@ -60,8 +60,8 @@ n-gram table across text generation slots. The loader allocates weights in a
 separate Metal residency set, commits it before publication, and attaches it
 to each slot's queue for the model's lifetime. Shared reference counts protect
 the Metal handles. Only the private resident weight owner crosses worker
-threads. Public buffer and tensor handles, Metal contexts, command pools, and
-all request state stay thread-local. The resident loader exposes no writable
+threads when starting lanes. Public buffer and tensor handles, Metal contexts
+and command pools stay thread-local. The resident loader exposes no writable
 weight handles once the graph is published. Auxiliary slots retain the draft
 head and put the vision tower behind the primary slot.
 
@@ -74,8 +74,15 @@ The validation worker schedules separate request states through the upstream
 The 16-row Qwen4 validation worker opts into 16 independent request states
 in one decode pass. Stark extends the source-equivalent shared-expert Q8
 projection to 16 rows and adds a 16-row specialization of the Q8 vocabulary
-projection in `src/kernels/metal/official_head_q8_rows.metal`. Ordinary
-callers retain the four-row capacity. [16-row burst measurement](../../docs/benchmarks/2026-12-04-qwen4-standard.md#qwen4-sixteen-row-decode)
+projection in `src/kernels/metal/official_head_q8_rows.metal`. [16-row burst measurement](../../docs/benchmarks/2026-12-04-qwen4-standard.md#qwen4-sixteen-row-decode)
+
+For live Desktop batching, `src/qwen4exp/shared_decode.rs` moves the complete
+idle request state to a single Metal queue and returns it after the forward
+completes. Each lane waits while its state is lent. The shared decoder verifies
+the checkpoint identity, attaches the originating queues’ residency sets and
+uses private scratch sized for the declared model context. The handoff includes
+the request’s recurrent state, attention caches and n-gram history. Greedy rows
+with drafting disabled use this path.
 
 Stark adds an allocation-only text-request inventory in
 `src/qwen4exp/request_memory.rs`, exposed from the loaded model. It uses the

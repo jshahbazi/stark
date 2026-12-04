@@ -18,6 +18,8 @@ use stark_engine::engine::{
     },
 };
 
+#[cfg(target_os = "macos")]
+use crate::qwen4_batch::{BatchClient, BatchRequest};
 use crate::{
     cancel::CancelSignal,
     generation::{
@@ -85,6 +87,38 @@ fn fit_hybrid_lanes(
     })
 }
 
+/// Keep a cold request allowance for the primary and each admitted lane.
+/// The shared decoder's workspace is reserved once for the entire group.
+fn fitted_lily_auxiliaries(
+    requested: usize,
+    budget: usize,
+    workspace: usize,
+    cold_request: usize,
+) -> usize {
+    let fitted = budget.saturating_sub(workspace).checked_div(cold_request).unwrap_or(0);
+    requested.min(fitted.saturating_sub(1))
+}
+
+#[cfg(target_os = "macos")]
+fn fitted_qwen4_auxiliaries(
+    requested: usize,
+    budget: usize,
+    workspace: usize,
+    cold_request: usize,
+    bootstrap: usize,
+) -> usize {
+    let standard = fitted_lily_auxiliaries(requested.min(3), budget, workspace, cold_request);
+    if standard < 3 || requested <= standard {
+        return standard;
+    }
+    // Keep the original four cold allowances. Extra burst slots have a
+    // smaller starting allocation and reserve their actual prefill and
+    // context growth from the shared live budget before every request.
+    let burst_budget = budget.saturating_sub(workspace).saturating_sub(cold_request.saturating_mul(4));
+    let extra = burst_budget.checked_div(bootstrap).unwrap_or(0);
+    standard + (requested - standard).min(extra)
+}
+
 fn native_sampling(options: &GenerationOptions) -> Option<NativeSampling> {
     let sampling = match options.sampling {
         Sampling::Greedy {} => Some(NativeSampling::Greedy {
@@ -128,12 +162,18 @@ pub(crate) struct HybridBackend {
     /// Line-break ids of the loaded tokenizer for the prompt-lookup gate,
     /// built on the first lookup request. Tokenizer metadata only.
     mtp_newline: Option<std::sync::Arc<mtp_lookup::NewlineTokens>>,
+    #[cfg(target_os = "macos")]
+    qwen4_batch: Option<BatchClient>,
+    #[cfg(target_os = "macos")]
+    qwen4_request: Option<BatchRequest>,
 }
 
 pub(crate) struct HybridLane {
     model: SharedRequestSlot,
     context: context::ContextSizing,
     shared_slots: Option<Arc<SharedSlots>>,
+    #[cfg(target_os = "macos")]
+    qwen4_batch: Option<BatchClient>,
 }
 
 impl HybridLane {
@@ -148,6 +188,10 @@ impl HybridLane {
             backend.shared_slots = Some(shared);
         } else {
             backend.slot_memory_budget = Some(self.context.memory_budget_bytes);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            backend.qwen4_batch = self.qwen4_batch;
         }
         Ok(backend)
     }
@@ -404,12 +448,25 @@ impl HybridBackend {
             pending_prefix: None,
             image_runtime_identity: None,
             mtp_newline: None,
+            #[cfg(target_os = "macos")]
+            qwen4_batch: None,
+            #[cfg(target_os = "macos")]
+            qwen4_request: None,
         }
     }
 
-    pub(crate) fn take_additional_slots(
+    #[cfg(test)]
+    fn take_additional_slots(
+        &mut self,
+        slots: usize,
+    ) -> Vec<(HybridLane, u32)> {
+        self.take_generation_slots(slots, false)
+    }
+
+    pub(crate) fn take_generation_slots(
         &mut self,
         additional_slots: usize,
+        _allow_qwen4_batch: bool,
     ) -> Vec<(HybridLane, u32)> {
         if additional_slots == 0
             || self.slot_memory_budget.is_some()
@@ -429,7 +486,20 @@ impl HybridBackend {
         // Once loaded, the lanes draw on live headroom and share in-flight
         // reservations. A quiet machine keeps the primary's flexible window.
         if let Some(cold) = self.model.cold_shared_slot_bytes(primary.context_tokens.min(4096)) {
-            let slots = additional_slots.min(budget.checked_div(cold).unwrap_or(0).saturating_sub(1));
+            let standard = additional_slots.min(3);
+            #[cfg(target_os = "macos")]
+            if _allow_qwen4_batch && let Some((weights, workspace_bytes)) = self.model.qwen4_batch_weights() {
+                let bootstrap = self.model.qwen4_shared_slot_bootstrap_bytes().unwrap_or(cold);
+                let capacity = fitted_qwen4_auxiliaries(additional_slots, budget, workspace_bytes, cold, bootstrap) + 1;
+                self.qwen4_batch = BatchClient::start(weights, capacity);
+            }
+            #[cfg(target_os = "macos")]
+            let slots = self
+                .qwen4_batch
+                .as_ref()
+                .map_or_else(|| fitted_lily_auxiliaries(standard, budget, 0, cold), |batch| batch.rows - 1);
+            #[cfg(not(target_os = "macos"))]
+            let slots = fitted_lily_auxiliaries(standard, budget, 0, cold);
             if slots == 0 {
                 return Vec::new();
             }
@@ -442,6 +512,8 @@ impl HybridBackend {
                             model: first_slot.new_request_slot(),
                             context: primary,
                             shared_slots: Some(shared.clone()),
+                            #[cfg(target_os = "macos")]
+                            qwen4_batch: self.qwen4_batch.clone(),
                         },
                         primary.context_tokens,
                     )
@@ -454,7 +526,7 @@ impl HybridBackend {
         // Keep one reserve for lazy mapped weight residency. Charge each lane
         // for cold KV growth and a prompt filling its window.
         let budget = budget.saturating_sub(weight_bytes);
-        let Some((slots, context)) = fit_hybrid_lanes(primary, budget, additional_slots, |tokens| {
+        let Some((slots, context)) = fit_hybrid_lanes(primary, budget, additional_slots.min(3), |tokens| {
             self.model.generation_memory_bytes(tokens, tokens - 1, false)
         }) else {
             return Vec::new();
@@ -465,6 +537,8 @@ impl HybridBackend {
                     model,
                     context,
                     shared_slots: None,
+                    #[cfg(target_os = "macos")]
+                    qwen4_batch: None,
                 },
                 context.context_tokens,
             )
@@ -771,10 +845,27 @@ impl HybridBackend {
         } else if gpu_greedy {
             let first = greedy_token.take().ok_or("native_generation_failed")?;
             let budget = (options.context_tokens as usize - input.len()).min(options.max_new_tokens as usize);
-            let tail = model
-                .greedy_decode(first, budget.saturating_sub(1))
-                .map_err(|_| "native_generation_failed")?
-                .map(|token| token.map(u64::from).map_err(|_| "native_generation_failed"));
+            let remaining = budget.saturating_sub(1);
+            #[cfg(target_os = "macos")]
+            let request = self.qwen4_request.as_mut();
+            let tail: Box<dyn Iterator<Item = Result<u64, &'static str>> + '_> = {
+                #[cfg(target_os = "macos")]
+                if let Some(request) = request {
+                    let tail = model
+                        .greedy_decode_qwen4_batch(first, remaining, request)
+                        .map_err(|_| "native_generation_failed")?;
+                    Box::new(tail.map(|draw| {
+                        draw.map(u64::from).map_err(|error| match error {
+                            stark_engine::engine::hybrid::Error::BatchDecode => "batch_generation_failed",
+                            _ => "native_generation_failed",
+                        })
+                    }))
+                } else {
+                    Box::new(serial_greedy_decode(model, first, remaining)?)
+                }
+                #[cfg(not(target_os = "macos"))]
+                Box::new(serial_greedy_decode(model, first, remaining)?)
+            };
             Box::new(std::iter::once(Ok(u64::from(first))).chain(tail))
         } else if sampled_decode {
             let first = nucleus_sampler.sample(&logits, &options.sampling, &mut rng, probability_mapper)?;
@@ -1252,6 +1343,46 @@ impl GenerationBackend for HybridBackend {
             0
         })
     }
+    fn begin_text_generation(
+        &mut self,
+        _input: &[u32],
+        options: &GenerationOptions,
+        _use_default_mtp: bool,
+    ) -> Result<(u32, &'static str), &'static str> {
+        let drafts = self.effective_mtp_drafts(options)?;
+        #[cfg(target_os = "macos")]
+        if let Some(batch) = &self.qwen4_batch
+            && options.max_new_tokens > 1
+            && matches!(options.sampling, Sampling::Greedy {})
+            && (drafts == 0 || (_use_default_mtp && options.mtp_scheduling.is_default()))
+            && self.prefix_cache_plan(_input, options) == 0
+        {
+            if let Some((request, overlap)) = batch.join(drafts == 0) {
+                self.qwen4_request = Some(request);
+                if overlap {
+                    return Ok((0, "concurrent_batch"));
+                }
+            }
+        }
+        Ok((drafts, "unsupported_sampling"))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn finish_text_generation(&mut self) {
+        self.qwen4_request = None;
+    }
+
+    #[cfg(target_os = "macos")]
+    fn qwen4_batch_rows(&self) -> Option<usize> {
+        self.qwen4_batch.as_ref().map(|batch| batch.rows)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn qwen4_batch_steps_by_rows(&self) -> Option<&[usize]> {
+        let steps = &self.qwen4_request.as_ref()?.steps;
+        let capacity = self.qwen4_batch.as_ref()?.rows;
+        steps.iter().any(|&count| count > 0).then_some(&steps[..=capacity])
+    }
     fn prefix_cache_supported(&self) -> bool {
         self.model.prefix_chunk_tokens().is_some_and(|chunk| {
             chunk >= prefix_cache::PREFILL_CHUNK_TOKENS && chunk.is_multiple_of(prefix_cache::PREFILL_CHUNK_TOKENS)
@@ -1302,6 +1433,15 @@ impl GenerationBackend for HybridBackend {
     fn prefix_cache_retained(&self) -> bool {
         self.prefix_cache.is_some() || self.pending_prefix.is_some()
     }
+}
+
+fn serial_greedy_decode(
+    model: &mut Model,
+    first: u32,
+    remaining: usize,
+) -> Result<impl Iterator<Item = Result<u64, &'static str>> + '_, &'static str> {
+    let tokens = model.greedy_decode(first, remaining).map_err(|_| "native_generation_failed")?;
+    Ok(tokens.map(|token| token.map(u64::from).map_err(|_| "native_generation_failed")))
 }
 
 fn uniform(state: &mut u64) -> f64 {
@@ -1658,6 +1798,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn qwen4_fits_the_shared_decoder_once_and_falls_back_under_pressure() {
+        let cold = 100;
+        let shared = 350;
+        assert_eq!(fitted_lily_auxiliaries(15, 1_950, shared, cold), 15);
+        assert_eq!(fitted_lily_auxiliaries(15, 1_949, shared, cold), 14);
+        assert_eq!(fitted_lily_auxiliaries(15, 750, shared, cold), 3);
+        assert_eq!(fitted_lily_auxiliaries(15, 449, shared, cold), 0);
+        // With no room for the coordinator, ordinary independent lanes may
+        // still fit. The primary remains available even when none do.
+        assert_eq!(fitted_lily_auxiliaries(3, 449, 0, cold), 3);
+        assert_eq!(fitted_lily_auxiliaries(3, 199, 0, cold), 0);
+        assert_eq!(fitted_lily_auxiliaries(15, 100, usize::MAX, cold), 0);
+        assert_eq!(fitted_lily_auxiliaries(15, usize::MAX, shared, 0), 0);
+        assert_eq!(fitted_lily_auxiliaries(0, usize::MAX, 0, cold), 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn qwen4_admission_reserves_four_cold_windows_before_bootstrapping_burst_lanes() {
+        let fit = |requested, budget, bootstrap| fitted_qwen4_auxiliaries(requested, budget, 350, 100, bootstrap);
+        assert_eq!(fit(15, 1_110, 30), 15);
+        assert_eq!(fit(15, 1_109, 30), 14);
+        assert_eq!(fit(15, 805, 30), 4);
+        assert_eq!(fit(15, 750, 30), 3);
+        assert_eq!(fit(15, 749, 30), 2);
+        assert_eq!(fit(15, 449, 30), 0);
+        assert_eq!(fit(1, 1_110, 30), 1);
+        assert_eq!(fit(15, usize::MAX, 0), 3);
+    }
+
+    #[test]
     fn hybrid_slots_fit_aggregate_memory_and_reduce_to_serial_if_needed() {
         fn require_send<T: Send>() {}
         require_send::<HybridLane>();
@@ -1691,6 +1862,8 @@ mod tests {
         startup.memory_budget_bytes = startup_budget;
         backend.context_capacity = ContextCapacity::Shared(startup);
         assert!(backend.take_additional_slots(3).is_empty());
+        assert!(backend.take_generation_slots(15, true).is_empty());
+        assert_eq!(backend.qwen4_batch_rows(), None);
 
         let ids = backend.tokenize("Explain why harbor pilots check tide charts.", false).unwrap();
         let input_tokens = ids.len() as u32;

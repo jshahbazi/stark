@@ -270,6 +270,38 @@ fn scratch(
 }
 
 impl Qwen4ExpModel {
+    /// One coordinator's scratch for any admitted Qwen4 lane. This excludes
+    /// weights and request states, already owned and budgeted by the lanes.
+    pub fn shared_batch_scratch_bytes(&self, context: &MetalContext) -> Option<usize> {
+        let c = &self.config;
+        if !c.qwen4_moe() {
+            return None;
+        }
+        let rows = crate::qwen4exp::QWEN4_MAX_BATCH_ROWS;
+        let capacity = round_capacity(c.max_position_embeddings).ok()?;
+        // The common scratch constructor also owns the MTP-shaped prefill
+        // tensors when a head is resident. Its inventory conservatively
+        // includes the optional verification allocations.
+        let mut total = scratch(c, self.kv_format, capacity, rows, self.has_mtp())?;
+        let mut row = Inventory::default();
+        qsa(&mut row, c, c.max_position_embeddings, 1)?;
+        let splits = sdpa_split_scratch_splits(c.indexer.dense_limit()) as u128;
+        let nq = c.num_attention_heads as u128;
+        row.add(&[nq, splits, c.head_dim as u128], 4, 1)?;
+        row.add(&[nq, splits, 2], 4, 1)?;
+        row.add(&[c.vocab_size as u128], 4, 2)?;
+        // Sampler maxima, local IDs and argmax partials.
+        row.add(&[1024 * 1024], 1, 1)?;
+        total.bytes = total.bytes.checked_add(row.bytes.checked_mul(rows as u128)?)?;
+        total.max_buffer = total.max_buffer.max(row.max_buffer);
+        total.add(&[rows as u128, c.vocab_size as u128], 4, 1)?;
+        total.add(&[rows as u128], 4, 2)?;
+        if total.max_buffer > context.device().maxBufferLength() as u128 {
+            return None;
+        }
+        usize::try_from(total.bytes).ok()
+    }
+
     /// Request-owned streaming vision buffers plus host staging. Charge the
     /// complete new scratch even on reuse; existing allocations are resident
     /// in the OS headroom observation. No quadratic attention buffer exists.

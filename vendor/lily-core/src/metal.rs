@@ -622,9 +622,21 @@ impl MetalContext {
         Ok(BufferRecording { ctx: self })
     }
 
-    pub(crate) fn attach_weights(&self, weights: &WeightResidency) -> WeightAttachment {
+    pub(crate) fn attach_weights(&self, weights: &WeightResidency) -> ResidencyAttachment {
         self.queue.addResidencySet(&weights.0.set);
-        WeightAttachment { queue: self.queue.clone(), residency: weights.0.clone() }
+        ResidencyAttachment { queue: self.queue.clone(), residency: weights.0.clone() }
+    }
+
+    /// The allocations owned by this queue can be made resident on the
+    /// shared decode queue once the originating lane has finished its work.
+    pub(crate) fn request_residency(&self) -> RequestResidency {
+        self.residency.flush();
+        RequestResidency(self.residency.clone())
+    }
+
+    pub(crate) fn attach_request_state(&self, source: &RequestResidency) -> ResidencyAttachment {
+        self.queue.addResidencySet(&source.0.set);
+        ResidencyAttachment { queue: self.queue.clone(), residency: source.0.clone() }
     }
 
     fn flush_residency(&self) {
@@ -950,13 +962,21 @@ pub(crate) struct BufferRecording<'a> {
 /// belong to each queue's ordinary residency set.
 pub(crate) struct WeightResidency(Arc<Residency>);
 
-/// Keeps the checkpoint resident for one model's queue.
-pub(crate) struct WeightAttachment {
+pub(crate) struct RequestResidency(Arc<Residency>);
+
+impl RequestResidency {
+    pub(crate) fn attached(&self, attachment: &ResidencyAttachment) -> bool {
+        Arc::ptr_eq(&self.0, &attachment.residency)
+    }
+}
+
+/// Keeps a checkpoint or a request lane resident on the attached queue.
+pub(crate) struct ResidencyAttachment {
     queue: Retained<ProtocolObject<dyn MTL4CommandQueue>>,
     residency: Arc<Residency>,
 }
 
-impl Drop for WeightAttachment {
+impl Drop for ResidencyAttachment {
     fn drop(&mut self) {
         self.queue.removeResidencySet(&self.residency.set);
     }

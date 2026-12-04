@@ -70,6 +70,7 @@ class _BoundedHTTPServer(ThreadingHTTPServer):
         return
 
     def __init__(self, address, handler, limit: int = 16):
+        self.request_queue_size = max(self.request_queue_size, limit)
         super().__init__(address, handler)
         self.slots = threading.BoundedSemaphore(limit)
 

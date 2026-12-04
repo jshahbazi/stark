@@ -734,6 +734,21 @@ pub(crate) trait GenerationBackend {
     ) -> Result<u32, &'static str> {
         Ok(options.mtp_drafts)
     }
+    fn begin_text_generation(
+        &mut self,
+        _input: &[u32],
+        options: &GenerationOptions,
+        _use_default_mtp: bool,
+    ) -> Result<(u32, &'static str), &'static str> {
+        Ok((self.effective_mtp_drafts(options)?, "unsupported_sampling"))
+    }
+    fn finish_text_generation(&mut self) {}
+    fn qwen4_batch_rows(&self) -> Option<usize> {
+        None
+    }
+    fn qwen4_batch_steps_by_rows(&self) -> Option<&[usize]> {
+        None
+    }
     fn image_geometry(&self) -> (u32, u32) {
         (16, 2)
     }
@@ -1095,10 +1110,16 @@ impl<B: GenerationBackend> GenerationWorker<B> {
         options: &GenerationOptions,
         stream: bool,
         output: &mut impl Write,
+        use_default_mtp: bool,
     ) -> Result<Value, &'static str> {
         let started = Instant::now();
         let requested_drafts = options.mtp_drafts;
-        let effective_drafts = self.backend.effective_mtp_drafts(options)?;
+        let text_request = image.is_none();
+        let (effective_drafts, fallback_reason) = if image.is_some() {
+            (self.backend.effective_mtp_drafts(options)?, "unsupported_sampling")
+        } else {
+            self.backend.begin_text_generation(input, options, use_default_mtp)?
+        };
         if effective_drafts > requested_drafts || (effective_drafts != 0 && effective_drafts != requested_drafts) {
             return Err("invalid_generation_output");
         }
@@ -1227,6 +1248,9 @@ impl<B: GenerationBackend> GenerationWorker<B> {
         if let Some(allocation) = self.backend.context_allocation_metadata() {
             reply["context_allocation"] = allocation;
         }
+        if text_request && let Some(steps) = self.backend.qwen4_batch_steps_by_rows() {
+            reply["qwen4_batch_steps_by_rows"] = json!(steps);
+        }
         if self.backend.mtp_capabilities() != self.mtp {
             return Err("invalid_generation_output");
         }
@@ -1261,7 +1285,7 @@ impl<B: GenerationBackend> GenerationWorker<B> {
             }
             if effective_drafts != requested_drafts {
                 fields.insert("requested_drafts".to_owned(), json!(requested_drafts));
-                fields.insert("fallback_reason".to_owned(), json!("unsupported_sampling"));
+                fields.insert("fallback_reason".to_owned(), json!(fallback_reason));
             }
             reply["mtp"] = metadata;
         }
@@ -1405,6 +1429,8 @@ impl<B: GenerationBackend> GenerationWorker<B> {
                 cache_scope,
             } => {
                 let cache_scope = self.resolve_cache_scope(cache_scope)?;
+                let use_default_mtp =
+                    mtp.is_none() && mtp_drafts.is_none() && mtp_policy.is_none() && mtp_lookup.is_none();
                 let mut drafts = self.resolve_default_mtp(mtp, mtp_drafts, &sampling)?;
                 let mtp_scheduling =
                     self.resolve_mtp_scheduling(mtp_policy, mtp_lookup, mtp_drafts.is_some(), &mut drafts)?;
@@ -1448,7 +1474,7 @@ impl<B: GenerationBackend> GenerationWorker<B> {
                 {
                     return Err("context_overflow");
                 }
-                self.generate_completion(&input, None, input.len(), &options, stream, output)
+                self.generate_completion(&input, None, input.len(), &options, stream, output, use_default_mtp)
             },
             Request::PrepareImage {
                 rendered_prompt,
@@ -1594,6 +1620,7 @@ impl<B: GenerationBackend> GenerationWorker<B> {
                     &options,
                     stream,
                     output,
+                    false,
                 )
             },
             Request::ResetCache {} => {
@@ -1649,6 +1676,9 @@ impl<B: GenerationBackend> GenerationWorker<B> {
             self.backend.begin_generation_request();
         }
         let result = request.and_then(|request| self.handle(request, output));
+        if generate {
+            self.backend.finish_text_generation();
+        }
         if result.is_err() {
             self.prepared = None;
             self.backend.clear_prefix_cache();
@@ -1804,6 +1834,11 @@ pub(crate) fn run_lines<B: GenerationBackend>(
             "generation_lane_context_tokens"
         };
         readiness[field] = json!(worker.lane_context_tokens);
+        if let Some(rows) = worker.backend.qwen4_batch_rows().map(|rows| rows.min(worker.lane_context_tokens.len() + 1))
+            && rows >= 2
+        {
+            readiness["qwen4_batch_rows"] = json!(rows);
+        }
     }
     readiness["context_sizing_policy"] = json!(capacity.policy());
     if let Some(sizing) = capacity.sizing_metadata() {

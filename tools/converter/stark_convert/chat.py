@@ -56,6 +56,11 @@ from .vision_runtime import (
 _MAX_GPU_MEMORY_LINE = 128
 _MAX_GPU_MEMORY_BYTES = (1 << 63) - 1
 _LEGACY_MAX_REQUEST_BYTES = 1024 * 1024
+DEFAULT_GENERATION_SLOTS = 4
+QWEN4_GENERATION_SLOTS = 16
+_GENERATION_LANE_FDS = "STARK_GENERATION_LANE_FDS"
+_HY4_LANE_FDS = "STARK_HY4_LANE_FDS"
+_QWEN4_LANE_FDS = "STARK_QWEN4_GENERATION_LANE_FDS"
 # Inkling needs room for the channel transition and at least one answer token.
 MIN_THINKING_BUDGET_OUTPUT_TOKENS = 4
 
@@ -509,6 +514,7 @@ class Worker:
         self.model_path = Path(model)
         self._closed = False
         self.generation_lanes = ()
+        self.qwen4_batch_rows = 0
         self._pending_generation_lanes = []
         self._generation_lane_lock = threading.Lock()
         self.executable = Path(executable)
@@ -527,6 +533,7 @@ class Worker:
         converted_vision = isinstance(config, dict) and config.get("type") in VISION_MODEL_TYPES
         family = model_image_family(config, Path(model)) if isinstance(config, dict) and not converted_vision else None
         self._legacy_hy4_lane_protocol = (family or {}).get("profile") == HY4_STQ_VISION_PROFILE
+        self._qwen4_generation_lanes = family == {"profile": QWEN4_FAMILY_PROFILE, "version": 1}
         if converted_vision or family is not None:
             from .image_checks import ImageCheckError, preflight_family_memory
 
@@ -549,21 +556,28 @@ class Worker:
                     STARK_CANCEL_FD=str(read_fd),
                     STARK_REQUEST_BUDGET_MIB=str(REQUEST_BUDGET_MIB),
                 )
-                for key in ("STARK_GENERATION_LANE_FDS", "STARK_HY4_LANE_FDS"):
+                for key in (_GENERATION_LANE_FDS, _HY4_LANE_FDS, _QWEN4_LANE_FDS):
                     env.pop(key, None)
                 inherited = (read_fd,)
-                legacy_slots = env.get("STARK_HY4_CONCURRENT_SLOTS", "4") if self._legacy_hy4_lane_protocol else "4"
-                slots = env.get("STARK_GENERATION_SLOTS", legacy_slots)
-                lane_fds = ()
-                if enable_generation_lanes and slots in {"2", "3", "4"}:
-                    for _ in range(int(slots) - 1):
+                slot_limit = QWEN4_GENERATION_SLOTS if self._qwen4_generation_lanes else DEFAULT_GENERATION_SLOTS
+                default_slots = str(slot_limit)
+                if self._legacy_hy4_lane_protocol:
+                    default_slots = env.get("STARK_HY4_CONCURRENT_SLOTS", default_slots)
+                configured = env.get("STARK_GENERATION_SLOTS", default_slots)
+                lane_fds = []
+                if enable_generation_lanes and configured in {str(slots) for slots in range(2, slot_limit + 1)}:
+                    for _ in range(int(configured) - 1):
                         lane, descriptors = _GenerationLane.open(timeout, child_pipes)
                         self._pending_generation_lanes.append(lane)
-                        lane_fds += descriptors
+                        lane_fds.extend(descriptors)
                 if lane_fds:
-                    inherited += lane_fds
-                    key = "STARK_HY4_LANE_FDS" if self._legacy_hy4_lane_protocol else "STARK_GENERATION_LANE_FDS"
-                    env[key] = ",".join(map(str, lane_fds))
+                    inherited += tuple(lane_fds)
+                    key = _HY4_LANE_FDS if self._legacy_hy4_lane_protocol else _GENERATION_LANE_FDS
+                    legacy_fd_limit = (DEFAULT_GENERATION_SLOTS - 1) * 3
+                    env[key] = ",".join(map(str, lane_fds[:legacy_fd_limit]))
+                    if len(lane_fds) > legacy_fd_limit:
+                        # Older workers read the original four-slot envelope.
+                        env[_QWEN4_LANE_FDS] = ",".join(map(str, lane_fds[legacy_fd_limit:]))
                 self.process, telemetry_fd = _popen_with_gpu_memory(
                     command,
                     callback=gpu_memory_callback,
@@ -793,6 +807,11 @@ class Worker:
 
     def _read_generation_lanes_ready(self, primary):
         pending = tuple(getattr(self, "_pending_generation_lanes", ()))
+        width = primary.get("qwen4_batch_rows", 0)
+        if type(width) is not int or (
+            width != 0 and (not 2 <= width <= len(pending) + 1 or not getattr(self, "_qwen4_generation_lanes", False))
+        ):
+            raise ChatError("Invalid Qwen4 batch readiness; restart the model.")
         if not pending:
             return
         key = "generation_lane_context_tokens"
@@ -811,6 +830,8 @@ class Worker:
             or any(type(capacity) is not int or not 2 <= capacity <= capacity_limit for capacity in capacities)
         ):
             raise ChatError("Invalid auxiliary generation worker capacity; restart the model.")
+        if width > len(capacities) + 1:
+            raise ChatError("Invalid Qwen4 batch readiness; restart the model.")
         for lane, capacity in zip(pending, capacities, strict=False):
             self._read_generation_lane_ready(primary, lane, capacity)
         with self._generation_lane_lock:
@@ -819,6 +840,7 @@ class Worker:
             for lane in pending[len(capacities) :]:
                 lane.close()
             self.generation_lanes = pending[: len(capacities)]
+            self.qwen4_batch_rows = width
             self._pending_generation_lanes = []
 
     def _read_generation_lane_ready(self, primary, lane, capacity):

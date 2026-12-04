@@ -921,12 +921,12 @@ pub(crate) fn gemv_quant_logits_qwen4_independent_rows(
     }
     let (n, k) = (w.out_features(), w.in_features());
     ensure!(
-        rows <= crate::qwen4exp::QWEN4_BATCH_VALIDATION_ROWS
+        rows <= crate::qwen4exp::QWEN4_MAX_BATCH_ROWS
             && x.shape() == [rows, k]
             && y.shape() == [rows, n],
         "independent Qwen4 vocabulary projection geometry"
     );
-    if rows == crate::qwen4exp::QWEN4_BATCH_VALIDATION_ROWS && bf16_values && w.bits == 8 {
+    if rows == crate::qwen4exp::QWEN4_MAX_BATCH_ROWS && bf16_values && w.bits == 8 {
         return gemv_quant_logits_q8_rows_candidate(ctx, pass, w, x, y, true);
     }
     for start in (0..rows).step_by(4) {
@@ -967,7 +967,7 @@ fn gemv_quant_logits_q8_rows_candidate(
     let max_rows = if reuse_weights { crate::qwen4exp::QWEN4_HOST_VERIFY_ROWS } else { 4 };
     ensure!(
         ((1..=max_rows).contains(&rows)
-            || (reuse_weights && rows == crate::qwen4exp::QWEN4_BATCH_VALIDATION_ROWS))
+            || (reuse_weights && rows == crate::qwen4exp::QWEN4_MAX_BATCH_ROWS))
             && n > 0
             && k > 0
             && x.shape()[1] == k
@@ -988,7 +988,7 @@ fn gemv_quant_logits_q8_rows_candidate(
         3 => "official_head_q8_generic_exact_rows3_bf16_values_f32",
         4 => "official_head_q8_generic_exact_rows4_bf16_values_f32",
         5 => "official_head_q8_generic_exact_rows5_bf16_values_f32",
-        crate::qwen4exp::QWEN4_BATCH_VALIDATION_ROWS =>
+        crate::qwen4exp::QWEN4_MAX_BATCH_ROWS =>
             "official_head_q8_generic_exact_rows16_bf16_values_f32",
         _ => unreachable!(),
     };

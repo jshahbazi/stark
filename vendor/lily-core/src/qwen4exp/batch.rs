@@ -43,13 +43,13 @@
 //! step runs the same kernels in the same order as an unparked one; only where
 //! its token ids come from and the wait differ, so it is bit-identical.
 
-use super::super::QWEN4_BATCH_VALIDATION_ROWS;
+use super::super::QWEN4_MAX_BATCH_ROWS;
 use super::*;
 use crate::engine::{BatchRow, CountsSlot, RowKey, RowsInFlight, RowsStepTiming};
 use crate::metal::{PassTiming, host_secs};
 
 // Shared attention and GDN projections use the prefill projection stack.
-const _: () = assert!(QWEN4_BATCH_VALIDATION_ROWS <= skinny::DENSE_SMALLM_THRESHOLD);
+const _: () = assert!(QWEN4_MAX_BATCH_ROWS <= skinny::DENSE_SMALLM_THRESHOLD);
 
 /// Per-slot and per-row buffers of a batched decode step, allocated by the
 /// first one.
@@ -98,14 +98,14 @@ impl<'t> AttnRow<'t> {
 }
 
 impl Qwen4ExpModel {
-    /// Configure the dedicated Qwen4 validation worker while the model is
+    /// Configure the shared Qwen4 decoder or validation worker while the model is
     /// idle. The model starts with a four-row capacity.
     pub fn set_qwen4_batch_capacity(&mut self, rows: usize) -> Result<()> {
         ensure!(
             self.config.qwen4_moe()
                 && self.expert_cache_stats().is_none()
-                && matches!(rows, HC_FUSED_MAX_ROWS | QWEN4_BATCH_VALIDATION_ROWS),
-            "unsupported Qwen4 batch validation capacity {rows}"
+                && matches!(rows, HC_FUSED_MAX_ROWS | QWEN4_MAX_BATCH_ROWS),
+            "unsupported Qwen4 batch capacity {rows}"
         );
         self.batch_rows = rows;
         Ok(())
@@ -117,7 +117,7 @@ impl Qwen4ExpModel {
         if self.expert_cache_stats().is_some() { 0 } else { self.batch_rows }
     }
 
-    fn ensure_batch_scratch(&self, ctx: &MetalContext, s: &mut Scratch) -> Result<()> {
+    pub(super) fn ensure_batch_scratch(&self, ctx: &MetalContext, s: &mut Scratch) -> Result<()> {
         let slots = self.batch_rows().max(1);
         if s.batch.as_ref().is_some_and(|batch| batch.rows.len() >= slots) {
             return Ok(());
@@ -215,7 +215,7 @@ impl Qwen4ExpModel {
         );
         ensure!(
             m <= HC_FUSED_MAX_ROWS || !self.mtp_enabled,
-            "wide Qwen4 decode validation requires drafting off"
+            "wide Qwen4 decode requires drafting off"
         );
         for (r, row) in rows.iter().enumerate() {
             let state = &*row.state;
