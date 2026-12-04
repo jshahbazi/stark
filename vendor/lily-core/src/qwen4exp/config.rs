@@ -1287,6 +1287,11 @@ impl Qwen4ExpConfig {
         self.storage.external_mlx() && !self.storage.indexed_mlx()
     }
 
+    /// Both source graphs return BF16 vocabulary logits before sampling.
+    pub(super) fn bf16_head_values(&self) -> bool {
+        self.official_mlx_rounding() || self.qwen4_moe()
+    }
+
     /// Lily and indexed affine exports store zero-centered deltas; the
     /// official external-table pack stores already-folded gains
     /// (MLX-Serve v26.10.3 model.zig).

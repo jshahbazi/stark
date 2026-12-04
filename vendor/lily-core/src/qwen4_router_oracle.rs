@@ -133,10 +133,23 @@ fn qwen4_private_router_mlx_oracle() -> Result<()> {
             moe::qwen4_router(&ctx, &pass, &float_logits, &ids, &scores)?;
             pass.commit_wait()?;
             let verify = compare(case, &ids, &scores)?;
+            let baseline_prefill_bits = projection_identical(&bf_logits, &case.logits)?;
+            let pass = ctx.begin()?;
+            ensure!(
+                moe::qwen4_router_projection(
+                    &ctx, &pass, &weights, &input, &bf_logits, false,
+                )?,
+                "source router projection unavailable"
+            );
+            pass.level_barrier(&[&bf_logits])?;
+            moe::qwen4_router(&ctx, &pass, &bf_logits, &ids, &scores)?;
+            pass.commit_wait()?;
             Ok(serde_json::json!({
                 "rows": rows,
                 "projected_logits": rows * 256,
-                "prefill_logit_bits_exact": projection_identical(&bf_logits, &case.logits)?,
+                "prefill_logit_bits_exact": baseline_prefill_bits,
+                "source_prefill_logit_bits_exact": projection_identical(&bf_logits, &case.logits)?,
+                "source_prefill_routing": compare(case, &ids, &scores)?,
                 "decode_logit_bits_exact": decode_bits,
                 "verify_logit_bits_exact": projection_identical(&float_logits, &case.logits)?,
                 "same_logits_legacy": incumbent,

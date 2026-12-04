@@ -505,7 +505,7 @@ impl Qwen4ExpModel {
                     mtp.head(&self.weights.lm_head),
                     &logits,
                     &s.dequant,
-                    self.config.official_mlx_rounding(),
+                    self.config.bf16_head_values(),
                 )?;
                 pass.level_barrier(&[&logits])?;
                 let out = sp.draft_tokens.view(i, &[1])?;
@@ -690,7 +690,7 @@ impl Qwen4ExpModel {
                         mtp.head(&self.weights.lm_head),
                         &logits,
                         &s.dequant,
-                        self.config.official_mlx_rounding(),
+                        self.config.bf16_head_values(),
                     )?;
                     pass.level_barrier(&[&logits])?;
                     let out = sp.draft_tokens.view(i, &[1])?;

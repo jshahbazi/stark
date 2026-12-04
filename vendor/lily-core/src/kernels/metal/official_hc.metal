@@ -70,6 +70,40 @@ kernel void rmsnorm_grouped_bf16_mlx(device const bfloat* x   [[buffer(0)]],
     }
 }
 
+// Qwen4ExpRMSNorm stays in F32 through the gain multiply. MLX v0.32.5
+// reduces a 2048-wide contiguous row as four adjacent values per thread,
+// then reduces across the SIMD lanes and across the sixteen SIMD groups.
+kernel void qwen4_rmsnorm_grouped_bf16(
+    device const bfloat* x [[buffer(0)]],
+    device const bfloat* w [[buffer(1)]],
+    device bfloat* out [[buffer(2)]],
+    constant uint& groups [[buffer(3)]],
+    constant float& eps [[buffer(4)]],
+    uint segment [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+#pragma METAL fp math_mode(safe)
+#pragma METAL fp contract(off)
+    threadgroup float partial[16];
+    threadgroup float inv_rms;
+    const ulong base = ulong(segment) * 2048;
+    const uint gain = (segment % groups) * 2048;
+    const uint first = tid * 4;
+    const float4 values = float4(*(device const bfloat4*)(x + base + first));
+    const float4 square = values * values;
+    const float subtotal = simd_sum(((square.x + square.y) + square.z) + square.w);
+    if (lane == 0) partial[sg] = subtotal;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sg == 0) {
+        const float total = simd_sum(lane < 16 ? partial[lane] : 0.0f);
+        if (lane == 0) inv_rms = precise::rsqrt(total * (1.0f / 2048.0f) + eps);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float4 weights = float4(*(device const bfloat4*)(w + gain + first));
+    *(device bfloat4*)(out + base + first) = bfloat4((values * inv_rms) * (1.0f + weights));
+}
+
 template <bool Primitive>
 static inline void mlx_hc_silu(device const bfloat* x, device bfloat* out,
                                float inv_scale, uint gid) {

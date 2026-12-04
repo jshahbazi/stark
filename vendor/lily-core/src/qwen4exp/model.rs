@@ -23,9 +23,10 @@ use crate::engine::{
     RowsInFlight, RowsStepTiming, ScratchApi, SnapshotApi, VisionMode, VisionTower,
 };
 use crate::kernels::attention::{
-    KvCache, KvFormat, MAX_SEQ, k_norm_rope_scatter_decode_rows,
+    KvCache, KvFormat, MAX_SEQ, Qwen4AttentionOutput, k_norm_rope_scatter_decode_rows,
     k_norm_rope_scatter_decode_with_rounding as k_norm_rope_scatter_decode_with_bias,
-    kv_dequant_q8, q_norm_rope_split_decode_rows,
+    kv_dequant_q8, q_norm_rope_split_decode_rows, qwen4_attention_prep, qwen4_dense_decode, qwen4_dense_prefill,
+    qwen4_prefill_kv_qmv,
     q_norm_rope_split_decode_with_rounding as q_norm_rope_split_decode_with_bias,
     rope_neox, scatter_kv, sdpa_decode, sdpa_prefill, sdpa_split_scratch_splits,
     split_q_gate,
@@ -35,7 +36,7 @@ use crate::kernels::elementwise::{
     sigmoid_mul_bf16_with_rounding as sigmoid_mul_bf16, split_cols_bf16,
 };
 use crate::kernels::gdn::{
-    GDN_HEAD_DIM, GDN_STATE_DTYPE, GdnChunkStaging, GdnGate, GdnRegscanStaging,
+    GDN_HEAD_DIM, GDN_STATE_DTYPE, GdnChunkStaging, GdnGate, GdnRegscanStaging, GdnReplayRows,
     GdnStateLayout, conv1d_prefill_capture,
     conv1d_prefill_with_rounding as conv1d_prefill,
     conv1d_step_with_layout as conv1d_step,
@@ -43,6 +44,7 @@ use crate::kernels::gdn::{
     gdn_prefill_capture_key_value,
     gdn_prefill_mid_with_layout_midpoint_resume as gdn_prefill_mid_resume,
     gdn_step_gated_fused_with_layout as gdn_step_gated_fused, gdn_verify_gated_exact,
+    qwen4_gdn_norm_rows, qwen4_gdn_scan,
 };
 use crate::kernels::hc::stock::{
     InjectionInputKind, PendingHcWrite, inject_after_read as hc_inject_bf16,
@@ -58,6 +60,8 @@ use crate::kernels::hc::{
     silu_scaled_bf16_with_rounding as silu_scaled_bf16,
 };
 use crate::kernels::norm::rmsnorm_bf16_with_rounding as rmsnorm_bf16;
+use crate::kernels::official_q8_projection::{qwen4_q8_prefill_wide_rows, qwen4_q8_qmv_rows};
+use crate::kernels::qwen4_qmm::{qwen4_q8_qmm, qwen4_q8_qmv_nax};
 use crate::kernels::ple;
 use crate::kernels::qsa::{self, INDEXER_D, SparseAttnRoute, SparseSplitScratch};
 use crate::kernels::sample::{
@@ -70,11 +74,12 @@ use crate::metal::{
     BlitCopy, ComputePass, EncodedPass, MetalContext, PendingPass, SharedEvent, WeightAttachment,
 };
 use crate::moe_ffn::{
-    DecodeMoeIo, MoeDims, MoeScratch, PrefillMoeIo, PrefillMoeScratch, decode_moe,
+    DecodeMoeIo, MoeDims, MoeScratch, PrefillMoeIo, PrefillMoeScratch, SharedExpertRows, decode_moe,
     prefill_moe, prefill_moe_decode_exact_with_injection, prefix_rows, project_mat,
     project_mat_decode_exact, project_stack_or_slices,
 };
 use crate::tensor::{DType, Tensor};
+use crate::weights::LinearWeights;
 
 use super::ExpertCacheStats;
 use super::vision::{self, VisionScratch};
@@ -1279,6 +1284,24 @@ impl Qwen4ExpModel {
             cfg.gdn_conv_channels(),
             cfg.linear_num_value_heads,
         )?;
+        if cfg.qwen4_moe() {
+            ensure!(layout == GdnStateLayout::KeyValue, "released Qwen4 GDN layout");
+            let width = cfg.linear_num_value_heads * GDN_HEAD_DIM;
+            let sink = spec.gdn_replay_sink.view(0, &[rows, width])?;
+            return qwen4_gdn_scan(
+                ctx,
+                pass,
+                GdnReplayRows { qkv: &qkv, a: &a, b: &b },
+                &w.a_log,
+                &w.dt_bias,
+                &spec.gdn_shadow[gdn_index],
+                state_out,
+                &sink,
+                self.gdn_scale,
+                cfg.linear_num_key_heads,
+                None,
+            );
+        }
         crate::kernels::gdn::gdn_replay_rows(
             ctx,
             pass,
@@ -1899,6 +1922,36 @@ impl Qwen4ExpModel {
     /// The n-gram table, when the checkpoint has a PLE layer.
     fn ple_table(&self) -> Option<&NgramTable> {
         self.weights.layers.iter().find_map(|l| l.ple.as_ref()).map(|p| &p.table)
+    }
+
+    pub(super) fn ple_rounding(&self) -> ple::PleRounding {
+        if self.config.qwen4_moe() {
+            ple::PleRounding::Qwen4
+        } else if self.config.official_mlx_rounding() {
+            ple::PleRounding::ExternalMlx
+        } else {
+            ple::PleRounding::Unrounded
+        }
+    }
+
+    fn rmsnorm_grouped(
+        &self,
+        ctx: &MetalContext,
+        pass: &ComputePass<'_>,
+        input: &Tensor,
+        gain: &Tensor,
+        output: &Tensor,
+    ) -> Result<()> {
+        let cfg = &self.config;
+        if cfg.qwen4_moe() {
+            return crate::kernels::hc::qwen4_rmsnorm_grouped_bf16(
+                ctx, pass, input, gain, output, cfg.hc_count, cfg.rms_norm_eps,
+            );
+        }
+        rmsnorm_grouped_bf16(
+            ctx, pass, input, gain, output, cfg.hidden_size, cfg.hc_count,
+            cfg.rms_norm_eps, cfg.norm_weight_bias(), cfg.official_mlx_rounding(),
+        )
     }
 
     /// Stages the n-gram rows for `tokens` following `hist` into `p`: hashed
@@ -2655,6 +2708,17 @@ impl Qwen4ExpModel {
         self.kv_format
     }
 
+    /// Cache format selected by Stark's managed worker for the admitted artifact.
+    pub fn default_worker_kv_format(&self) -> KvFormat {
+        if self.config.qwen4_moe() {
+            KvFormat::Bf16
+        } else if self.config.official_mlx_rounding() {
+            KvFormat::Q8Affine64
+        } else {
+            KvFormat::Q8
+        }
+    }
+
     pub fn set_ngram_ahead(&mut self, on: bool) {
         self.ngram_ahead = on;
     }
@@ -2857,19 +2921,26 @@ impl Qwen4ExpModel {
         match mode {
             BatchMode::Prefill { draw, vision, checkpoint, .. } => {
                 if let Some(draw) = draw {
-                    // Only the last prompt token feeds decoding: pull its stream
-                    // row into the single-token scratch and reuse the decode
-                    // head path.
                     gather_row_bf16(ctx, &pass, &ps.hyper, &s.hyper, m - 1)?;
                     pass.level_barrier(&[&s.hyper])?;
-                    self.hc_read_decode(ctx, &pass, &self.weights.final_mixer, s)?;
+                    if self.config.qwen4_moe() && m > 1 {
+                        // Qwen4 mixes the residual streams across the prompt's
+                        // projection shape before selecting the vocabulary row.
+                        self.hc_read_batched(
+                            ctx, &pass, &self.weights.final_mixer, &ps.hyper, s, ps,
+                        )?;
+                        gather_row_bf16(ctx, &pass, &ps.hc.mixed, &s.hc.mixed, m - 1)?;
+                        pass.level_barrier(&[&s.hc.mixed])?;
+                    } else {
+                        self.hc_read_decode(ctx, &pass, &self.weights.final_mixer, s)?;
+                    }
                     quant::gemv_quant_logits(
                         ctx,
                         &pass,
                         &self.weights.lm_head,
                         &s.hc.mixed,
                         &s.logits,
-                        self.config.official_mlx_rounding(),
+                        self.config.bf16_head_values(),
                     )?;
                     pass.level_barrier(&[&s.logits])?;
                     // Slot 0 by convention: the pipelined loop's first decode step
@@ -2946,7 +3017,7 @@ impl Qwen4ExpModel {
                         &self.weights.lm_head,
                         &ps.hc.mixed,
                         &logits,
-                        cfg.official_mlx_rounding(),
+                        cfg.bf16_head_values(),
                     )?;
                 } else {
                     crate::moe_ffn::project_lm_logits(
@@ -2956,7 +3027,7 @@ impl Qwen4ExpModel {
                         &self.weights.lm_head,
                         &logits,
                         &s.dequant,
-                        self.config.official_mlx_rounding(),
+                        self.config.bf16_head_values(),
                     )?;
                 }
                 pass.level_barrier(&[&logits])?;
@@ -3173,7 +3244,9 @@ impl Qwen4ExpModel {
                 ),
             )?
         } else {
-            prefill_moe(ctx, pass, &moe_dims(cfg), &layer.ffn, &io, &ps.moe)?;
+            prefill_moe(
+                ctx, pass, &moe_dims(cfg), &layer.ffn, &io, &ps.moe, SharedExpertRows::Prompt,
+            )?;
             false
         };
         if injected {
@@ -3217,6 +3290,20 @@ impl Qwen4ExpModel {
         ps: &PrefillScratch,
     ) -> Result<()> {
         self.hc_read_rows(ctx, pass, hc, hyper, &ps.hc, ps.m, &s.dequant, false)
+    }
+
+    pub(super) fn hc_read_shared_decode(
+        &self,
+        ctx: &MetalContext,
+        pass: &ComputePass<'_>,
+        hc: &HcWeights,
+        hyper: &Tensor,
+        s: &Scratch,
+        ps: &PrefillScratch,
+    ) -> Result<()> {
+        self.hc_read_rows(
+            ctx, pass, hc, hyper, &ps.hc, ps.m, &s.dequant, self.config.qwen4_moe(),
+        )
     }
 
     /// One descriptor/row predicate governs both the read and its subsequent
@@ -3408,18 +3495,7 @@ impl Qwen4ExpModel {
         }
         let inv_g = 1.0 / g as f32;
         let primitive_sigmoid = self.hc_primitive_sigmoid(hc, m);
-        rmsnorm_grouped_bf16(
-            ctx,
-            pass,
-            hyper,
-            &hc.norm,
-            &out.hn,
-            h,
-            g,
-            cfg.rms_norm_eps,
-            self.config.norm_weight_bias(),
-            self.config.official_mlx_rounding(),
-        )?;
+        self.rmsnorm_grouped(ctx, pass, hyper, &hc.norm, &out.hn)?;
         pass.level_barrier(&[&out.hn])?;
         // Keep the exact two-stage normalized BF16 stream materialized.
         // Only the admitted one-row custom-narrow geometry fuses the tails.
@@ -3443,16 +3519,36 @@ impl Qwen4ExpModel {
             official_hc_up_mix_q8(ctx, pass, &hc.up, &out.act, &out.hn, &out.mixed)?;
             return pass.level_barrier(&[&out.mixed]);
         }
+        let qwen4_singletons = qwen4_moe && (decode_exact || m == 1);
         let project = |input, weights, output| {
-            if decode_exact {
+            if qwen4_singletons {
+                crate::kernels::official_q8_projection::gemv_qwen4_hc_rows(
+                    ctx, pass, weights, input, output, false,
+                )
+            } else if decode_exact {
                 project_mat_decode_exact(ctx, pass, input, weights, output)
             } else {
+                if qwen4_moe && (
+                    crate::kernels::official_q8_projection::qwen4_hc_prefill_wide_rows(
+                        ctx, pass, weights, input, output,
+                    )? || crate::kernels::qwen4_qmm::qwen4_q8_qmm(
+                        ctx, pass, weights, input, output, dequant,
+                    )?
+                ) {
+                    return Ok(());
+                }
                 project_mat(ctx, pass, input, weights, output, dequant)
             }
         };
         project(&out.hn, &hc.down, &out.down)?;
         if let Some(inject) = &hc.inject {
-            project(&out.hn, inject, &out.inj)?;
+            if qwen4_moe {
+                crate::kernels::official_q8_projection::gemv_qwen4_hc_rows(
+                    ctx, pass, inject, &out.hn, &out.inj, !qwen4_singletons,
+                )?;
+            } else {
+                project(&out.hn, inject, &out.inj)?;
+            }
         }
         pass.level_barrier(&[&out.down, &out.inj])?;
         silu_scaled_bf16(
@@ -3513,43 +3609,23 @@ impl Qwen4ExpModel {
     ) -> Result<()> {
         let cfg = &self.config;
         let ple = cfg.ple.as_ref().expect("PLE weights without PLE config");
-        let (h, g, eps) = (cfg.hidden_size, cfg.hc_count, cfg.rms_norm_eps);
+        let (h, g) = (cfg.hidden_size, cfg.hc_count);
         self.gather_ngram(ctx, pass, w, p, ps.m)?;
-        rmsnorm_grouped_bf16(
-            ctx,
-            pass,
-            hyper,
-            &w.norm_query,
-            &p.query_n,
-            h,
-            g,
-            eps,
-            self.config.norm_weight_bias(),
-            self.config.official_mlx_rounding(),
-        )?;
+        self.rmsnorm_grouped(ctx, pass, hyper, &w.norm_query, &p.query_n)?;
         pass.level_barrier(&[&p.emb, &p.query_n])?;
-        if exact {
-            project_mat_decode_exact(ctx, pass, &p.emb, &w.key_proj, &p.key)?;
-            project_mat_decode_exact(ctx, pass, &p.emb, &w.value_proj, &p.value)?;
-        } else {
-            project_mat(ctx, pass, &p.emb, &w.key_proj, &p.key, &s.dequant)?;
-            project_mat(ctx, pass, &p.emb, &w.value_proj, &p.value, &s.dequant)?;
+        if !self.qwen4_ple_projections(ctx, pass, w, p, &s.dequant, exact)? {
+            if exact {
+                project_mat_decode_exact(ctx, pass, &p.emb, &w.key_proj, &p.key)?;
+                project_mat_decode_exact(ctx, pass, &p.emb, &w.value_proj, &p.value)?;
+            } else {
+                project_mat(ctx, pass, &p.emb, &w.key_proj, &p.key, &s.dequant)?;
+                project_mat(ctx, pass, &p.emb, &w.value_proj, &p.value, &s.dequant)?;
+            }
         }
         pass.level_barrier(&[&p.key, &p.value])?;
-        rmsnorm_grouped_bf16(
-            ctx,
-            pass,
-            &p.key,
-            &w.norm_key,
-            &p.key_n,
-            h,
-            g,
-            eps,
-            self.config.norm_weight_bias(),
-            self.config.official_mlx_rounding(),
-        )?;
+        self.rmsnorm_grouped(ctx, pass, &p.key, &w.norm_key, &p.key_n)?;
         pass.level_barrier(&[&p.key_n])?;
-        ple::ple_gate_value_bf16_with_rounding(
+        ple::ple_gate_value_bf16_for_model(
             ctx,
             pass,
             &p.key_n,
@@ -3558,21 +3634,10 @@ impl Qwen4ExpModel {
             &p.gated,
             h,
             g,
-            self.config.official_mlx_rounding(),
+            self.ple_rounding(),
         )?;
         pass.level_barrier(&[&p.gated])?;
-        rmsnorm_grouped_bf16(
-            ctx,
-            pass,
-            &p.gated,
-            &w.norm_conv,
-            &p.gated_n,
-            h,
-            g,
-            eps,
-            self.config.norm_weight_bias(),
-            self.config.official_mlx_rounding(),
-        )?;
+        self.rmsnorm_grouped(ctx, pass, &p.gated, &w.norm_conv, &p.gated_n)?;
         pass.level_barrier(&[&p.gated_n])?;
         if let Some(keep) = conv_capture {
             copy_words(ctx, pass, &p.gated_n, keep)?;
@@ -3588,6 +3653,7 @@ impl Qwen4ExpModel {
                 &p.gated,
                 hyper,
                 ple.ngram_size,
+                self.ple_rounding().round_pointwise(),
                 after,
                 window,
             )?;
@@ -3602,7 +3668,7 @@ impl Qwen4ExpModel {
                 &p.gated,
                 hyper,
                 ple.ngram_size,
-                self.config.official_mlx_rounding(),
+                self.ple_rounding().round_pointwise(),
             )?;
         }
         pass.level_barrier(&[hyper, &pst.conv_windows[1 - conv_slot]])
@@ -3745,35 +3811,8 @@ impl Qwen4ExpModel {
                 &c.conv_in,
             ])?;
         } else {
-            if capture.is_some_and(|c| c.exact) {
-                let width = w.in_proj.out_features();
-                let projected = ps.stack.view(0, &[ps.m, width])?;
-                project_mat_decode_exact(
-                    ctx,
-                    pass,
-                    &ps.hc.mixed,
-                    &w.in_proj,
-                    &projected,
-                )?;
-                pass.level_barrier(&[&projected])?;
-                split_cols_bf16(ctx, pass, &projected, &[&ps.qkv, &ps.z, gate_a, gate_b])?;
-            } else {
-                project_stack_or_slices(
-                    ctx,
-                    pass,
-                    &ps.hc.mixed,
-                    &w.in_proj,
-                    &ps.stack,
-                    [
-                        (&w.in_proj_qkv, &ps.qkv),
-                        (&w.in_proj_z, &ps.z),
-                        (&w.in_proj_a, &ps.a),
-                        (&w.in_proj_b, &ps.b),
-                    ],
-                    &s.dequant,
-                )?;
-            }
-            pass.level_barrier(&[&ps.qkv, &ps.z, gate_a, gate_b])?;
+            let singleton_qmv = ps.m == 1 && self.gdn_qwen4_qmv(&w.in_proj);
+            self.gdn_project_batched(ctx, pass, w, s, ps, gate_a, gate_b, exact || singleton_qmv)?;
             if exact {
                 pass.profile_stage(Phase::GdnConv)?;
             }
@@ -3791,6 +3830,7 @@ impl Qwen4ExpModel {
                     &ps.qkv_conv,
                     midpoint.after,
                     midpoint.window,
+                    round_conv,
                 )?;
             } else {
                 conv1d_prefill(
@@ -3811,6 +3851,46 @@ impl Qwen4ExpModel {
         self.trace_stage(ctx, pass, layer_index, "gdn_a", gate_a, ps.m)?;
         self.trace_stage(ctx, pass, layer_index, "gdn_b", gate_b, ps.m)?;
         self.trace_stage(ctx, pass, layer_index, "gdn_conv", qkv_conv, ps.m)?;
+        if cfg.qwen4_moe() {
+            ensure!(gdn_layout == GdnStateLayout::KeyValue, "released Qwen4 GDN layout");
+            let captured_state = capture.and_then(|capture| capture.state_out.as_ref());
+            ensure!(!exact || captured_state.is_some(), "exact GDN verify requires a state output");
+            let state_out = captured_state.unwrap_or(gdn_state);
+            let midpoint_state = midpoint
+                .map(|midpoint| {
+                    midpoint.state.view(0, &[1, cfg.linear_num_value_heads, GDN_HEAD_DIM, GDN_HEAD_DIM])
+                })
+                .transpose()?;
+            let mid = match (midpoint, midpoint_state.as_ref()) {
+                (Some(midpoint), Some(snapshot)) => Some((midpoint.after - 1, snapshot)),
+                _ => capture.and_then(|capture| capture.mid.as_ref()).map(|mid| (0, mid)),
+            };
+            pass.profile_stage(Phase::GdnRecurrence)?;
+            self.gdn_qwen4_recurrence(
+                ctx,
+                pass,
+                w,
+                GdnReplayRows { qkv: qkv_conv, a: gate_a, b: gate_b },
+                gdn_state,
+                state_out,
+                &ps.gdn_out,
+                &ps.z,
+                &ps.gdn_gated,
+                mid,
+            )?;
+            pass.level_barrier(&[&ps.gdn_gated, state_out])?;
+            self.trace_stage(ctx, pass, layer_index, "gdn_gated", &ps.gdn_gated, ps.m)?;
+            pass.profile_stage(Phase::GdnOutProjection)?;
+            return if (exact || ps.m == 1) && self.gdn_qwen4_qmv(&w.out_proj) {
+                qwen4_q8_qmv_rows(ctx, pass, &w.out_proj, &ps.gdn_gated, &ps.branch_out)
+            } else if exact {
+                project_mat_decode_exact(ctx, pass, &ps.gdn_gated, &w.out_proj, &ps.branch_out)
+            } else if self.gdn_qwen4_qmv(&w.out_proj) {
+                Self::qwen4_prefill_projection(ctx, pass, &w.out_proj, &ps.gdn_gated, &ps.branch_out, &s.dequant)
+            } else {
+                project_mat(ctx, pass, &ps.gdn_gated, &w.out_proj, &ps.branch_out, &s.dequant)
+            };
+        }
         if let Some(capture) = capture.filter(|c| c.exact) {
             let state_out = capture
                 .state_out
@@ -3921,20 +4001,28 @@ impl Qwen4ExpModel {
         let idx = &cfg.indexer;
         let (rot, theta, eps) =
             (cfg.rotary_dim(), cfg.rope_parameters.rope_theta, cfg.rms_norm_eps);
-        let width = w.qkv_proj.out_features();
-        let projected = ps.stack.view(0, &[m, width])?;
-        project_mat_decode_exact(ctx, pass, &ps.hc.mixed, &w.qkv_proj, &projected)?;
-        project_mat_decode_exact(
-            ctx,
-            pass,
-            &ps.hc.mixed,
-            &w.indexer.qk_proj,
-            &ps.idx_qk,
-        )?;
-        pass.level_barrier(&[&projected, &ps.idx_qk])?;
-        split_cols_bf16(ctx, pass, &projected, &[&ps.qg, &ps.k_new, &ps.v_new])?;
+        if cfg.qwen4_moe() {
+            self.source_decode_attention_projections(ctx, pass, w, ps)?;
+        } else {
+            let width = w.qkv_proj.out_features();
+            let projected = ps.stack.view(0, &[m, width])?;
+            project_mat_decode_exact(ctx, pass, &ps.hc.mixed, &w.qkv_proj, &projected)?;
+            project_mat_decode_exact(ctx, pass, &ps.hc.mixed, &w.indexer.qk_proj, &ps.idx_qk)?;
+            pass.level_barrier(&[&projected, &ps.idx_qk])?;
+            split_cols_bf16(ctx, pass, &projected, &[&ps.qg, &ps.k_new, &ps.v_new])?;
+        }
         pass.level_barrier(&[&ps.qg, &ps.k_new, &ps.v_new])?;
-        if cfg.official_mlx_rounding() {
+        if self.source_attention_prep(theta) && k_cache.scales.is_none() {
+            qwen4_attention_prep(
+                ctx, pass, &ps.qg, &w.q_norm,
+                Qwen4AttentionOutput::Query { values: &ps.q, gate: &ps.gate },
+                nq, pos, Rope::Delta(delta), eps,
+            )?;
+            qwen4_attention_prep(
+                ctx, pass, &ps.k_new, &w.k_norm, Qwen4AttentionOutput::KeyCache(&k_cache.values),
+                cfg.num_key_value_heads, pos, Rope::Delta(delta), eps,
+            )?;
+        } else if cfg.official_mlx_rounding() {
             // These are independent positions: retain the ordinary stock
             // normalization/RoPE and affine-64 cache quantization exactly.
             // The surrounding projections and sparse attention still share
@@ -4034,7 +4122,7 @@ impl Qwen4ExpModel {
             let at = pos + row;
             let query = ps.q.view(row * nq * hd, &[nq, hd])?;
             let output = ps.attn_o.view(row * nq * hd, &[nq, hd])?;
-            sdpa_decode(
+            self.attn_decode_sdpa(
                 ctx,
                 pass,
                 &query,
@@ -4042,8 +4130,7 @@ impl Qwen4ExpModel {
                 v_cache,
                 &output,
                 at + 1,
-                self.attn_scale,
-                Some((&s.sdpa_partials, &s.sdpa_stats)),
+                (&s.sdpa_partials, &s.sdpa_stats),
             )?;
             // The following dense row reuses the ordinary partials.
             pass.level_barrier(&[])?;
@@ -4112,10 +4199,14 @@ impl Qwen4ExpModel {
             &ps.attn_o,
             &ps.attn_gated,
             ps.moe.sigmoid_table.as_ref(),
-            self.config.official_mlx_rounding(),
+            self.source_attention_gate(),
         )?;
         pass.level_barrier(&[&ps.attn_gated])?;
-        project_mat_decode_exact(ctx, pass, &ps.attn_gated, &w.o_proj, &ps.branch_out)
+        if cfg.qwen4_moe() {
+            qwen4_q8_qmv_rows(ctx, pass, &w.o_proj, &ps.attn_gated, &ps.branch_out)
+        } else {
+            project_mat_decode_exact(ctx, pass, &ps.attn_gated, &w.o_proj, &ps.branch_out)
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4177,36 +4268,55 @@ impl Qwen4ExpModel {
         let idx = &cfg.indexer;
         let (nq, hd) = (cfg.num_attention_heads, cfg.head_dim);
         let pos = at.pos;
+        let source_prep = self.source_attention_prep(theta);
 
-        project_stack_or_slices(
-            ctx,
-            pass,
-            &ps.hc.mixed,
-            &w.qkv_proj,
-            &ps.stack,
-            [(&w.q_proj, &ps.qg), (&w.k_proj, &ps.k_new), (&w.v_proj, &ps.v_new)],
-            &s.dequant,
-        )?;
-        project_mat(
-            ctx,
-            pass,
-            &ps.hc.mixed,
-            &w.indexer.qk_proj,
-            &ps.idx_qk,
-            &s.dequant,
-        )?;
+        if cfg.qwen4_moe() && m == 1 {
+            self.source_decode_attention_projections(ctx, pass, w, ps)?;
+        } else {
+            if self.source_prefill_kv(ctx, pass, w, ps, &s.dequant)? {
+                if !qwen4_q8_qmv_nax(ctx, pass, &w.q_proj, &ps.hc.mixed, &ps.qg)? {
+                    project_mat(ctx, pass, &ps.hc.mixed, &w.q_proj, &ps.qg, &s.dequant)?;
+                }
+            } else {
+                project_stack_or_slices(
+                    ctx, pass, &ps.hc.mixed, &w.qkv_proj, &ps.stack,
+                    [(&w.q_proj, &ps.qg), (&w.k_proj, &ps.k_new), (&w.v_proj, &ps.v_new)],
+                    &s.dequant,
+                )?;
+            }
+            project_mat(
+                ctx,
+                pass,
+                &ps.hc.mixed,
+                &w.indexer.qk_proj,
+                &ps.idx_qk,
+                &s.dequant,
+            )?;
+        }
         pass.level_barrier(&[&ps.qg, &ps.k_new, &ps.v_new, &ps.idx_qk])?;
-        split_q_gate(ctx, pass, &ps.qg, &ps.q, &ps.gate)?;
-        rmsnorm_bf16(
-            ctx,
-            pass,
-            &ps.k_new,
-            &w.k_norm,
-            &ps.k_new,
-            eps,
-            self.config.norm_weight_bias(),
-            self.config.official_mlx_rounding(),
-        )?;
+        if source_prep {
+            qwen4_attention_prep(
+                ctx, pass, &ps.qg, &w.q_norm,
+                Qwen4AttentionOutput::Query { values: &ps.q, gate: &ps.gate },
+                nq, pos, rope, eps,
+            )?;
+            qwen4_attention_prep(
+                ctx, pass, &ps.k_new, &w.k_norm, Qwen4AttentionOutput::Key(&ps.k_new),
+                cfg.num_key_value_heads, pos, rope, eps,
+            )?;
+        } else {
+            split_q_gate(ctx, pass, &ps.qg, &ps.q, &ps.gate)?;
+            rmsnorm_bf16(
+                ctx,
+                pass,
+                &ps.k_new,
+                &w.k_norm,
+                &ps.k_new,
+                eps,
+                cfg.norm_weight_bias(),
+                cfg.official_mlx_rounding(),
+            )?;
+        }
         // Indexer: queries for this chunk, raw keys into the cache.
         qsa::qsa_prep_q_with_rounding(
             ctx,
@@ -4225,26 +4335,13 @@ impl Qwen4ExpModel {
         )?;
         qsa::qsa_scatter_keys(ctx, pass, &ps.idx_qk, idx_keys, idx.n_heads, pos)?;
         pass.level_barrier(&[&ps.q, &ps.gate, &ps.k_new, &ps.idx_q, idx_keys])?;
-        rmsnorm_bf16(
-            ctx,
-            pass,
-            &ps.q,
-            &w.q_norm,
-            &ps.q,
-            eps,
-            self.config.norm_weight_bias(),
-            self.config.official_mlx_rounding(),
-        )?;
-        rope_neox(
-            ctx,
-            pass,
-            &ps.k_new,
-            cfg.num_key_value_heads,
-            rot,
-            pos,
-            theta,
-            rope,
-        )?;
+        if !source_prep {
+            rmsnorm_bf16(
+                ctx, pass, &ps.q, &w.q_norm, &ps.q,
+                eps, cfg.norm_weight_bias(), cfg.official_mlx_rounding(),
+            )?;
+            rope_neox(ctx, pass, &ps.k_new, cfg.num_key_value_heads, rot, pos, theta, rope)?;
+        }
         // Block keys for every block this chunk completes.
         let ratio = idx.compress_ratio;
         match (pos.arg, at.block) {
@@ -4302,7 +4399,9 @@ impl Qwen4ExpModel {
             }
         }
         pass.level_barrier(&[&ps.q, &ps.k_new, blk_keys])?;
-        rope_neox(ctx, pass, &ps.q, nq, rot, pos, theta, rope)?;
+        if !source_prep {
+            rope_neox(ctx, pass, &ps.q, nq, rot, pos, theta, rope)?;
+        }
         scatter_kv(ctx, pass, k_cache, &ps.k_new, pos)?;
         scatter_kv(ctx, pass, v_cache, &ps.v_new, pos)?;
         pass.level_barrier(&[&ps.q, &k_cache.values, &v_cache.values])?;
@@ -4325,16 +4424,15 @@ impl Qwen4ExpModel {
             // Every query sees at most the budget: the selection is the whole
             // causal window, so the dense kernel is exact.
             let (k_dense, v_dense) = dense_kv(pos.max + m)?;
-            sdpa_prefill(
-                ctx,
-                pass,
-                &ps.q,
-                k_dense,
-                v_dense,
-                &ps.attn_o,
-                pos,
-                self.attn_scale,
-            )?;
+            if cfg.qwen4_moe() && m > 1 {
+                qwen4_dense_prefill(
+                    ctx, pass, &ps.q, k_dense, v_dense, &ps.attn_o, pos, self.attn_scale,
+                )?;
+            } else {
+                sdpa_prefill(
+                    ctx, pass, &ps.q, k_dense, v_dense, &ps.attn_o, pos, self.attn_scale,
+                )?;
+            }
         } else {
             // Rows whose causal window still fits the budget select every
             // visible block, so the dense kernel is exact for them: the
@@ -4437,10 +4535,135 @@ impl Qwen4ExpModel {
             &ps.attn_o,
             &ps.attn_gated,
             ps.moe.sigmoid_table.as_ref(),
-            self.config.official_mlx_rounding(),
+            self.source_attention_gate(),
         )?;
         pass.level_barrier(&[&ps.attn_gated])?;
+        if cfg.qwen4_moe() && m == 1 {
+            return qwen4_q8_qmv_rows(ctx, pass, &w.o_proj, &ps.attn_gated, &ps.branch_out);
+        }
+        if cfg.qwen4_moe()
+            && (qwen4_q8_qmv_nax(ctx, pass, &w.o_proj, &ps.attn_gated, &ps.branch_out)?
+                || qwen4_q8_qmm(ctx, pass, &w.o_proj, &ps.attn_gated, &ps.branch_out, &s.dequant)?)
+        {
+            return Ok(());
+        }
         project_mat(ctx, pass, &ps.attn_gated, &w.o_proj, &ps.branch_out, &s.dequant)
+    }
+
+    fn source_attention_gate(&self) -> bool {
+        self.config.official_mlx_rounding() || self.config.qwen4_moe()
+    }
+
+    fn source_attention_prep(&self, theta: f32) -> bool {
+        self.config.qwen4_moe() && theta == 10_000_000.0
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn attn_decode_sdpa(
+        &self,
+        ctx: &MetalContext,
+        pass: &ComputePass<'_>,
+        query: &Tensor,
+        key: &KvCache,
+        value: &KvCache,
+        output: &Tensor,
+        len: usize,
+        split_scratch: (&Tensor, &Tensor),
+    ) -> Result<()> {
+        if self.config.qwen4_moe()
+            && qwen4_dense_decode(ctx, pass, query, key, value, output, len, self.attn_scale)?
+        {
+            return Ok(());
+        }
+        sdpa_decode(ctx, pass, query, key, value, output, len, self.attn_scale, Some(split_scratch))
+    }
+
+    /// Each projected row keeps the same reduction as a singleton, including
+    /// when it is grouped with verification rows or independent slots.
+    fn source_decode_attention_projections(
+        &self,
+        ctx: &MetalContext,
+        pass: &ComputePass<'_>,
+        w: &AttnWeights,
+        ps: &PrefillScratch,
+    ) -> Result<()> {
+        let qkv = ps.stack.view(0, &[ps.m, w.qkv_proj.out_features()])?;
+        qwen4_q8_qmv_rows(ctx, pass, &w.qkv_proj, &ps.hc.mixed, &qkv)?;
+        qwen4_q8_qmv_rows(ctx, pass, &w.indexer.qk_proj, &ps.hc.mixed, &ps.idx_qk)?;
+        pass.level_barrier(&[&qkv, &ps.idx_qk])?;
+        split_cols_bf16(ctx, pass, &qkv, &[&ps.qg, &ps.k_new, &ps.v_new])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn attn_decode_query_prep(
+        &self, ctx: &MetalContext, pass: &ComputePass<'_>, input: &Tensor,
+        weight: &Tensor, query: &Tensor, gate: &Tensor, theta: f32, pos: usize, delta: i64,
+        source_prep: bool,
+    ) -> Result<()> {
+        let cfg = &self.config;
+        if source_prep {
+            qwen4_attention_prep(
+                ctx, pass, input, weight, Qwen4AttentionOutput::Query { values: query, gate },
+                cfg.num_attention_heads, pos, Rope::Delta(delta), cfg.rms_norm_eps,
+            )
+        } else {
+            q_norm_rope_split_decode_with_bias(
+                ctx, pass, input, weight, query, gate, cfg.rotary_dim(), pos, theta,
+                cfg.rms_norm_eps, delta, cfg.norm_weight_bias(), cfg.official_mlx_rounding(),
+            )
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn attn_decode_key_prep(
+        &self, ctx: &MetalContext, pass: &ComputePass<'_>, input: &Tensor,
+        weight: &Tensor, cache: &KvCache, theta: f32, pos: usize, delta: i64,
+        source_prep: bool,
+    ) -> Result<()> {
+        let cfg = &self.config;
+        if source_prep {
+            qwen4_attention_prep(
+                ctx, pass, input, weight, Qwen4AttentionOutput::KeyCache(&cache.values),
+                cfg.num_key_value_heads, pos, Rope::Delta(delta), cfg.rms_norm_eps,
+            )
+        } else {
+            k_norm_rope_scatter_decode_with_bias(
+                ctx, pass, input, weight, cache, cfg.rotary_dim(), pos, theta,
+                cfg.rms_norm_eps, delta, cfg.norm_weight_bias(), cfg.official_mlx_rounding(),
+            )
+        }
+    }
+
+    /// Project the two narrow K/V banks with the source kernel when its
+    /// dispatch is admitted. The trunk and draft prompt cache use both routes.
+    fn source_prefill_kv(
+        &self, ctx: &MetalContext, pass: &ComputePass<'_>, w: &AttnWeights,
+        ps: &PrefillScratch, scratch: &Tensor,
+    ) -> Result<bool> {
+        if !self.config.qwen4_moe() {
+            return Ok(false);
+        }
+        // On the M5, MLX dispatches packed affine QMV at widths 17–31.
+        if (17..=31).contains(&ps.m) && ctx.apple_gpu_family() == 10 {
+            qwen4_prefill_kv_qmv(ctx, pass, &w.k_proj, &ps.hc.mixed, &ps.k_new)?;
+            qwen4_prefill_kv_qmv(ctx, pass, &w.v_proj, &ps.hc.mixed, &ps.v_new)?;
+            return Ok(true);
+        }
+        if qwen4_q8_qmv_nax(ctx, pass, &w.k_proj, &ps.hc.mixed, &ps.k_new)? {
+            ensure!(
+                qwen4_q8_qmv_nax(ctx, pass, &w.v_proj, &ps.hc.mixed, &ps.v_new)?,
+                "Qwen4 key and value projections require the same NAX QMV route"
+            );
+            return Ok(true);
+        }
+        if qwen4_q8_qmm(ctx, pass, &w.k_proj, &ps.hc.mixed, &ps.k_new, scratch)? {
+            ensure!(
+                qwen4_q8_qmm(ctx, pass, &w.v_proj, &ps.hc.mixed, &ps.v_new, scratch)?,
+                "Qwen4 key and value projections require the same prefill route"
+            );
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     // --- draft head -----------------------------------------------------------
@@ -4589,6 +4812,7 @@ impl Qwen4ExpModel {
                 dequant: &s.dequant,
             },
             &ps.moe,
+            SharedExpertRows::Prompt,
         )?;
         pass.level_barrier(&[&ps.branch_out])?;
         hc_inject_bf16(
@@ -4642,18 +4866,7 @@ impl Qwen4ExpModel {
             .ok_or_else(|| anyhow::anyhow!("draft head without scratch"))?;
 
         // Per stream: fc_hidden(norm(stream)); shared: fc_embedding(norm(emb)).
-        rmsnorm_grouped_bf16(
-            ctx,
-            pass,
-            hidden,
-            &mtp.norm_hidden,
-            &ps.hc.hn,
-            h,
-            g,
-            eps,
-            self.config.norm_weight_bias(),
-            self.config.official_mlx_rounding(),
-        )?;
+        self.rmsnorm_grouped(ctx, pass, hidden, &mtp.norm_hidden, &ps.hc.hn)?;
         quant::gather_rows_quant(ctx, pass, &self.weights.embed_tokens, ids, &ps.x)?;
         if !overrides.is_empty() {
             pass.level_barrier(&[&ps.x])?;
@@ -4752,39 +4965,35 @@ impl Qwen4ExpModel {
             anyhow::bail!("draft head state is not attention")
         };
 
-        project_mat(ctx, pass, &ps.hc.mixed, &w.k_proj, &ps.k_new, &s.dequant)?;
-        project_mat(ctx, pass, &ps.hc.mixed, &w.v_proj, &ps.v_new, &s.dequant)?;
-        project_mat(
-            ctx,
-            pass,
-            &ps.hc.mixed,
-            &w.indexer.qk_proj,
-            &ps.idx_qk,
-            &s.dequant,
-        )?;
+        if cfg.qwen4_moe() && m == 1 {
+            qwen4_q8_qmv_rows(ctx, pass, &w.k_proj, &ps.hc.mixed, &ps.k_new)?;
+            qwen4_q8_qmv_rows(ctx, pass, &w.v_proj, &ps.hc.mixed, &ps.v_new)?;
+            qwen4_q8_qmv_rows(ctx, pass, &w.indexer.qk_proj, &ps.hc.mixed, &ps.idx_qk)?;
+        } else {
+            if !self.source_prefill_kv(ctx, pass, w, ps, &s.dequant)? {
+                project_mat(ctx, pass, &ps.hc.mixed, &w.k_proj, &ps.k_new, &s.dequant)?;
+                project_mat(ctx, pass, &ps.hc.mixed, &w.v_proj, &ps.v_new, &s.dequant)?;
+            }
+            project_mat(ctx, pass, &ps.hc.mixed, &w.indexer.qk_proj, &ps.idx_qk, &s.dequant)?;
+        }
         pass.level_barrier(&[&ps.k_new, &ps.v_new, &ps.idx_qk])?;
-        rmsnorm_bf16(
-            ctx,
-            pass,
-            &ps.k_new,
-            &w.k_norm,
-            &ps.k_new,
-            eps,
-            self.config.norm_weight_bias(),
-            self.config.official_mlx_rounding(),
-        )?;
+        let source_prep = self.source_attention_prep(theta);
+        if source_prep {
+            qwen4_attention_prep(
+                ctx, pass, &ps.k_new, &w.k_norm, Qwen4AttentionOutput::Key(&ps.k_new),
+                cfg.num_key_value_heads, pos, rope, eps,
+            )?;
+        } else {
+            rmsnorm_bf16(
+                ctx, pass, &ps.k_new, &w.k_norm, &ps.k_new,
+                eps, cfg.norm_weight_bias(), cfg.official_mlx_rounding(),
+            )?;
+        }
         qsa::qsa_scatter_keys(ctx, pass, &ps.idx_qk, idx_keys, idx.n_heads, pos)?;
         pass.level_barrier(&[&ps.k_new, idx_keys])?;
-        rope_neox(
-            ctx,
-            pass,
-            &ps.k_new,
-            cfg.num_key_value_heads,
-            rot,
-            pos,
-            theta,
-            rope,
-        )?;
+        if !source_prep {
+            rope_neox(ctx, pass, &ps.k_new, cfg.num_key_value_heads, rot, pos, theta, rope)?;
+        }
         // Block keys for every block this chunk completes.
         let ratio = idx.compress_ratio;
         let first_block = pos / ratio;
@@ -5095,7 +5304,7 @@ impl Qwen4ExpModel {
                 &self.weights.lm_head,
                 &s.hc.mixed,
                 &s.logits,
-                self.config.official_mlx_rounding(),
+                self.config.bf16_head_values(),
             )?;
             pass.level_barrier(&[&s.logits])?;
         }
@@ -5244,38 +5453,18 @@ impl Qwen4ExpModel {
     ) -> Result<()> {
         let cfg = &self.config;
         let ple = cfg.ple.as_ref().expect("PLE weights without PLE config");
-        let (h, g, eps) = (cfg.hidden_size, cfg.hc_count, cfg.rms_norm_eps);
+        let (h, g) = (cfg.hidden_size, cfg.hc_count);
         self.gather_ngram(ctx, pass, w, p, 1)?;
-        rmsnorm_grouped_bf16(
-            ctx,
-            pass,
-            &s.hyper,
-            &w.norm_query,
-            &p.query_n,
-            h,
-            g,
-            eps,
-            self.config.norm_weight_bias(),
-            self.config.official_mlx_rounding(),
-        )?;
+        self.rmsnorm_grouped(ctx, pass, &s.hyper, &w.norm_query, &p.query_n)?;
         pass.level_barrier(&[&p.emb, &p.query_n])?;
-        quant::gemv_quant(ctx, pass, &w.key_proj, &p.emb, &p.key)?;
-        quant::gemv_quant(ctx, pass, &w.value_proj, &p.emb, &p.value)?;
+        if !self.qwen4_ple_projections(ctx, pass, w, p, &s.dequant, true)? {
+            quant::gemv_quant(ctx, pass, &w.key_proj, &p.emb, &p.key)?;
+            quant::gemv_quant(ctx, pass, &w.value_proj, &p.emb, &p.value)?;
+        }
         pass.level_barrier(&[&p.key, &p.value])?;
-        rmsnorm_grouped_bf16(
-            ctx,
-            pass,
-            &p.key,
-            &w.norm_key,
-            &p.key_n,
-            h,
-            g,
-            eps,
-            self.config.norm_weight_bias(),
-            self.config.official_mlx_rounding(),
-        )?;
+        self.rmsnorm_grouped(ctx, pass, &p.key, &w.norm_key, &p.key_n)?;
         pass.level_barrier(&[&p.key_n])?;
-        ple::ple_gate_value_bf16_with_rounding(
+        ple::ple_gate_value_bf16_for_model(
             ctx,
             pass,
             &p.key_n,
@@ -5284,21 +5473,10 @@ impl Qwen4ExpModel {
             &p.gated,
             h,
             g,
-            self.config.official_mlx_rounding(),
+            self.ple_rounding(),
         )?;
         pass.level_barrier(&[&p.gated])?;
-        rmsnorm_grouped_bf16(
-            ctx,
-            pass,
-            &p.gated,
-            &w.norm_conv,
-            &p.gated_n,
-            h,
-            g,
-            eps,
-            self.config.norm_weight_bias(),
-            self.config.official_mlx_rounding(),
-        )?;
+        self.rmsnorm_grouped(ctx, pass, &p.gated, &w.norm_conv, &p.gated_n)?;
         pass.level_barrier(&[&p.gated_n])?;
         ple::ple_conv1d_step_with_rounding(
             ctx,
@@ -5309,13 +5487,192 @@ impl Qwen4ExpModel {
             &p.gated,
             &s.hyper,
             ple.ngram_size,
-            self.config.official_mlx_rounding(),
+            self.ple_rounding().round_pointwise(),
         )?;
         pass.level_barrier(&[&s.hyper, &pst.conv_windows[conv_slot]])
     }
 
     pub(super) fn gdn_round_conv(&self) -> bool {
         self.config.official_mlx_rounding() || self.config.qwen4_moe()
+    }
+
+    pub(super) fn gdn_qwen4_qmv(&self, w: &LinearWeights) -> bool {
+        self.config.qwen4_moe() && w.bits == 8 && w.group_size == 64
+    }
+
+    /// Cached, verifier, and shared-slot rows use the source singleton
+    /// reduction. An ordinary prompt uses the source prefill dispatch.
+    pub(super) fn qwen4_ple_projections(
+        &self,
+        ctx: &MetalContext,
+        pass: &ComputePass<'_>,
+        w: &PleWeights,
+        p: &PleScratch,
+        scratch: &Tensor,
+        independent_rows: bool,
+    ) -> Result<bool> {
+        if !self.config.qwen4_moe()
+            || [(&w.key_proj, 8192), (&w.value_proj, 2048)]
+                .iter()
+                .any(|(weight, width)| {
+                    weight.bits != 8
+                        || weight.group_size != 64
+                        || weight.in_features() != 2048
+                        || weight.out_features() != *width
+                })
+        {
+            return Ok(false);
+        }
+        if independent_rows || p.emb.shape()[0] == 1 {
+            qwen4_q8_qmv_rows(ctx, pass, &w.key_proj, &p.emb, &p.key)?;
+            qwen4_q8_qmv_rows(ctx, pass, &w.value_proj, &p.emb, &p.value)?;
+        } else {
+            Self::qwen4_prefill_projection(ctx, pass, &w.key_proj, &p.emb, &p.key, scratch)?;
+            pass.level_barrier(&[scratch])?;
+            Self::qwen4_prefill_projection(ctx, pass, &w.value_proj, &p.emb, &p.value, scratch)?;
+        }
+        Ok(true)
+    }
+
+    fn qwen4_prefill_projection(
+        ctx: &MetalContext,
+        pass: &ComputePass<'_>,
+        weights: &LinearWeights,
+        input: &Tensor,
+        output: &Tensor,
+        scratch: &Tensor,
+    ) -> Result<()> {
+        if qwen4_q8_prefill_wide_rows(ctx, pass, weights, input, output)?
+            || qwen4_q8_qmv_nax(ctx, pass, weights, input, output)?
+            || qwen4_q8_qmm(ctx, pass, weights, input, output, scratch)?
+        {
+            return Ok(());
+        }
+        project_mat(ctx, pass, input, weights, output, scratch)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn gdn_project_batched(
+        &self,
+        ctx: &MetalContext,
+        pass: &ComputePass<'_>,
+        w: &GdnWeights,
+        s: &Scratch,
+        ps: &PrefillScratch,
+        gate_a: &Tensor,
+        gate_b: &Tensor,
+        exact: bool,
+    ) -> Result<()> {
+        let source_qmv = self.gdn_qwen4_qmv(&w.in_proj);
+        let qkv_z_width = w.in_proj_qkv.out_features() + w.in_proj_z.out_features();
+        if exact {
+            let projected = ps.stack.view(0, &[ps.m, w.in_proj.out_features()])?;
+            if source_qmv {
+                qwen4_q8_qmv_rows(ctx, pass, &w.in_proj, &ps.hc.mixed, &projected)?;
+            } else {
+                project_mat_decode_exact(
+                    ctx,
+                    pass,
+                    &ps.hc.mixed,
+                    &w.in_proj,
+                    &projected,
+                )?;
+            }
+            pass.level_barrier(&[&projected])?;
+            split_cols_bf16(ctx, pass, &projected, &[&ps.qkv, &ps.z, gate_a, gate_b])?;
+        } else if source_qmv {
+            // The source keeps the A/B reductions invariant across prompt rows.
+            // Short QKV and Z use the same source schedule and can share a grid.
+            if skinny::dense_smallm_routes(ps.m) {
+                let weights = w.in_proj.view_rows(0, qkv_z_width)?;
+                let projected = ps.stack.view(0, &[ps.m, qkv_z_width])?;
+                Self::qwen4_prefill_projection(
+                    ctx,
+                    pass,
+                    &weights,
+                    &ps.hc.mixed,
+                    &projected,
+                    &s.dequant,
+                )?;
+                pass.level_barrier(&[&projected])?;
+                split_cols_bf16(ctx, pass, &projected, &[&ps.qkv, &ps.z])?;
+            } else {
+                project_mat(
+                    ctx,
+                    pass,
+                    &ps.hc.mixed,
+                    &w.in_proj_qkv,
+                    &ps.qkv,
+                    &s.dequant,
+                )?;
+                Self::qwen4_prefill_projection(
+                    ctx,
+                    pass,
+                    &w.in_proj_z,
+                    &ps.hc.mixed,
+                    &ps.z,
+                    &s.dequant,
+                )?;
+            }
+            qwen4_q8_qmv_rows(ctx, pass, &w.in_proj_a, &ps.hc.mixed, gate_a)?;
+            qwen4_q8_qmv_rows(ctx, pass, &w.in_proj_b, &ps.hc.mixed, gate_b)?;
+        } else {
+            project_stack_or_slices(
+                ctx,
+                pass,
+                &ps.hc.mixed,
+                &w.in_proj,
+                &ps.stack,
+                [
+                    (&w.in_proj_qkv, &ps.qkv),
+                    (&w.in_proj_z, &ps.z),
+                    (&w.in_proj_a, &ps.a),
+                    (&w.in_proj_b, &ps.b),
+                ],
+                &s.dequant,
+            )?;
+        }
+        pass.level_barrier(&[&ps.qkv, &ps.z, gate_a, gate_b])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn gdn_qwen4_recurrence(
+        &self,
+        ctx: &MetalContext,
+        pass: &ComputePass<'_>,
+        w: &GdnWeights,
+        inputs: GdnReplayRows<'_>,
+        state_in: &Tensor,
+        state_out: &Tensor,
+        raw: &Tensor,
+        z: &Tensor,
+        gated: &Tensor,
+        mid: Option<(usize, &Tensor)>,
+    ) -> Result<()> {
+        qwen4_gdn_scan(
+            ctx,
+            pass,
+            inputs,
+            &w.a_log,
+            &w.dt_bias,
+            state_in,
+            state_out,
+            raw,
+            self.gdn_scale,
+            self.config.linear_num_key_heads,
+            mid,
+        )?;
+        pass.level_barrier(&[raw, state_out])?;
+        qwen4_gdn_norm_rows(
+            ctx,
+            pass,
+            raw,
+            z,
+            &w.norm_w,
+            gated,
+            self.config.rms_norm_eps,
+            self.gdn_gate,
+        )
     }
 
     fn gdn_decode_branch(
@@ -5355,6 +5712,9 @@ impl Qwen4ExpModel {
                     &s.qkv_conv,
                 )?;
                 pass.level_barrier(&[&s.gdn_in, &s.qkv_conv, conv_window])?;
+            } else if self.gdn_qwen4_qmv(&w.in_proj) {
+                qwen4_q8_qmv_rows(ctx, pass, &w.in_proj, &s.hc.mixed, &s.gdn_in)?;
+                pass.level_barrier(&[&s.gdn_in])?;
             } else {
                 crate::kernels::official_q8_projection::gemv_gdn_decode(
                     ctx,
@@ -5394,32 +5754,60 @@ impl Qwen4ExpModel {
         } else {
             crate::metal::stage_profile::Phase::GdnRecurrenceNorm
         })?;
-        gdn_step_gated_fused(
-            ctx,
-            pass,
-            &s.qkv_conv,
-            &s.a,
-            &s.b,
-            &w.a_log,
-            &w.dt_bias,
-            gdn_state,
-            &s.z,
-            &w.norm_w,
-            &s.gdn_gated,
-            self.gdn_scale,
-            self.config.linear_num_key_heads,
-            self.config.rms_norm_eps,
-            self.gdn_gate,
-            self.config.official_mlx_rounding(),
-            gdn_layout,
-            &s.gdn_raw,
-        )?;
+        if self.config.qwen4_moe() {
+            ensure!(
+                gdn_layout == GdnStateLayout::KeyValue,
+                "released Qwen4 GDN layout"
+            );
+            self.gdn_qwen4_recurrence(
+                ctx,
+                pass,
+                w,
+                GdnReplayRows { qkv: &s.qkv_conv, a: &s.a, b: &s.b },
+                gdn_state,
+                gdn_state,
+                &s.gdn_raw,
+                &s.z,
+                &s.gdn_gated,
+                None,
+            )?;
+        } else {
+            gdn_step_gated_fused(
+                ctx,
+                pass,
+                &s.qkv_conv,
+                &s.a,
+                &s.b,
+                &w.a_log,
+                &w.dt_bias,
+                gdn_state,
+                &s.z,
+                &w.norm_w,
+                &s.gdn_gated,
+                self.gdn_scale,
+                self.config.linear_num_key_heads,
+                self.config.rms_norm_eps,
+                self.gdn_gate,
+                self.config.official_mlx_rounding(),
+                gdn_layout,
+                &s.gdn_raw,
+            )?;
+        }
         pass.level_barrier(&[&s.gdn_gated, gdn_state])?;
         self.trace_stage(ctx, pass, layer_index, "gdn_gated", &s.gdn_gated, 1)?;
         if crate::ablate::on(crate::ablate::Group::GdnProj) {
             return Ok(());
         }
         pass.profile_stage(crate::metal::stage_profile::Phase::GdnOutProjection)?;
+        if self.gdn_qwen4_qmv(&w.out_proj) {
+            return qwen4_q8_qmv_rows(
+                ctx,
+                pass,
+                &w.out_proj,
+                &s.gdn_gated,
+                &s.branch_out,
+            );
+        }
         crate::kernels::official_q8_projection::gemv_gdn_decode(
             ctx,
             pass,
@@ -5461,37 +5849,33 @@ impl Qwen4ExpModel {
         if crate::ablate::on(crate::ablate::Group::Attn) {
             return Ok(());
         }
-        quant::gemv_quant(ctx, pass, &w.qkv_proj, &s.hc.mixed, &s.attn_qkv)?;
-        quant::gemv_quant(ctx, pass, &w.indexer.qk_proj, &s.hc.mixed, &s.idx_qk)?;
+        let project = if cfg.qwen4_moe() { qwen4_q8_qmv_rows } else { quant::gemv_quant };
+        project(ctx, pass, &w.qkv_proj, &s.hc.mixed, &s.attn_qkv)?;
+        project(ctx, pass, &w.indexer.qk_proj, &s.hc.mixed, &s.idx_qk)?;
         pass.level_barrier(&[&s.attn_qkv, &s.idx_qk])?;
-        q_norm_rope_split_decode_with_bias(
+        let source_prep = self.source_attention_prep(theta) && k_cache.scales.is_none();
+        self.attn_decode_query_prep(
             ctx,
             pass,
             &s.qg,
             &w.q_norm,
             &s.q,
             &s.gate,
-            rot,
-            pos,
             theta,
-            eps,
+            pos,
             rope_delta,
-            self.config.norm_weight_bias(),
-            self.config.official_mlx_rounding(),
+            source_prep,
         )?;
-        k_norm_rope_scatter_decode_with_bias(
+        self.attn_decode_key_prep(
             ctx,
             pass,
             &s.k_new,
             &w.k_norm,
             k_cache,
-            rot,
-            pos,
             theta,
-            eps,
+            pos,
             rope_delta,
-            self.config.norm_weight_bias(),
-            self.config.official_mlx_rounding(),
+            source_prep,
         )?;
         scatter_kv(ctx, pass, v_cache, &s.v_new, pos)?;
         qsa::qsa_prep_q_with_rounding(
@@ -5542,7 +5926,7 @@ impl Qwen4ExpModel {
         }
 
         if len <= idx.dense_limit() {
-            sdpa_decode(
+            self.attn_decode_sdpa(
                 ctx,
                 pass,
                 &s.q,
@@ -5550,8 +5934,7 @@ impl Qwen4ExpModel {
                 v_cache,
                 &s.attn_o,
                 len,
-                self.attn_scale,
-                Some((&s.sdpa_partials, &s.sdpa_stats)),
+                (&s.sdpa_partials, &s.sdpa_stats),
             )?;
         } else {
             let nb = qsa::visible_blocks(pos, idx.compress_ratio);
@@ -5605,10 +5988,10 @@ impl Qwen4ExpModel {
             &s.attn_o,
             &s.attn_gated,
             s.moe.sigmoid_table.as_ref(),
-            self.config.official_mlx_rounding(),
+            self.source_attention_gate(),
         )?;
         pass.level_barrier(&[&s.attn_gated])?;
-        quant::gemv_quant(ctx, pass, &w.o_proj, &s.attn_gated, &s.branch_out)
+        project(ctx, pass, &w.o_proj, &s.attn_gated, &s.branch_out)
     }
 }
 

@@ -16,7 +16,7 @@ use crate::kernels::{
     sample::{CHAIN_ARGMAX_TINY, SamplingParams, argmax_chain_f32},
 };
 use crate::metal::{BlitCopy, EncodedPass, MetalContext};
-use crate::moe_ffn::{prefix_rows, project_mat};
+use crate::moe_ffn::{prefix_rows, project_lm_logits};
 use crate::tensor::Tensor;
 
 /// Readouts for a pending token and its proposed successors. Consumed by
@@ -287,13 +287,14 @@ impl Qwen4ExpModel {
             &[],
         )?;
         self.hc_read_batched(ctx, &pass, &mtp.mixer, hyper, s, &ps)?;
-        project_mat(
+        project_lm_logits(
             ctx,
             &pass,
             &ps.hc.mixed,
             mtp.head(&self.weights.lm_head),
             &logits,
             &s.dequant,
+            self.config.qwen4_moe(),
         )?;
         pass.level_barrier(&[&logits])?;
         s.sync.signal_done(&pass)?;
@@ -428,13 +429,14 @@ impl Qwen4ExpModel {
                 &[],
             )?;
             self.hc_read_batched(ctx, &pass, &mtp.mixer, hyper, s, &ps)?;
-            project_mat(
+            project_lm_logits(
                 ctx,
                 &pass,
                 &ps.hc.mixed,
                 mtp.head(&self.weights.lm_head),
                 &logits,
                 &s.dequant,
+                self.config.qwen4_moe(),
             )?;
             pass.level_barrier(&[&logits])?;
             argmax_chain_f32(

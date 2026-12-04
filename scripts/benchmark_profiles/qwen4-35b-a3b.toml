@@ -2,7 +2,8 @@
 schema = "stark-benchmark-profile-v1"
 key = "qwen4-35b-a3b"
 title = "Qwen4-35B-A3B MLX oQ4e MTP"
-# Matched token rendering, drafting, and natural-text quality must be qualified.
+# oQ4e-MTP passed the natural-text quality gate. Matched server rendering
+# and drafting qualification for the reference arm remain open.
 status = "draft"
 
 [source]

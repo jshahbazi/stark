@@ -695,6 +695,56 @@ mod tests {
     }
 
     #[test]
+    fn million_token_qwen4_admission_accounts_for_bf16_and_the_draft_cache() {
+        let mut cfg = geometry();
+        cfg.num_hidden_layers = 40;
+        cfg.layer_types = (0..cfg.num_hidden_layers)
+            .map(|layer| {
+                if layer % 4 == 3 { LayerType::FullAttention } else { LayerType::LinearAttention }
+            })
+            .collect();
+        cfg.num_attention_heads = 16;
+        cfg.num_key_value_heads = 2;
+        cfg.head_dim = 256;
+        let context = cfg.max_position_embeddings;
+
+        // Eleven attention sites including the loaded draft. Each has K and
+        // V plus the raw and four-token block indexer key stores.
+        let bf16 = cache_bytes(&cfg, KvFormat::Bf16, true, context).unwrap();
+        let q8 = cache_bytes(&cfg, KvFormat::Q8, true, context).unwrap();
+        assert_eq!(bf16, 26_048 * context);
+        assert_eq!(q8, 15_488 * context);
+        assert_eq!(
+            bf16 - cache_bytes(&cfg, KvFormat::Bf16, false, context).unwrap(),
+            2_368 * context
+        );
+        assert_eq!(4 * (bf16 - q8), 42_240 * context);
+
+        let cold = |format| request_inventory(&cfg, format, true, 2048, context, 4096).unwrap();
+        let incremental = |format| {
+            additional_request_memory(
+                &cfg,
+                format,
+                true,
+                2048,
+                context,
+                4096,
+                ResidentAllocations {
+                    scratch_capacity: 256,
+                    prefill_rows: 0,
+                    prefill_capacity: 0,
+                },
+            )
+            .unwrap()
+        };
+        let (bf16_peak, bf16_largest_buffer) = cold(KvFormat::Bf16);
+        assert_eq!(bf16_largest_buffer, 1024 * context);
+        assert!(bf16_peak >= 2 * bf16 && bf16_peak > cold(KvFormat::Q8).0);
+        assert!(incremental(KvFormat::Bf16) >= bf16);
+        assert!(incremental(KvFormat::Bf16) > incremental(KvFormat::Q8));
+    }
+
+    #[test]
     fn incremental_request_admission_does_not_recharge_retained_state() {
         let cfg = geometry();
         let retained = additional_request_memory(

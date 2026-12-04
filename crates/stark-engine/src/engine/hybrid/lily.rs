@@ -13,10 +13,7 @@ use std::{collections::VecDeque, path::Path, sync::Arc, time::Instant};
 
 use stark_lily_core::{
     engine::{DecodeStateApi, Draw, ScratchApi, SnapshotApi, VisionMode},
-    kernels::{
-        attention::{KvFormat, MAX_SEQ},
-        sample::SamplingParams,
-    },
+    kernels::{attention::MAX_SEQ, sample::SamplingParams},
     metal::{EncodedPass, MetalContext, PendingPass, gpu_busy_ns, stage_profile},
     qwen4exp::{
         DecodeState, HostVerification, ImageEmbeds, ImageSpan, NgramStorage, Qwen4ExpModel, Scratch, VisionInput,
@@ -361,13 +358,8 @@ impl LilyModel {
         if vocab_size == 0 || vocab_size > 1_000_000 || max_context == 0 || max_context > MAX_SEQ {
             return Err(Error::Invalid("mixed precision model geometry"));
         }
-        // Match the pinned upstream fast path explicitly; do not depend on
-        // an upstream default when qualifying this mixed-precision policy.
-        model.set_kv_format(if model.config.official_mlx_rounding() {
-            KvFormat::Q8Affine64
-        } else {
-            KvFormat::Q8
-        });
+        // Set the artifact policy before allocating lane state and scratch.
+        model.set_kv_format(model.default_worker_kv_format());
         model.set_mtp_enabled(false).map_err(|_| Error::Invalid("MTP initialization failed"))?;
         let state = model
             .new_state(&context, initial_capacity)

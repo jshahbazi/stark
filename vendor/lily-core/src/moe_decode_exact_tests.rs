@@ -40,6 +40,88 @@ fn weights(
 
 #[test]
 #[ignore = "requires a physical Apple Silicon Metal device"]
+fn qwen4_gather_widens_inputs_before_affine_bias_sum() -> Result<()> {
+    let ctx = MetalContext::new()?;
+    let affine_ones = |n: usize, k: usize| -> Result<QuantWeights> {
+        let groups = n * k / 64;
+        Ok(QuantWeights {
+            codes: Tensor::zeros(&ctx, &[n, k / 8], DType::U32)?,
+            scales: Tensor::zeros(&ctx, &[n, k / 64], DType::BF16)?,
+            biases: Tensor::from_f32_as_bf16(&ctx, &vec![1.0; groups], &[n, k / 64])?,
+            bits: 4,
+            group_size: 64,
+        })
+    };
+    // Rounding 256 + 1 to BF16 before subtracting 256 loses a unit.
+    let first = [256.0, 1.0, -256.0, 1.0].repeat(512);
+    let second = [512.0, 1.0, -512.0, 3.0].repeat(512);
+    let x = Tensor::from_f32_as_bf16(&ctx, &[first, second].concat(), &[2, 2048])?;
+    let gu = affine_ones(512, 2048)?;
+    let down = affine_ones(2048, 512)?;
+    let ids = Tensor::zeros(&ctx, &[2, 8], DType::U32)?;
+    let scores = Tensor::from_bytes(
+        &ctx,
+        bytemuck::cast_slice(&[0.125f32; 16]),
+        &[2, 8],
+        DType::F32,
+    )?;
+    let act = Tensor::zeros(&ctx, &[16, 512], DType::BF16)?;
+    let shared = Tensor::zeros(&ctx, &[2, 2048], DType::BF16)?;
+    let gate = Tensor::zeros(&ctx, &[2], DType::BF16)?;
+    let out = Tensor::zeros(&ctx, &[2, 2048], DType::BF16)?;
+    let pass = ctx.begin()?;
+    moe::qwen4_gather_gate_up(&ctx, &pass, &gu, &gu, 512, &x, &ids, &act)?;
+    pass.level_barrier(&[&act])?;
+    moe::qwen4_gather_down(
+        &ctx, &pass, &down, 2048, &act, &ids, &scores, &shared, &gate, &out,
+    )?;
+    pass.commit_wait()?;
+    let actual = out.to_f32()?;
+    for (row, sum) in actual.chunks_exact(2048).zip([1024.0f32, 2048.0]) {
+        ensure!(
+            row.iter().all(|&value| value == 512.0 * sum * sum),
+            "Q4 affine bias reduction"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a physical Apple Silicon Metal device"]
+fn qwen4_expert_swiglu_matches_stock_sigmoid_table() -> Result<()> {
+    let ctx = MetalContext::new()?;
+    let width = 65536;
+    let gates: Vec<_> = (0..=u16::MAX)
+        .map(|bits| half::bf16::from_bits(bits).to_f32())
+        .map(|value| if value.is_finite() { value } else { 0.0 })
+        .collect();
+    let up = Tensor::from_f32_as_bf16(&ctx, &vec![0.875; width], &[1, width])?;
+    let gu = Tensor::zeros(&ctx, &[1, 2 * width], DType::BF16)?;
+    let gate = gu.view(0, &[1, width])?;
+    let ref_gate = Tensor::from_f32_as_bf16(&ctx, &gates, &[1, width])?;
+    gate.write_bytes(ref_gate.raw_bytes())?;
+    gu.view(width, &[1, width])?.write_bytes(up.raw_bytes())?;
+    let table = moe::official_moe_sigmoid_table(&ctx)?;
+    let stock = Tensor::zeros(&ctx, &[1, width], DType::BF16)?;
+    let candidate = Tensor::zeros(&ctx, &[1, width], DType::BF16)?;
+    let pass = ctx.begin()?;
+    moe::official_moe_silu_mul(&ctx, &pass, &gate, &up, &table, &stock)?;
+    moe::qwen4_moe_silu_mul(
+        &ctx,
+        &pass,
+        moe::Qwen4SwiGluInput::Stacked(&gu),
+        &candidate,
+    )?;
+    pass.commit_wait()?;
+    ensure!(
+        candidate.raw_bytes() == stock.raw_bytes(),
+        "Qwen4 SwiGLU changed BF16 operation boundaries"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a physical Apple Silicon Metal device"]
 fn decode_exact_moe_rows_match_ordinary_bytes() -> Result<()> {
     let ctx = MetalContext::new()?;
     let mut seed = 0x39f2_17c1;

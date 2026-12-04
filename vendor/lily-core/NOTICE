@@ -26,6 +26,9 @@ Lily reads MLX’s affine 4-bit weight format ({codes, scales, biases}, group-wi
 - `src/kernels/metal/quant.metal`: MLX `quantized.h`; Copyright © 2023–2024 Apple Inc.
 - `src/kernels/metal/official_head.metal`: MLX `quantized.h`, affine QMV fast helper and BF16 output-value conversion; Copyright © 2023–2024 Apple Inc.
 - `src/kernels/metal/official_q8_gdn_decode.metal`: MLX `quantized.h`, affine Q8 QMV helper and loop expressions; Copyright © 2023–2024 Apple Inc.
+- `src/kernels/metal/qwen4_q8_kv_wide.metal`: MLX v0.32.5 affine QMV-wide reduction order in `quantized.h`; Copyright © 2023–2024 Apple Inc.
+- `src/kernels/metal/qwen4_attention_prep.metal`: MLX v0.32.5 row reduction and reciprocal square root in `reduction/reduce_row.h` and `unary_ops.h`; Copyright © 2023–2024 Apple Inc.
+- `src/kernels/metal/qwen4_dense_decode.metal`: MLX v0.32.5 singleton `sdpa_vector` in `sdpa_vector.h`; Copyright © 2024 Apple Inc.
 - `src/kernels/metal/moe.metal`: MLX `quantized.h` and MLX-LM `qwen3_next.py`, `switch_layers.py`; Copyright © 2023–2024 Apple Inc. and Copyright © 2025 Apple Inc.
 - `src/kernels/metal/gdn.metal`: MLX-LM `gated_delta.py`.
 
@@ -80,6 +83,36 @@ under the MIT license retained in LICENSE.mlx and the new shader sources.
 The official attention output-gate lookup/product adapts MLX-Serve
 046b647686419df06c6c7132fb1d15d76185c3e5, Copyright (c) 2026 David Dalcu,
 under LICENSE.mlx-serve; it reuses the qualified native MoE sigmoid table.
+
+Third-party attribution: MLX-VLM Qwen4 attention
+================================================
+
+src/kernels/metal/qwen4_dense_prefill.metal adapts the indexed prefill
+reduction from MLX-VLM revision bb224121e7f5a88ba727635a2f1ae7a4a9b0ccb1,
+mlx_vlm/models/qwen4_exp/qsa_kernel.py. Stark specializes the reduction
+for the case where all causal blocks are visible.
+
+MIT License
+
+Copyright © 2025 Prince Canuma
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 
 Official MLX-Serve two-dispatch HC read and WR1 pair
@@ -146,3 +179,13 @@ the same pinned PyTorch contraction/softmax schedules and SLEEF expf_u10
 source lineage. The SLEEF copyright, LICENSE.sleef and ATTRIBUTION.sleef
 above also apply to those exponential helpers; the distribution manifest
 records the PyTorch BSD and embedded GGML MIT notices for the reductions.
+
+Released Qwen4 Q8 NAX projections
+=================================
+
+src/kernels/metal/qwen4_q8_qmm.metal and qwen4_q8_qmv_nax.metal adapt the
+staged affine projection, affine vector batching and NAX tile arithmetic
+from MLX v0.32.5, quantized_nax.h and steel/gemm/nax.h, Copyright © 2023-2024,
+2025 Apple Inc. LICENSE.mlx retains the MIT notice. Stark specializes
+dequantization to BF16 Q8/G64 and supplies native workspace bindings and a
+separate F32 reduction for QMM partitions.

@@ -94,6 +94,37 @@ pub fn rmsnorm_grouped_bf16_with_rounding(
     )
 }
 
+/// Grouped delta-gain normalization for the admitted Qwen4 H2048 graph.
+pub(crate) fn qwen4_rmsnorm_grouped_bf16(
+    ctx: &MetalContext,
+    pass: &ComputePass<'_>,
+    input: &Tensor,
+    gain: &Tensor,
+    output: &Tensor,
+    groups: usize,
+    eps: f32,
+) -> Result<()> {
+    ensure!(groups == 4, "Qwen4 grouped RMS geometry");
+    let width = 2048 * groups;
+    let rows = bf16_rows(input, width, "Qwen4 grouped norm input")?;
+    ensure!(
+        gain.numel() == width
+            && gain.dtype() == DType::BF16
+            && output.numel() == input.numel()
+            && output.dtype() == DType::BF16
+            && [input, gain, output].iter().all(|t| t.binding().1.is_multiple_of(8)),
+        "Qwen4 grouped RMS tensors"
+    );
+    let pipeline =
+        ctx.pipeline("qwen4_rmsnorm_grouped_bf16", OFFICIAL_SOURCE, MslVersion::V3_1)?;
+    pass.dispatch_at(
+        &pipeline,
+        &[input.binding(), gain.binding(), output.binding()],
+        &[&u32_bytes(groups), &eps.to_ne_bytes()],
+        Grid::Threadgroups { groups: (rows * groups, 1, 1), threadgroup: (512, 1, 1) },
+    )
+}
+
 /// `out = silu(x * inv_scale)`.
 pub fn silu_scaled_bf16(
     ctx: &MetalContext,

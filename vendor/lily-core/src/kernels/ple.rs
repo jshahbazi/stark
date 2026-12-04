@@ -13,8 +13,22 @@ use crate::weights::QuantWeights;
 const SOURCE: &str = include_str!("metal/ple.metal");
 const OFFICIAL_SOURCE: &str = include_str!("metal/official_ple.metal");
 const TG: usize = 256;
+const QWEN4_GATE_THREADS: usize = 512;
 /// Largest conv context `(kernel - 1) * dilation` the register window holds.
 pub const PLE_MAX_CONTEXT: usize = 16;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PleRounding {
+    Unrounded,
+    ExternalMlx,
+    Qwen4,
+}
+
+impl PleRounding {
+    pub(crate) fn round_pointwise(self) -> bool {
+        self != Self::Unrounded
+    }
+}
 
 /// `out[m, j*K..]` = dequantized table row `ids[m, j]` (Q4, any group size
 /// dividing the row width).
@@ -88,6 +102,25 @@ pub fn ple_gate_value_bf16_with_rounding(
     groups: usize,
     official_mlx: bool,
 ) -> Result<()> {
+    let rounding =
+        if official_mlx { PleRounding::ExternalMlx } else { PleRounding::Unrounded };
+    ple_gate_value_bf16_for_model(
+        ctx, pass, key, query, value, gated, h, groups, rounding,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ple_gate_value_bf16_for_model(
+    ctx: &MetalContext,
+    pass: &ComputePass<'_>,
+    key: &Tensor,
+    query: &Tensor,
+    value: &Tensor,
+    gated: &Tensor,
+    h: usize,
+    groups: usize,
+    rounding: PleRounding,
+) -> Result<()> {
     let wide = groups * h;
     ensure!(
         key.numel().is_multiple_of(wide) && key.numel() > 0,
@@ -105,18 +138,26 @@ pub fn ple_gate_value_bf16_with_rounding(
             "{name} must be BF16 [{len}]"
         );
     }
-    let inv_sqrt_h = 1.0 / (h as f32).sqrt();
-    let (name, source) = if official_mlx {
-        ("ple_gate_value_bf16_mlx", OFFICIAL_SOURCE)
-    } else {
-        ("ple_gate_value_bf16", SOURCE)
+    let sqrt_h = (h as f32).sqrt();
+    let (name, source, threads, scale) = match rounding {
+        PleRounding::Unrounded => ("ple_gate_value_bf16", SOURCE, TG, 1.0 / sqrt_h),
+        PleRounding::ExternalMlx => {
+            ("ple_gate_value_bf16_mlx", OFFICIAL_SOURCE, TG, 1.0 / sqrt_h)
+        }
+        PleRounding::Qwen4 => {
+            ensure!(h == QWEN4_GATE_THREADS * 4, "Qwen4 PLE gate requires H=2048");
+            ("qwen4_ple_gate_value_bf16", OFFICIAL_SOURCE, QWEN4_GATE_THREADS, sqrt_h)
+        }
     };
     let pipeline = ctx.pipeline(name, source, MslVersion::V3_1)?;
     pass.dispatch_at(
         &pipeline,
         &[key.binding(), query.binding(), value.binding(), gated.binding()],
-        &[&u32_bytes(h), &u32_bytes(groups), &inv_sqrt_h.to_ne_bytes()],
-        Grid::Threadgroups { groups: (rows * groups, 1, 1), threadgroup: (TG, 1, 1) },
+        &[&u32_bytes(h), &u32_bytes(groups), &scale.to_ne_bytes()],
+        Grid::Threadgroups {
+            groups: (rows * groups, 1, 1),
+            threadgroup: (threads, 1, 1),
+        },
     )
 }
 
@@ -193,6 +234,7 @@ pub(crate) fn ple_conv1d_prefill_capture(
     base: &Tensor,
     hyper: &Tensor,
     dilation: usize,
+    round_pointwise: bool,
     capture_after: usize,
     snapshot: &Tensor,
 ) -> Result<()> {
@@ -206,7 +248,7 @@ pub(crate) fn ple_conv1d_prefill_capture(
         base,
         hyper,
         dilation,
-        false,
+        round_pointwise,
         Some((capture_after, snapshot)),
     )
 }
@@ -250,8 +292,7 @@ fn ple_conv1d_prefill_with_checkpoint(
     if let Some((after, snapshot)) = checkpoint {
         let snapshot_buf = snapshot.buffer();
         ensure!(
-            !official_mlx
-                && after > 0
+            after > 0
                 && after < m
                 && snapshot.shape() == [c, s]
                 && snapshot.dtype() == DType::BF16
@@ -269,11 +310,12 @@ fn ple_conv1d_prefill_with_checkpoint(
         );
     }
     if let Some((after, snapshot)) = checkpoint {
-        let pipeline = ctx.pipeline(
-            "stark_ple_conv1d_prefill_bf16_capture",
-            SOURCE,
-            MslVersion::V3_1,
-        )?;
+        let (name, source) = if official_mlx {
+            ("ple_conv1d_prefill_bf16_mlx_capture", OFFICIAL_SOURCE)
+        } else {
+            ("stark_ple_conv1d_prefill_bf16_capture", SOURCE)
+        };
+        let pipeline = ctx.pipeline(name, source, MslVersion::V3_1)?;
         pass.dispatch_at(
             &pipeline,
             &[
