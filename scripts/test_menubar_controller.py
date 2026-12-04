@@ -1418,6 +1418,26 @@ extension EngineController {
                       inventory.groups[0].name == repository.split(separator: "/").last.map(String.init) else { return false }
             }
             return true
+        case "qwen4-title-and-quantization":
+            let savedName = "qwen4-35b-a3b-oq4e-mtp"
+            var display = modelDisplay("repo:mlx-community/Qwen4-35B-A3B-oQ4e-mtp", name: "Qwen4-35B-A3B")
+            display["family_id"] = "qwen4_moe"
+            display["quantization"] = "oQ4e MLX affine 4/6/8-bit"
+            let local = variant("qwen4-local", name: savedName, display: display)
+            let catalog = variant("qwen4-catalog", name: "Qwen4-35B-A3B oQ4e MTP", display: display)
+            let other = variant("fixture-model", name: "Other", display: modelDisplay())
+            engine.models = [local, catalog, other]
+            engine.selectedID = other.id; engine.loadedID = local.id
+            let inventory = ModelsInventory(models: engine.models, loadedID: engine.loadedID, registry: nil)
+            guard let row = inventory.runningGroup?.models.first(where: { $0.id == local.id }),
+                  row.displayName == "Qwen4-35B-A3B", row.variantLabel == "oQ4e", row.name == savedName,
+                  row.quantization == "oQ4e MLX affine 4/6/8-bit", catalog.displayName == "Qwen4-35B-A3B",
+                  engine.headerModel?.displayName == row.displayName, engine.headerModelSubtitle == row.variantLabel
+            else { return false }
+            engine.loadedID = ""; engine.selectedID = local.id
+            guard engine.headerModel?.id == local.id, engine.headerModelSubtitle == "oQ4e" else { return false }
+            engine.loadedID = other.id
+            return engine.headerModel?.id == other.id && engine.headerModelSubtitle == nil
         case "models-display-malformed":
             let mutations: [(String, Any)] = [
                 ("schema_version", 2), ("schema_version", true), ("group_id", ""),
@@ -3634,6 +3654,9 @@ class ControllerLifecycleTests(unittest.TestCase):
 
     def test_installed_model_display_accepts_native_families(self):
         self.exercise("models-display-native-families")
+
+    def test_qwen4_title_and_quantization_are_separate_for_installed_and_running_models(self):
+        self.exercise("qwen4-title-and-quantization")
 
     def test_tool_labels_distinguish_protocol_support_and_never_grant_live_capabilities(
         self,

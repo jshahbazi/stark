@@ -1450,6 +1450,8 @@ def test_qwen4_catalog_pins_the_vision_and_mtp_pack(monkeypatch):
     report = catalog.family_catalog(QWEN4_FAMILY_ID, limit=1)
     (item,) = report["items"]
     assert report["next_offset"] is None
+    assert item["name"] == "Qwen4-35B-A3B"
+    assert item["quantization"] == "oQ4e MLX affine 4/6/8-bit"
     assert item["repo"] == "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
     assert item["revision"] == "1818a053e7a73515b84be7661dd628c4db7e375f"
     assert item["artifact_modes"] == ["vision-language"]

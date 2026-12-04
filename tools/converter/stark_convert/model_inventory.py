@@ -17,6 +17,7 @@ from .hybrid_prepare import prepared_identity
 from .hybrid_vision import prepared_image_identity
 from .model_support import normalize_architecture
 from .native_catalog import QWEN4_FAMILY_ID
+from .qwen4_oq4e import METADATA_SOURCE as QWEN4_METADATA_SOURCE
 from .streaming import authorize_source_path
 from .vision_runtime import VISION_MODEL_TYPES
 
@@ -513,15 +514,17 @@ def model_display(model):
     hybrid = prepared_identity(root)
     if hybrid is not None:
         repo = hybrid["repo"]
+        qwen4 = hybrid["architecture"] == QWEN4_FAMILY_ID
+        model_repo = QWEN4_METADATA_SOURCE["repo"] if qwen4 else repo
         result.update(
             group_id="repo:" + repo if repo else "model:" + model["id"],
-            group_name=repo.split("/")[-1] if repo else model["name"],
+            group_name=model_repo.rsplit("/", 1)[-1] if model_repo else model["name"],
             family_id=hybrid["architecture"],
             quantization=hybrid["quantization"],
             weight_bytes=hybrid["weight_bytes"],
             source_revision=hybrid["revision"],
         )
-        if hybrid["architecture"] == QWEN4_FAMILY_ID or prepared_image_identity(root) is not None:
+        if qwen4 or prepared_image_identity(root) is not None:
             result["artifact_mode"] = "vision-language"
         return result
     try:

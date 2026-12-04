@@ -8,6 +8,8 @@ import pytest
 
 from stark_convert import qwen4_oq4e
 from stark_convert._build_metadata import _signature
+from stark_convert.desktop import api_model_id
+from stark_convert.model_inventory import model_display
 from stark_convert.streaming import (
     ConversionError,
     ConversionPlan,
@@ -138,6 +140,13 @@ def test_qwen4_preparation_checks_pins_and_retries_atomic_failure(tmp_path, monk
         artifact = qwen4_oq4e.prepare(source, output, tokenizer_dir=official)
     assert artifact["weights_source"] == qwen4_oq4e.WEIGHTS_SOURCE
     assert prepared_identity(output, verify_payload=True)["weight_bytes"] == artifact["weight_bytes"]
+
+    installed = {"id": "saved-qwen4", "name": qwen4_oq4e.CHOICE, "path": str(output), "source": f"local:{output}"}
+    display = model_display(installed)
+    assert display["group_name"] == "Qwen4-35B-A3B"
+    assert display["quantization"] == "oQ4e MLX affine 4/6/8-bit"
+    assert display["group_id"] == "repo:" + qwen4_oq4e.WEIGHTS_SOURCE["repo"]
+    assert api_model_id(installed) == "qwen4-35b-a3b-oq4e-mtp"
 
     prepared_shard = output / "model.safetensors"
     original = prepared_shard.read_bytes()

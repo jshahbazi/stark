@@ -222,6 +222,18 @@ struct InstalledModelDisplay: Equatable {
     let upstreamRepo: String?
     let toolSupport: ModelToolSupport
 
+    var variantLabel: String? {
+        if familyID == "qwen4_moe" {
+            return quantization?.split(separator: " ", maxSplits: 1).first.map(String.init)
+        }
+        switch quantization?.components(separatedBy: " (").first {
+        case "Lily q4-xl": return "Lily q4"
+        case "MLX mixed 4/8-bit": return "MLX"
+        case "MLX-Serve mixed 4/8-bit": return "MLX-Serve"
+        default: return nil
+        }
+    }
+
     var repositoryURL: URL? {
         let grouped = groupID.hasPrefix("repo:") ? String(groupID.dropFirst(5)) : nil
         guard let repository = grouped.flatMap({ Self.validRepository($0) ? $0 : nil }) ?? upstreamRepo else { return nil }
@@ -1260,6 +1272,9 @@ final class ModelManagementState: ObservableObject {
 
 struct ModelsInventory {
     static func readableName(_ savedName: String, display: InstalledModelDisplay?) -> String {
+        if let display, display.familyID == "qwen4_moe", display.repositoryURL != nil {
+            return display.groupName
+        }
         let generatedSuffix = "-[0-9a-f]{8,40}$"
         let generated = savedName.range(of: generatedSuffix, options: .regularExpression) != nil
         let savedBase = savedName.replacingOccurrences(of: generatedSuffix, with: "", options: .regularExpression)
@@ -1303,6 +1318,7 @@ struct ModelsInventory {
         let isRunning: Bool
         let isAvailable: Bool
         let quantization: String?
+        let variantLabel: String?
         let weightBytes: Int64?
         let sourceRevision: String?
         let removal: InstalledModelRemoval?
@@ -1310,16 +1326,6 @@ struct ModelsInventory {
         let sourceName: String
         let repositoryURL: URL?
         let toolSupport: ModelToolSupport
-
-        var variantLabel: String? {
-            // Native preparation supplies these labels independently of the saved name.
-            switch quantization?.components(separatedBy: " (").first {
-            case "Lily q4-xl": return "Lily q4"
-            case "MLX mixed 4/8-bit": return "MLX"
-            case "MLX-Serve mixed 4/8-bit": return "MLX-Serve"
-            default: return nil
-            }
-        }
 
         var detailLabels: [String] {
             [quantization,
@@ -1356,7 +1362,8 @@ struct ModelsInventory {
             Model(id: model.id, name: model.name, displayName: model.displayName,
                   isRunning: !loadedID.isEmpty && model.id == loadedID,
                   isAvailable: model.isAvailable,
-                  quantization: model.display?.quantization, weightBytes: model.display?.weightBytes,
+                  quantization: model.display?.quantization, variantLabel: model.display?.variantLabel,
+                  weightBytes: model.display?.weightBytes,
                   sourceRevision: model.display?.sourceRevision, removal: model.removal, artifactMode: model.artifactMode,
                   sourceName: model.display?.groupID ?? model.apiID, repositoryURL: model.display?.repositoryURL,
                   toolSupport: model.display?.toolSupport ?? .unchecked)
@@ -1838,6 +1845,11 @@ final class EngineController: ObservableObject {
     }
     var activeModel: InstalledModel? { models.first { $0.id == loadedID } }
     var activeName: String { activeModel?.name ?? "No model running" }
+    var headerModel: InstalledModel? { activeModel ?? startableModel }
+    var headerModelSubtitle: String? {
+        guard let display = headerModel?.display, display.familyID == "qwen4_moe" else { return nil }
+        return display.variantLabel
+    }
     var unavailableStartableModel: InstalledModel? {
         guard state == "idle", loadedID.isEmpty, let model = startableModel, !model.isAvailable else { return nil }
         return model
@@ -3455,9 +3467,15 @@ struct ModelMetricsView: View {
 struct RunningModelLabel: View {
     @ObservedObject var engine: EngineController
     var body: some View {
-        Text(engine.activeModel?.displayName ?? engine.startableModel?.displayName ?? engine.activeName)
-            .lineLimit(1).truncationMode(.middle)
-            .help(engine.activeVersionDetails)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(engine.headerModel?.displayName ?? engine.activeName)
+                .lineLimit(1).truncationMode(.middle)
+            if let subtitle = engine.headerModelSubtitle {
+                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .help(engine.activeVersionDetails)
     }
 }
 

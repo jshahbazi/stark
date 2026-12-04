@@ -132,7 +132,7 @@ def catalog_item(choice: str = CHOICE) -> dict:
     elif choice == INKLING_CHOICE:
         name = "Inkling 2 Mini"
     elif choice == QWEN4_CHOICE:
-        name = "Qwen4-35B-A3B oQ4e MTP"
+        name = source["metadata_repo"].rsplit("/", 1)[-1]
     else:
         raise ValueError("unknown native catalog choice")
     return {
