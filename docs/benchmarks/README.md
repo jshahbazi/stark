@@ -28,7 +28,7 @@ engine diagnostic) and is not a standard result. Reports dated before
 
 ## Current result
 
-- [Qwen4 on the Sushi fixed-corpus benchmark](2026-12-04-qwen4-sushi-fixed-corpus.md) measures Stark on seeded code and natural prose with zero, two and three drafts, alongside Sushi's published results.
+- [Qwen4 on the Sushi fixed-corpus benchmark](2026-12-04-qwen4-sushi-fixed-corpus.md) measures Stark on seeded code and natural prose with zero, two, three and four drafts, alongside Sushi's published results.
 
 - [Qwen4 oQ4e versus Lily Q4-XL](2026-12-04-qwen4-lily.md) compares image-loaded prefill and decode on the same release worker and natural token sequences. Worker diagnostic, 2026-12-04.
 

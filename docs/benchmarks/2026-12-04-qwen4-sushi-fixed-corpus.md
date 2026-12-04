@@ -1,5 +1,7 @@
 # Qwen4 oQ4e-MTP on the Sushi release benchmark
 
+The first build offered up to three drafts. The [four-draft follow-up](#20261204-qwen4-sushi-02) measures the build that defaults to two.
+
 ## 20261204-QWEN4-SUSHI-01
 
 Stark ran the existing Sushi fixed-corpus benchmark on an Apple M5 Max with 128 GiB, macOS 26.7.2 (25G332). The worker ran one text stream, with the BF16 vision tower and MTP weights resident. The readiness response reported zero drafts by default, two recommended and three maximum. The Qwen4 artifact passed its source-bound quality gate on the same release code, matching MLX on 733/733 confident predictions and 959/960 overall. [Quality and release identities](../model-experiments/2026-12-04-qwen4-mlx-agreement.md)
@@ -91,3 +93,59 @@ uv run --project tools/converter --locked --python 3.13.13 python \
 The harness SHA-256 is `25bf5c035d639795938d35f25d3bdb701edd2d01cb380b5c79b80103af220e2c`. For the serial controls use `--depths default,off`. For the short-code control use `--arms code --rungs 4k --tokens 64 --depths off,2,3`. The Stark tokenizer's 4K code ID digest was `bd974cdcd6e71cc27aec0e4c5a2819151bed2b92601f538cd790714d6d9cdaad`, and the 4K prose ID digest was `ecee5e079536214f3a3847a31e185d41e2b71ebb08aa750ea061a904af701166`.
 
 For the full ladder use `--rungs 4k,8k,16k,32k,64k,128k --depths 2` with both corpora. The complete set of four Stark runs produced 93 valid timed samples, with no EOS truncation or differing greedy output digest for the same prompt and output cap. The upper rungs qualify throughput and repeatability on this workload. The natural-text agreement test covers prompts from 10 to 160 tokens.
+
+## 20261204-QWEN4-SUSHI-02
+
+This run tests the same prepared artifact, both fixtures and the same image-loaded M5 Max configuration. The updated worker advertises two drafts as its fixed text default and recommendation, and accepts up to four per request. Four proposals and the pending token share a five-row verifier pass. The first worker, used for the bounded comparison, had SHA-256 `b0b8bf00add4f2b9206314327a3ff130d94e50c8c8d71402fde9c5322960ca01`. The benchmark checks the acknowledged depth, output length and token digest in every sample. For a depth-four sample, more proposals than three times the number of rounds proves at least one round exercised all four.
+
+On the short 4K/64 code workload, decode measured 108.47 tok/s with drafting off, 161.77 with the request default, 162.39 with two explicit drafts, 146.03 with three and 149.73 with four, using Sushi’s throughput convention. Two drafts accepted 39 of 47 proposals per sample. Three accepted 41 of 65, and four accepted 44 of 74. All 15 requests matched the historical serial output digest and reached the token cap. Receipt SHA-256 `f1192822646a4268a4dc0c1411a84427c88a10f2168006638dacaed1f2b199f4`.
+
+### Bounded comparison and default selection
+
+On the bounded ladder, all 60 requests matched their historical serial controls and reached their token caps. The omitted setting and explicit two produced identical output digests and identical draft, verification and acceptance counts in every cell. Their timings illustrate the run-to-run spread. All 12 four-draft samples exercised four proposals in at least one round. The table gives median decode in tok/s. For reproduction, use the first attempt’s command with `--depths off,default,2,3,4`. Receipt SHA-256 `7ece645c93646e18caadbc3497dcf47e385a4df1fe08893a53304f134c9b2e3a`.
+
+| Context and output | Off | Default (2) | 2 | 3 | 4 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4K code, 512 tokens | 105.91 | 147.29 | 155.11 | 146.43 | 131.99 |
+| 8K code, 512 tokens | 98.14 | 150.35 | 155.42 | 152.07 | 129.04 |
+| 4K prose, 128 tokens | 106.27 | 111.79 | 110.97 | 93.39 | 80.24 |
+| 8K prose, 128 tokens | 105.18 | 144.09 | 145.58 | 121.04 | 101.94 |
+
+At 8K prose, all three explicit depths accepted 213 tokens over 168 rounds across the three samples. Raising the depth from two to four increased proposals from 327 to 648 and verifier time from 12.11 to 16.23 ms per round.
+
+### Worker and serving checks
+
+The worker and host code are at `9a56b1455`. An omitted request selected the fixed two-draft policy. All four shared-weight slots matched serial greedy output at depths zero, default, three and four. Four simultaneous HTTP requests and a queued fifth matched their serial controls. Two distinct image requests passed, image generation used zero drafts, and a cancelled lane recovered without disturbing its peers. The primary text cache restored 4,096 tokens when switching between two and four because their prefill state is compatible. Switching drafting off or serving an image cleared reuse. A seeded depth-four continuation after prefix restoration matched fresh generation. Aggregate receipt SHA-256 `d92bc1cdfff7f79d9253b4613c238a54d6debaadef2c832c2e24c7c9da5b2ce2`.
+
+The source-bound natural-text comparison ran again with the release readout helper built from the updated engine, SHA-256 `f1c7a4929e408fa94c88dc6c6ccb120c53aa143353837b5ccdad59ede02b4aed`. It matched MLX on all 733 confident predictions and 959 of 960 overall, including all 768 cached decode predictions. This gate measures serial target arithmetic. The fixed-corpus and serving tests separately check speculative outputs against serial generation. MLX comparison receipt SHA-256 `59ed51b93e4933c7e92261587904567dcc3ab4e403c2136f3999abd0c6255e99`.
+
+The initial five-row fusion for Q4 vocabulary readout failed its physical Metal fixture. All 640 values at five rows by 128 outputs differed from the single-row operation. The final implementation uses the established single-row Q4 readout for a five-row batch. The prepared oQ4e target vocabulary head uses widened Q8 and passed its independent five-row check.
+
+The final worker at `959d265ef` had SHA-256 `033195b55802665fbf0bedfac85eb64666783bbbde9511830476e01711b0fb89`. On the real image-loaded artifact, 56,865,280 target F32 values matched serial execution bit for bit across 125 batched verifier readouts, 49 after rollback and 55 singleton readouts. Five draft-head readouts agreed on top-1 while 441,671 of 1,241,600 underlying F32 values differed, with a maximum absolute difference of 0.125. The final physical fixtures reproduced all 7,695 Q4 and 6,825 Q8 output values and passed attention and shared-expert comparisons. All nine request-memory tests passed. Artifact rollback receipt SHA-256 `233a0c578e368cd27afac8d7a2fb69bd26b02de65fb9ad817f34db1c1eee1947`, component receipt `4f9ab952db18b42a533fb5b388d8164a514e3dbe96a064b11fb1addbbfa115eb`.
+
+After final timing, the shipping binary repeated the image, shared-slot, prefix and HTTP checks, including all 16 direct slot/depth combinations. Their output digests and cache outcomes matched the first build. The matching source-built release readout helper, SHA-256 `fd49bfc615d45fda6978023f4dfedc38c00202e609b2ecae4ebb563624e8c1f0`, again matched MLX on 148/148 confident prefill predictions and 585/585 confident cached decode predictions, 959/960 overall. Final lifecycle receipt SHA-256 `82dd17a1505a12604584dbf8fc177b4b4bed22b0380449dfe2bfc23796545134`, final MLX receipt `94c1888cf901df6d3ae69e0067983e53147d94c52c91e9b04124a12c744bcf4d`.
+
+### Final release timings
+
+Repeating the short 4K/64 code comparison on the final worker gave 108.72 tok/s with drafting off, 163.05 by default, 162.07 with two explicit drafts, 148.09 with three and 151.70 with four. All 15 samples reached 64 tokens, matched the historical serial digest and reported the same proposal and acceptance counts as the bounded build. Receipt SHA-256 `0dd6a098f5e4ddc160cdc0001098398c91ddb2ccb67022b57469e88257f41aef`.
+
+All three depths then ran the full 4K–128K ladder on the final worker. The table reports tok/s. Prefill uses newly processed tokens and wall time through the first token on arrival at the rung. Decode is the median of three capped samples using Sushi’s numerator. Code generated 512 tokens and prose generated 128 at every rung.
+
+| Corpus | Context | Prefill 2 | Prefill 3 | Prefill 4 | Decode 2 | Decode 3 | Decode 4 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Code | 4K | 3,150 | 2,361 | 2,627 | 158.59 | 135.69 | 127.66 |
+| Code | 8K | 2,652 | 2,491 | 2,691 | 146.99 | 140.32 | 125.44 |
+| Code | 16K | 2,512 | 2,571 | 2,708 | 143.42 | 127.10 | 118.42 |
+| Code | 32K | 2,834 | 2,761 | 2,865 | 147.62 | 136.26 | 121.79 |
+| Code | 64K | 2,619 | 2,691 | 2,795 | 144.42 | 134.86 | 118.72 |
+| Code | 128K | 2,310 | 2,597 | 2,663 | 131.06 | 119.41 | 106.37 |
+| Prose | 4K | 2,513 | 2,743 | 2,678 | 112.29 | 95.38 | 80.93 |
+| Prose | 8K | 2,691 | 2,781 | 2,752 | 145.21 | 120.87 | 103.76 |
+| Prose | 16K | 2,787 | 2,825 | 2,821 | 114.29 | 95.84 | 81.61 |
+| Prose | 32K | 2,870 | 2,942 | 2,905 | 101.19 | 85.77 | 72.83 |
+| Prose | 64K | 2,807 | 2,836 | 2,798 | 101.40 | 85.01 | 72.26 |
+| Prose | 128K | 2,712 | 2,663 | 2,696 | 100.57 | 83.74 | 71.56 |
+
+Two drafts gave the fastest median decode in all 12 cells, 4.8–20.1% faster than three and 17.2–40.5% faster than four. The 4K and 8K arrivals processed the entire prompt. Larger arrivals processed 12,288 new tokens each and restored 118,784 at 128K. Prefill has one arrival per depth per rung. Each depth ran as one block, in order two, three, four per corpus. The host remained on AC, with nominal thermal state at the start and fair at the end. Run-to-run variation limits the precision of the speed margins.
+
+All 108 timed requests and 66 intermediate one-token requests passed. All 36 four-draft timed samples exercised four proposals in a round. At each prompt and cap, all three depth settings matched the earlier qualified two-draft output digest. Full-ladder receipt SHA-256 `341d9e88948529ed87b9683561aed64b61fce6735ff84ed718b203861c7830f4`. To reproduce, use `--rungs 4k,8k,16k,32k,64k,128k --depths 2,3,4 --arms code,prose --tokens 512` on the final worker. Fixed-corpus harness SHA-256 `ca46934607c527cfe2070c06ad0bf1fe41f12d7b1c148a91237f5ecf1cec71f1`.
