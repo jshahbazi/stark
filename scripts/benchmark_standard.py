@@ -2569,6 +2569,7 @@ def burst(
     warmups=1,
     repeats=3,
     first=0,
+    native_decode_metric=True,
 ) -> None:
     """The published 16-user protocol: drafting explicitly off on every request."""
     prompts = burst_prompts(width)
@@ -2584,14 +2585,14 @@ def burst(
             result["input_utf8_sha256"] = text_digest(prompts[slot])
             return result
 
-        before = native_metrics(port)
+        before = native_metrics(port, native_decode_metric=native_decode_metric)
         with ThreadPoolExecutor(max_workers=width) as executor:
             futures = [executor.submit(one, slot) for slot in range(width)]
             gate.wait()
             start = time.perf_counter()
             requests = [future.result() for future in futures]
             wall = time.perf_counter() - start
-        after = native_metrics(port)
+        after = native_metrics(port, native_decode_metric=native_decode_metric)
         total = sum(item["generated_tokens"] for item in requests)
         valid = all(
             item["generated_tokens"] == cap
@@ -2615,8 +2616,11 @@ def burst(
                 ),
                 "native_prefill_request_seconds_sum": after[PREFILL_METRIC]
                 - before[PREFILL_METRIC],
-                "native_decode_request_seconds_sum": after[DECODE_METRIC]
-                - before[DECODE_METRIC],
+                "native_decode_request_seconds_sum": (
+                    after[DECODE_METRIC] - before[DECODE_METRIC]
+                    if native_decode_metric
+                    else None
+                ),
                 "requests": requests,
             },
         )
@@ -3998,7 +4002,11 @@ def run_matrix(
                     arm,
                     "prefill",
                     run_dir / arm.name,
-                    lambda port, model_id, receipts, first=repeat: exact_prefill(
+                    lambda port,
+                    model_id,
+                    receipts,
+                    first=repeat,
+                    native_decode_metric=ENGINES[arm.engine].native_decode_metric: exact_prefill(
                         port,
                         model_id,
                         receipts,
@@ -4006,7 +4014,7 @@ def run_matrix(
                         repeats=trials,
                         corpus=corpus,
                         first=first if blocks else 0,
-                        native_decode_metric=ENGINES[arm.engine].native_decode_metric,
+                        native_decode_metric=native_decode_metric,
                     ),
                 )
             else:
@@ -4014,13 +4022,18 @@ def run_matrix(
                     arm,
                     "burst",
                     run_dir / arm.name,
-                    lambda port, model_id, receipts, first=repeat: burst(
+                    lambda port,
+                    model_id,
+                    receipts,
+                    first=repeat,
+                    native_decode_metric=ENGINES[arm.engine].native_decode_metric: burst(
                         port,
                         model_id,
                         receipts,
                         warmups=config.warmups,
                         repeats=trials,
                         first=first if blocks else 0,
+                        native_decode_metric=native_decode_metric,
                     ),
                 )
         manifest["status"] = "partial" if failed else "complete"

@@ -2311,3 +2311,46 @@ def test_exact_prefill_without_native_decode_metric_keeps_real_prefill_rates(
     assert row["client_prompt_tok_s"] == bench.EXACT_PREFILL_TOKENS / 0.5
     assert row["native_decode_s"] is None
     assert decode_metric_options == [False, False]
+
+
+def test_burst_without_native_decode_metric_keeps_prefill_and_wall_rate(
+    monkeypatch, tmp_path
+):
+    native_values = iter((10.0, 12.0))
+    decode_metric_options = []
+
+    def metrics(_port, *, native_decode_metric):
+        decode_metric_options.append(native_decode_metric)
+        return {bench.PREFILL_METRIC: next(native_values)}
+
+    monkeypatch.setattr(bench, "native_metrics", metrics)
+    monkeypatch.setattr(
+        bench,
+        "completion",
+        lambda *_args: {
+            "prompt_tokens": 9,
+            "generated_tokens": 3,
+            "cached_tokens": 0,
+            "finish_reason": "length",
+        },
+    )
+    receipts = bench.Receipts(tmp_path)
+
+    bench.burst(
+        1234,
+        "fixture-model",
+        receipts,
+        width=1,
+        cap=3,
+        warmups=0,
+        repeats=1,
+        native_decode_metric=False,
+    )
+
+    row = bench.read_jsonl(tmp_path / "burst.jsonl")[0]
+    assert row["valid"] is True
+    assert row["native_prefill_request_seconds_sum"] == 2.0
+    assert row["native_decode_request_seconds_sum"] is None
+    assert row["wall_s"] > 0
+    assert row["aggregate_tok_s"] == 3 / row["wall_s"]
+    assert decode_metric_options == [False, False]
