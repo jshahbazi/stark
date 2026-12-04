@@ -1,11 +1,14 @@
 # Shared generation slots
 
-Stark Desktop requests four text generation slots for one loaded model. Each
+Stark Desktop requests up to 16 text generation slots for the prepared
+Qwen4-35B-A3B oQ4e-MTP artifact and four for other supported models. Each
 slot admits one active request. The backend advertises the slots it can
 initialize within the current budget. The Desktop queues other requests in
 arrival order. The 600-second queue deadline is separate from the active
 request's 300-second inactivity watchdog. Check `worker_slots` and
-`running_requests` in `/v1/health` for a live load. Set `STARK_GENERATION_SLOTS=1` to request the serial path.
+`running_requests` in `/v1/health` for a live load. When Qwen4 batching is
+available, `qwen4_batch_rows` reports its fitted width. Set
+`STARK_GENERATION_SLOTS=1` to request the serial path.
 [API limits and queueing](LOCAL_API.md#limits-queueing-and-cancellation)
 
 New text generation support requires four slots by default on a qualified
@@ -32,7 +35,7 @@ The backend owns residency, synchronization and memory admission:
 | Native language and vision-language decoders | Shared loaded decoder. Each request reserves its own KV, recurrent state and workspace against live headroom. Preserve model context policy. | Qwen3 4B MLX4 kept its 40,960-token ceiling and matched solo outputs under overlap. Qwen3.5 0.8B BF16 Vision matched concurrent text and a queued image with MTP off. [GEN-SERVE-01](model-experiments/2026-11-27-shared-generation-slots.md) |
 | Flint and Ripple | Share the mapped weights, reserve their residency once, and fit independent request graphs and caches. | CPU isolation tests and a Metal build passed. Real Metal checkpoint qualification remains open. [GEN-SERVE-01](model-experiments/2026-11-27-shared-generation-slots.md) |
 | Lily | One committed Metal weight residency and one paged n-gram table. Each slot owns its queue, context, KV, recurrent state, scratch and draft controls. Retire auxiliary growth after the request. | Retained-vision Q4-XL kept its 262,144-token ceiling and matched four 16K and 27K responses to solo. Median solo decode held at 88.96 and 88.94 tok/s before and after. [GEN-SERVE-02](model-experiments/2026-11-27-lily-shared-generation-slots.md) |
-| Qwen4-35B-A3B oQ4e-MTP | Shares Lily's weight residency, with Qwen4 geometry and the retained vision tower on the primary. | Four default lanes matched serial text controls on M5 Max 128 GB. An image waited for exclusive access and a cancelled lane recovered. Each lane also generated at explicit 4K and 8K windows. On the shipping worker all 18 solo prefill, decode and whole-request timing comparisons passed with a 5% bound. [Solo timing](model-experiments/2026-12-04-qwen4-four-slot-solo-timing.md) · [QWEN4-02 and QWEN4-06](model-experiments/2026-12-03-qwen4-35b-a3b.md) |
+| Qwen4-35B-A3B oQ4e-MTP | Up to 16 lanes share the resident weights and one batched decoder. Each owns its KV and recurrent state. The first four reserve a cold prefill allowance at startup. Further lanes reserve their initial state, then fit each request against live headroom. The primary keeps the vision tower. | Overlapping greedy text can share a decode step at any eligible prompt length. A solo chat keeps two drafts by default. The older four-slot build also passed all 18 paired solo timing checks. [Desktop qualification](model-experiments/2026-12-04-qwen4-desktop-batching.md) · [Four-slot solo timing](model-experiments/2026-12-04-qwen4-four-slot-solo-timing.md) |
 
 Keep images and Playground on the primary. Images wait for active text
 requests to drain. Only the primary can retain a prefix across requests.

@@ -1,5 +1,6 @@
 # Model change and experiment ledger
 
+- [20261204-QWEN4-DESKTOP-01 through -03 · Concurrent Qwen4 decode in Desktop](2026-12-04-qwen4-desktop-batching.md) records the public chat controls, fitted native widths, memory admission and request lifecycle checks.
 - [20261204-QWEN4-BURST-03 · Qwen4 sixteen-row decode](../benchmarks/2026-12-04-qwen4-standard.md#qwen4-sixteen-row-decode) tests a single decode step across all 16 burst requests against the archived four-row, four-slot and serial controls.
 - [20261204-QWEN4-BURST-02 · Qwen4 cross-request batched decode](../benchmarks/2026-12-04-qwen4-standard.md#qwen4-four-row-decode) measures four requests per model step on the same burst, with exact full-output checks against both Stark controls.
 

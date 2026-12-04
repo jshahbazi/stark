@@ -206,3 +206,7 @@ Commit `bb98afb77` contains the measured worker and runner sources. Follow the f
 | Scored release worker | `547fc09e4449886b359c5ce83edf867cf219b5bc647e77fb287b4284cd1598c0` |
 | Burst runner | `48a3b3b9f721db0bdae653dab23908e513ab96cd41b45ee7e6ab9b5c81b3c0fa` |
 | Sorted input/output token-digest pairs | `38630b33706f9bf3e2982b2889e6957d5847aee250b7057918ce87844eca0c8b` |
+
+### Desktop default follow-up
+
+The normal Desktop lanes with live 16-row decode delivered **321.1 aggregate tok/s** on the matched raw 16 × 300 burst. The previous four-slot Stark path delivered 134.0 and the archived same-weight MLX-VLM comparison delivered 365.7. All 48 measured raw outputs matched serial Stark. On the public chat endpoint with its ordinary template and draft defaults, the new scheduler reached 276.7 tok/s versus 162.3 on the previous build. Both comparisons use client wall time. [Desktop timings, actual widths and correctness](../model-experiments/2026-12-04-qwen4-desktop-batching.md)

@@ -1,5 +1,7 @@
 # Qwen3.8-Flash-Next and Lily speed results
 
+On the released oQ4e-MTP weights, the Desktop scheduler advanced all 16 chat streams together with just 69–85 input tokens apiece. The normal chat endpoint delivered 276.7 aggregate tok/s, up from 162.3 with four independent lanes. Both used the implicit draft policy, with two drafts retained in solo chat. [Production Desktop validation](2026-12-04-qwen4-desktop-batching.md)
+
 Widening Qwen4 oQ4e-MTP decode to 16 requests per model step raised median end-to-end throughput from 232.1 to 307.9 tok/s on the same 16 × 300 HTTP burst. MLX-VLM measured 365.7. Each of the three Stark bursts completed exactly 299 sixteen-row forwards, and all 48 complete outputs matched three Stark controls. This qualifies the experimental fixed-width worker for this workload. [16-row HTTP burst](../benchmarks/2026-12-04-qwen4-standard.md#qwen4-sixteen-row-decode)
 
 On Qwen4 oQ4e-MTP, an opt-in four-row decode worker raised aggregate throughput on the 16 × 300 burst from 134.0 tok/s for four independent Stark slots to 232.1 tok/s. The archived MLX-VLM run with up to 16 sequences measured 365.7. All 48 measured completions matched both Stark controls on the same input IDs, with 1,196 genuine four-row decode steps per trial. Desktop integration and other request shapes remain unqualified. [Four-row HTTP burst](../benchmarks/2026-12-04-qwen4-standard.md#qwen4-four-row-decode)
