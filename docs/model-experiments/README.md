@@ -1,5 +1,7 @@
 # Model change and experiment ledger
 
+- [20261204-QWEN4-SUSHI-01 · Qwen4 on the Sushi release workload](../benchmarks/2026-12-04-qwen4-sushi-fixed-corpus.md) records the code and prose timing, draft-depth controls and direct Sushi compatibility check.
+
 - [20261204-QWEN4-02 · Qwen4 natural-text agreement with MLX](2026-12-04-qwen4-mlx-agreement.md) records the oQ4e-MTP pass at 733/733 confident predictions, rejected intermediate builds, four-slot isolation and prefix restoration.
 
 - [20261204-QWEN4-01 · Qwen4 oQ4e and Lily Q4-XL on the same worker](../benchmarks/2026-12-04-qwen4-lily.md) compares fresh-prompt prefill and decode with both vision towers resident.

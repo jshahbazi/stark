@@ -28,6 +28,8 @@ engine diagnostic) and is not a standard result. Reports dated before
 
 ## Current result
 
+- [Qwen4 on the Sushi fixed-corpus benchmark](2026-12-04-qwen4-sushi-fixed-corpus.md) measures Stark on seeded code and natural prose with zero, two and three drafts, alongside Sushi's published results.
+
 - [Qwen4 oQ4e versus Lily Q4-XL](2026-12-04-qwen4-lily.md) compares image-loaded prefill and decode on the same release worker and natural token sequences. Worker diagnostic, 2026-12-04.
 
 **Lily Q4-XL grouped expert diagnostics (2026-12-02).** SQ4 improved isolated prefill in one load order. Direct SQ4 decode, both SQ4-prefill/packed-decode hybrids, two packed tile changes, and INT8 activations on stock Q4 all failed to justify adopting a new path. The 4K stage sample and the conditions for reopening an attempt are in the [dated benchmark record](2026-12-02-lily-sq4-and-int8-prefill.md). These are native diagnostics.
