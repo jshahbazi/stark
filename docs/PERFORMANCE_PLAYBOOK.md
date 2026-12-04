@@ -831,6 +831,8 @@ The three-block Qwen4 standard run measured 3,052 versus 2,343 client prefill to
 
 To measure shared-slot throughput, route the burst through Desktop’s FIFO and record overlapping streamed text from distinct native lanes. Record the waiting queue limit separately from the active slot count. On oQ4e-MTP, four active lanes delivered 134.0 aggregate tok/s on 16 × 300 tokens. The single-lane gateway delivered 107.8 and MLX-VLM with up to 16 batched sequences delivered 365.7. [Qwen4 four-slot burst](benchmarks/2026-12-04-qwen4-standard.md#qwen4-four-slot-burst)
 
+For cross-request decode batching, count completed model forwards by the number of distinct request states they advance. Verify each full output against the independent decode path. The Qwen4 experiment completed 1,196 four-row forwards plus 16 first-token draws from prefill per 4,800-token burst. The opt-in worker delivered 232.1 aggregate tok/s with all 48 measured outputs exact. This experiment used live HTTP streaming, image weights resident and drafting off. [Four-row Qwen4 results](benchmarks/2026-12-04-qwen4-standard.md#qwen4-four-row-decode)
+
 1. Count per token: command submissions, waits, uploads, bytes read back. Get to one submission and one completion per token before anything else.
 2. Settle the precision policy against a reference, and record which pack and per-tensor widths are being run.
 3. Time the sampler on a real readout for each sampling mode.

@@ -126,3 +126,45 @@ The overlap column sums intervals in which all four distinct native workers emit
 The run used one excluded warmup (141.4 aggregate tokens/s) followed by three measured bursts on the same loaded worker. The original standard benchmark warmed a fresh server for each measured block. The four-slot run held the exclusive scoring lock on the same M5 Max, with AC at 94 W, Low Power Mode off, zero sleeps and nominal to fair thermal state. SHA-256 of the private result `runtime/qwen4-production-slot-burst-033195b-final.json` is `44d58d133540445b4bce7aa1e1fc72400283f1355d1619a77f2181b94d61c751`. The slot wrapper SHA-256 is `f056e74ad6c2e5bef6792b66c86a5b3408557e920a2b96f84c0675260a281427`. It used the standard continuation harness recorded above.
 
 Two preliminary warmups yielded no valid timing. The measurement wrapper required a cache counter that the three cache-disabled auxiliary workers omit. The second attempt traced all 12 missing counters to those workers. The corrected wrapper accepts an absent counter only on a worker that advertised caching disabled. The HTTP client still requires zero cached input tokens on every request.
+
+<a id="qwen4-four-row-decode"></a>
+
+## 20261204-QWEN4-BURST-02 · Batched decode across four requests
+
+**Stark delivered 232.1 aggregate tokens/s with four requests in each decode step.** That is 73.2% above the four independent Stark slots and 63.5% of the archived MLX-VLM rate. Median time to finish all 16 requests fell from 35.82 to 20.68 seconds. All 48 measured completions matched both Stark controls token for token.
+
+| Server configuration | Aggregate tokens/s, median (range) | Burst wall seconds, median (range) |
+| --- | ---: | ---: |
+| Stark, experimental four-row decode | 232.1 (224.4–236.9) | 20.68 (20.26–21.39) |
+| Stark Desktop, four independent slots, archived | 134.0 (126.4–141.9) | 35.82 (33.83–37.98) |
+| MLX-VLM, up to 16 batched sequences, archived | 365.7 (332.3–370.6) | 13.13 (12.95–14.44) |
+
+This experiment tests whether one model forward can advance four independent requests faster than four separate decode loops on the same oQ4e-MTP weights. The workload is the 16-request burst above. Each request has a 300-token cap, uses greedy sampling with drafting off, and starts with zero cached input. A correctness pass requires the complete token-ID sequence for each request to match the archived Stark output for its exact prompt. The MLX-VLM reference supplies the independent throughput comparison.
+
+| Measured burst | Aggregate tokens/s | Wall seconds | Completed four-row decode steps | Exact 300-token outputs |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 236.9 | 20.26 | 1,196 | 16/16 |
+| 2 | 232.1 | 20.68 | 1,196 | 16/16 |
+| 3 | 224.4 | 21.39 | 1,196 | 16/16 |
+
+The standard raw-text HTTP client released all 16 requests together. The experiment's loopback gateway tokenized each prompt inside the timed window and sent the 16 arrivals to one opt-in worker. The worker prefills each request using the existing Qwen4 path, keeps four independent attention and recurrent states active, and submits their next tokens together through the Metal `commit_rows` and `finish_rows` calls. Each request streams its text as it is generated. The 16 first tokens came from prefill. The next 4,784 tokens came from 1,196 four-row model steps in each burst. The worker recorded zero one-, two- or three-row steps. Its Qwen4 batch graph used the serial-equivalent vocabulary projection and skipped draft-head updates. The same BF16 vision tower and draft weights remained resident.
+
+Each client received the same prompt bytes as in both archived benchmarks. The worker’s tokenizer also reproduced the archived Stark input IDs. The worker hashed the complete generated token IDs in little-endian u32 order. Independent comparison against the single-lane and four-independent-slot receipts found an exact match on every input. The three bursts produced 14,400 output tokens, all finishing at the requested cap. An excluded warmup ran at 241.4 tokens/s and matched all 16 outputs as well.
+
+The candidate ran on the same M5 Max with 128 GiB, 94 W AC power and Low Power Mode off. The installed Playground worker remained loaded and idle during this follow-up. Process thermal state was nominal at both endpoints, and the system recorded zero sleeps, pageouts, swap-ins or swap-outs during scoring. The controls were measured earlier. These are end-to-end medians from their respective runs. The separate validation gateway and batched worker establish the result for this workload. Integrating the scheduler into Desktop and qualifying other request shapes, cancellation, prefix caching and drafting remain future work.
+
+### Reproducing the four-row result
+
+The client receipt has SHA-256 `157f24e8372eb27f13bec467c5e7fb5690b90e2465ad20d3df9faeeb76d59781`, the measured worker `0aa8cb4fdf60a24606b36a153d8fe3892d128207847e90e7a7418b577a9d8620`, and the runner `ce4bdc0d22a0d9277173d413576332e01de56a521d22616acc85037a3aa2c17c`. Commit `834f35731` preserves the measured sources. The runner records both standard manifest hashes and validates the four-slot receipt, tokenizer, prepared artifact identity and per-request digests. Use the canonical prepared model folder and the same machine-wide scoring lock used for the original benchmark.
+
+```sh
+cargo +1.98.1 build --release --locked --offline -p stark-generate
+uv run --project tools/converter --locked --offline --no-sync \
+  python scripts/benchmark_qwen4_four_row_burst.py \
+  --worker target/release/stark-generate --model "$QWEN4_MODEL" \
+  --standard-run "$QWEN4_OPENING_RUN" --standard-run "$QWEN4_CONTINUATION_RUN" \
+  --four-slot-receipt runtime/qwen4-production-slot-burst-033195b-final.json \
+  --lock "$STARK_SCORING_LOCK" --output runtime/qwen4-four-row-reproduction.json
+```
+
+The two standard run directory names are in the reproduction table above. For the measured host with the Playground loaded, the runner also received `--idle-resident-worker` with the installed worker executable. It checked that process for activity across trials.
