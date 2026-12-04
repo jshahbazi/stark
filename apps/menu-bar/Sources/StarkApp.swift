@@ -4632,6 +4632,27 @@ struct GPUMemoryView: View {
     }
 }
 
+private struct PlaygroundModePicker: View, Equatable {
+    let engine: EngineController
+    let mode: PlaygroundMode
+    let canUseChatMode: Bool
+    let canUseDecisionMode: Bool
+    let busy: Bool
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.engine === rhs.engine && lhs.mode == rhs.mode && lhs.canUseChatMode == rhs.canUseChatMode &&
+            lhs.canUseDecisionMode == rhs.canUseDecisionMode && lhs.busy == rhs.busy
+    }
+
+    var body: some View {
+        Picker("Mode", selection: Binding(get: { mode }, set: engine.changeMode)) {
+            Text(PlaygroundMode.chat.title).tag(PlaygroundMode.chat).disabled(!canUseChatMode)
+            Text(PlaygroundMode.decision.title).tag(PlaygroundMode.decision).disabled(!canUseDecisionMode)
+        }.pickerStyle(.segmented).frame(width: 180).disabled(busy)
+            .accessibilityLabel("Chat or Decision mode")
+    }
+}
+
 struct PlaygroundView: View {
     @ObservedObject var engine: EngineController
     let connection: () -> Void
@@ -4643,12 +4664,11 @@ struct PlaygroundView: View {
                 Text("Stark").font(.title3.weight(.semibold))
                 Spacer()
                 Button("Connect to...", action: connection).disabled(engine.decisionModel)
-                Picker("Mode", selection: Binding(get: { engine.mode }, set: engine.changeMode)) {
-                    ForEach(PlaygroundMode.allCases) {
-                        Text($0.title).tag($0).disabled($0 == .chat ? !engine.canUseChatMode : !engine.canUseDecisionMode)
-                    }
-                }.pickerStyle(.segmented).frame(width: 180).disabled(engine.busy)
-                    .accessibilityLabel("Chat or Decision mode")
+                // Draft edits publish through the engine on every keystroke.
+                PlaygroundModePicker(engine: engine, mode: engine.mode,
+                                     canUseChatMode: engine.canUseChatMode,
+                                     canUseDecisionMode: engine.canUseDecisionMode, busy: engine.busy)
+                    .equatable()
             }
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 StatusLine(engine: engine)
