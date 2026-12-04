@@ -130,11 +130,11 @@ pub(crate) fn run(
                 match event {
                     Qwen4BatchEvent::Token(token) => {
                         ids.push(token);
-                        if let Some(delta) = decoders[index].step(token).map_err(|_| "decoding_failed")? {
-                            if !delta.is_empty() {
-                                raw.push_str(&delta);
-                                write_reply(output, &json!({"id": id, "delta": delta}))?;
-                            }
+                        if let Some(delta) = decoders[index].step(token).map_err(|_| "decoding_failed")?
+                            && !delta.is_empty()
+                        {
+                            raw.push_str(&delta);
+                            write_reply(output, &json!({"id": id, "delta": delta}))?;
                         }
                     },
                     Qwen4BatchEvent::Finished {

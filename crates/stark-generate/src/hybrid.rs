@@ -1366,14 +1366,12 @@ impl GenerationBackend for HybridBackend {
             && matches!(options.sampling, Sampling::Greedy {})
             && (drafts == 0 || (_admission.default_mtp && options.mtp_scheduling.is_default()))
             && self.prefix_cache_plan(_input, options) == 0
-        {
-            if let Some((request, overlap)) =
+            && let Some((request, overlap)) =
                 batch.join(drafts == 0, _admission.default_mtp && _admission.peer_reserved)
-            {
-                self.qwen4_request = Some(request);
-                if overlap {
-                    return Ok((0, "concurrent_batch"));
-                }
+        {
+            self.qwen4_request = Some(request);
+            if overlap {
+                return Ok((0, "concurrent_batch"));
             }
         }
         Ok((drafts, "unsupported_sampling"))
