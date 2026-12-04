@@ -350,6 +350,8 @@ pub fn main() {
                         .into_iter()
                         .map(|(lane, capacity)| (capacity, move |cancellation| lane.into_backend(Some(cancellation)))),
                 )?;
+                #[cfg(target_os = "macos")]
+                backend.finish_lane_startup(capacities.len());
                 let mut worker = crate::generation::GenerationWorker::new_with_options(backend, media, prefix_cache)?;
                 worker.advertise_lanes(capacities, lanes.legacy_hy4);
                 return crate::generation::run_lines(

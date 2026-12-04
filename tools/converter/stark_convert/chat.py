@@ -116,6 +116,10 @@ class ChatCancelled(ChatError):
     """A cancelled request whose terminal response has been consumed."""
 
 
+class ChatBatchUnavailable(ChatError):
+    """Shared decode stopped, but the worker's individual lanes remain usable."""
+
+
 class ChatRequestTooLarge(ChatError):
     """A request rejected for exceeding the worker's resource budget."""
 
@@ -515,6 +519,7 @@ class Worker:
         self._closed = False
         self.generation_lanes = ()
         self.qwen4_batch_rows = 0
+        self.qwen4_batch_peer_hint = False
         self._pending_generation_lanes = []
         self._generation_lane_lock = threading.Lock()
         self.executable = Path(executable)
@@ -841,6 +846,7 @@ class Worker:
                 lane.close()
             self.generation_lanes = pending[: len(capacities)]
             self.qwen4_batch_rows = width
+            self.qwen4_batch_peer_hint = width > 1 and primary.get("qwen4_batch_peer_hint") is True
             self._pending_generation_lanes = []
 
     def _read_generation_lane_ready(self, primary, lane, capacity):
@@ -884,7 +890,7 @@ class Worker:
         with lock:
             try:
                 return self._request(payload, on_delta=on_delta, cancelled=cancelled, on_progress=on_progress)
-            except (ChatImageError, ChatCancelled, ChatRequestTooLarge):
+            except (ChatImageError, ChatCancelled, ChatBatchUnavailable, ChatRequestTooLarge):
                 raise
             except BaseException:
                 self.mtp = mtp_capabilities(None)
@@ -933,6 +939,8 @@ class Worker:
                     raise ChatError("Native worker failed; restart the model.")
                 if reply.get("error") in {"request_too_large", "resource_budget_exceeded"}:
                     raise ChatRequestTooLarge("The worker rejected this request for exceeding its resource budget.")
+                if reply.get("error") == "batch_generation_failed" and payload.get("operation") == "generate":
+                    raise ChatBatchUnavailable("Shared decode stopped. Retry this request on the available lanes.")
                 if (control is not None and control.is_set()) or reply.get("error") == "generation_cancelled":
                     raise ChatCancelled("Request cancelled.")
                 if on_delta is not None and "error" not in reply and reply.get("text") != "".join(chunks):

@@ -56,8 +56,13 @@ impl BatchDecodeState {
     }
 
     /// Return ownership after the shared queue has finished the submitted step.
-    pub fn restore(self, destination: &mut DecodeState) {
+    pub fn restore(self, context: &MetalContext, destination: &mut DecodeState) -> Result<()> {
+        ensure!(
+            destination.layers.is_empty() && context.owns_request_residency(&self.residency),
+            "shared decode state returned to the wrong lane"
+        );
         *destination = self.state;
+        Ok(())
     }
 }
 

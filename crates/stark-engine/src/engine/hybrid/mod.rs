@@ -65,8 +65,12 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Dispatch a completed greedy sequence boundary through a shared owner.
+///
+/// # Safety
+/// A returned row must be the state from the same input row, with every GPU
+/// command accessing it complete. A missing row leaves the lane fenced.
 #[cfg(all(feature = "metal", target_os = "macos"))]
-pub trait Qwen4BatchDecode {
+pub unsafe trait Qwen4BatchDecode {
     fn wants_row(&self) -> bool;
     fn decode_row(
         &mut self,

@@ -634,6 +634,10 @@ impl MetalContext {
         RequestResidency(self.residency.clone())
     }
 
+    pub(crate) fn owns_request_residency(&self, source: &RequestResidency) -> bool {
+        Arc::ptr_eq(&self.residency, &source.0)
+    }
+
     pub(crate) fn attach_request_state(&self, source: &RequestResidency) -> ResidencyAttachment {
         self.queue.addResidencySet(&source.0.set);
         ResidencyAttachment { queue: self.queue.clone(), residency: source.0.clone() }

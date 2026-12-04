@@ -9,6 +9,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -702,14 +703,22 @@ def test_serialized_api_requests_never_interleave_progress(desktop, model, monke
 
 @pytest.mark.parametrize(
     ("action", "dynamic"),
-    [("complete", False), ("complete", True), ("cancel", False), ("eof", False), ("stop", False)],
+    [
+        ("complete", False),
+        ("complete", True),
+        ("cancel", False),
+        ("batch_failure", False),
+        ("cancelled_batch_failure", False),
+        ("eof", False),
+        ("stop", False),
+    ],
 )
 def test_api_second_lane_runs_while_first_is_active(desktop, model, monkeypatch, action, dynamic):
     import threading
     from concurrent.futures import ThreadPoolExecutor
     from types import SimpleNamespace
 
-    from stark_convert.chat import ChatCancelled, ChatError
+    from stark_convert.chat import ChatBatchUnavailable, ChatCancelled, ChatError
     from stark_convert.local_api import APIError
 
     running(desktop, model)
@@ -718,6 +727,9 @@ def test_api_second_lane_runs_while_first_is_active(desktop, model, monkeypatch,
         desktop.api_context = 0xFFFFFFFF
     primary = desktop.worker
     primary_request = primary.request
+    batch_failure = action in {"batch_failure", "cancelled_batch_failure"}
+    if batch_failure:
+        primary.qwen4_batch_rows = 2
     generating, release = threading.Event(), threading.Event()
     secondary_generating, release_secondary = threading.Event(), threading.Event()
 
@@ -732,8 +744,11 @@ def test_api_second_lane_runs_while_first_is_active(desktop, model, monkeypatch,
             return {"token_count": 2, "token_ids": [4, 5]}
         assert "cache_scope" not in payload
         assert payload["context_tokens"] == (18 if dynamic else desktop.api_context)
+        first_secondary_request = not secondary_generating.is_set()
         secondary_generating.set()
         assert release_secondary.wait(5)
+        if batch_failure and first_secondary_request:
+            raise ChatBatchUnavailable("Shared decode stopped.")
         if cancelled.is_set():
             raise ChatCancelled("Request cancelled.")
         if action == "eof":
@@ -770,7 +785,7 @@ def test_api_second_lane_runs_while_first_is_active(desktop, model, monkeypatch,
             if action == "stop":
                 desktop.stop(quiet=True)
             else:
-                if action == "cancel":
+                if action in {"cancel", "cancelled_batch_failure"}:
                     cancelled.set()
                 release_secondary.set()
             if action == "complete":
@@ -782,11 +797,21 @@ def test_api_second_lane_runs_while_first_is_active(desktop, model, monkeypatch,
                     error.value.code
                     == {
                         "cancel": "request_cancelled",
+                        "batch_failure": "batch_generation_failed",
+                        "cancelled_batch_failure": "request_cancelled",
                         "eof": "generation_failed",
                         "stop": "model_changed",
                     }[action]
                 )
-            if action in {"complete", "cancel"}:
+            if batch_failure:
+                assert error.value.status == (499 if action == "cancelled_batch_failure" else 503)
+                status = desktop.api_status()
+                assert status["qwen4_batch_rows"] == 0
+                assert status["worker_slots"] == 2
+                assert desktop.worker is primary
+                retry = desktop.api_complete(payload)
+                assert retry["choices"][0]["message"]["content"] == "secondary answer"
+            if action in {"complete", "cancel"} or batch_failure:
                 assert desktop.current_state == "generating"
                 assert desktop.prefix_reset_pending is True
                 assert desktop.api_status()["running_requests"] == 1
@@ -794,7 +819,7 @@ def test_api_second_lane_runs_while_first_is_active(desktop, model, monkeypatch,
         finally:
             release.set()
             release_secondary.set()
-        if action in {"complete", "cancel"}:
+        if action in {"complete", "cancel"} or batch_failure:
             assert first.result(timeout=3)["choices"][0]["message"]["content"] == "synthetic answer"
             assert desktop.current_state == "ready"
         else:
@@ -3353,6 +3378,7 @@ def test_qwen4_mtp_default_and_persisted_opt_out_reach_generation(desktop, model
     desktop.executable = mtp_executable
     identifier = running(desktop, model)
     desktop.worker.qwen4_batch_rows = batch_rows
+    desktop.worker.qwen4_batch_peer_hint = batch_rows > 1
     assert desktop.api_models()[0]["capabilities"]["mtp"] == capability
     assert desktop.api_status()["defaults"]["mtp"] is True
     assert "mtp_enabled" not in desktop.models[0]
@@ -3370,6 +3396,23 @@ def test_qwen4_mtp_default_and_persisted_opt_out_reach_generation(desktop, model
             desktop.api_complete({**payload, **override}, on_delta=lambda _: None)
             generated = request.call_args_list[-1].args[0]
             assert generated.get("mtp_drafts") == expected
+            assert "qwen4_batch_peer" not in generated
+
+        # A peer that has reserved a compatible lane during template
+        # rendering need not have submitted its native generation yet.
+        peer = threading.Thread()
+        peer_control = threading.Event()
+        desktop.api_batch_jobs[peer] = peer_control
+        try:
+            desktop.api_complete(payload)
+            assert request.call_args_list[-1].args[0].get("qwen4_batch_peer", False) is (batch_rows > 1)
+            desktop.api_complete({**payload, "mtp": True})
+            assert "qwen4_batch_peer" not in request.call_args_list[-1].args[0]
+            peer_control.set()
+            desktop.api_complete(payload)
+            assert "qwen4_batch_peer" not in request.call_args_list[-1].args[0]
+        finally:
+            desktop.api_batch_jobs.pop(peer)
 
     set_mtp(desktop, identifier, False)
     desktop.stop(quiet=True)

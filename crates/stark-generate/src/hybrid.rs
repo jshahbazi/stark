@@ -25,7 +25,7 @@ use crate::{
     generation::{
         ContextCapacity, ContextPlanningRequest, GeneratedTokens, GenerationBackend, GenerationOptions,
         GenerationProgress, ImageArtifactIdentity, MtpCapabilities, MtpScheduling, PreparedImageMetadata,
-        ProgressCallback, Sampling, TextCallback, admit_request_memory, collect_tokens_controlled,
+        ProgressCallback, Sampling, TextBatchAdmission, TextCallback, admit_request_memory, collect_tokens_controlled,
         native_result_after_cleanup,
     },
     native::{AuxiliaryActivity, RequestMemory, SharedSlots},
@@ -425,6 +425,16 @@ impl Drop for HybridBackend {
 }
 
 impl HybridBackend {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn finish_lane_startup(
+        &mut self,
+        auxiliary_lanes: usize,
+    ) {
+        if auxiliary_lanes == 0 {
+            self.qwen4_batch = None;
+        }
+    }
+
     fn new(
         model: Model,
         context_capacity: ContextCapacity,
@@ -1347,17 +1357,19 @@ impl GenerationBackend for HybridBackend {
         &mut self,
         _input: &[u32],
         options: &GenerationOptions,
-        _use_default_mtp: bool,
+        _admission: TextBatchAdmission,
     ) -> Result<(u32, &'static str), &'static str> {
         let drafts = self.effective_mtp_drafts(options)?;
         #[cfg(target_os = "macos")]
         if let Some(batch) = &self.qwen4_batch
             && options.max_new_tokens > 1
             && matches!(options.sampling, Sampling::Greedy {})
-            && (drafts == 0 || (_use_default_mtp && options.mtp_scheduling.is_default()))
+            && (drafts == 0 || (_admission.default_mtp && options.mtp_scheduling.is_default()))
             && self.prefix_cache_plan(_input, options) == 0
         {
-            if let Some((request, overlap)) = batch.join(drafts == 0) {
+            if let Some((request, overlap)) =
+                batch.join(drafts == 0, _admission.default_mtp && _admission.peer_reserved)
+            {
                 self.qwen4_request = Some(request);
                 if overlap {
                     return Ok((0, "concurrent_batch"));

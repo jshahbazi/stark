@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 
 from stark_convert.chat import (
+    ChatBatchUnavailable,
     ChatCancelled,
     ChatError,
     ChatRequestTooLarge,
@@ -673,6 +674,29 @@ def test_worker_resource_budget_reply_is_recoverable(error):
     worker.read = lambda: {"error": error}
     with pytest.raises(ChatRequestTooLarge):
         worker.request({"text": "short request"})
+
+
+@pytest.mark.parametrize("cancel_at_terminal", [False, True])
+def test_worker_recovers_from_batch_failure(cancel_at_terminal):
+    import threading
+    from types import SimpleNamespace
+
+    worker = Worker.__new__(Worker)
+    worker.process = SimpleNamespace(stdin=io.BytesIO())
+    worker.mtp = {"supported": True, "default_drafts": 2}
+    cancelled = threading.Event()
+
+    def fail_batch(*_):
+        if cancel_at_terminal:
+            cancelled.set()
+        return {"error": "batch_generation_failed"}
+
+    worker.read = fail_batch
+    with pytest.raises(ChatBatchUnavailable):
+        worker.request({"operation": "generate"}, cancelled=cancelled)
+    assert worker.mtp == {"supported": True, "default_drafts": 2}
+    worker.read = lambda: {"text": "ok"}
+    assert worker.request({"operation": "generate"}) == {"text": "ok"}
 
 
 def test_startup_failure_does_not_echo_worker_diagnostics(model, capsys):

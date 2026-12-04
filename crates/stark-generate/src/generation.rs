@@ -159,6 +159,8 @@ enum Request {
         #[serde(default, deserialize_with = "present_value")]
         mtp_lookup: Option<bool>,
         #[serde(default)]
+        qwen4_batch_peer: bool,
+        #[serde(default)]
         stop_token_ids: Vec<u32>,
         #[serde(default)]
         stream: bool,
@@ -377,6 +379,12 @@ pub(crate) struct GenerationOptions {
     pub request_id: u64,
     /// Present only when prefix reuse is enabled and the host supplied a scope.
     pub cache_scope: Option<CacheScope>,
+}
+
+#[derive(Default)]
+pub(crate) struct TextBatchAdmission {
+    pub(crate) default_mtp: bool,
+    pub(crate) peer_reserved: bool,
 }
 
 /// Actual request identity needed to inventory retained state safely. Legacy
@@ -738,7 +746,7 @@ pub(crate) trait GenerationBackend {
         &mut self,
         _input: &[u32],
         options: &GenerationOptions,
-        _use_default_mtp: bool,
+        _admission: TextBatchAdmission,
     ) -> Result<(u32, &'static str), &'static str> {
         Ok((self.effective_mtp_drafts(options)?, "unsupported_sampling"))
     }
@@ -1110,7 +1118,7 @@ impl<B: GenerationBackend> GenerationWorker<B> {
         options: &GenerationOptions,
         stream: bool,
         output: &mut impl Write,
-        use_default_mtp: bool,
+        admission: TextBatchAdmission,
     ) -> Result<Value, &'static str> {
         let started = Instant::now();
         let requested_drafts = options.mtp_drafts;
@@ -1118,7 +1126,7 @@ impl<B: GenerationBackend> GenerationWorker<B> {
         let (effective_drafts, fallback_reason) = if image.is_some() {
             (self.backend.effective_mtp_drafts(options)?, "unsupported_sampling")
         } else {
-            self.backend.begin_text_generation(input, options, use_default_mtp)?
+            self.backend.begin_text_generation(input, options, admission)?
         };
         if effective_drafts > requested_drafts || (effective_drafts != 0 && effective_drafts != requested_drafts) {
             return Err("invalid_generation_output");
@@ -1422,6 +1430,7 @@ impl<B: GenerationBackend> GenerationWorker<B> {
                 mtp_drafts,
                 mtp_policy,
                 mtp_lookup,
+                qwen4_batch_peer,
                 stop_token_ids,
                 stream,
                 stop,
@@ -1429,8 +1438,10 @@ impl<B: GenerationBackend> GenerationWorker<B> {
                 cache_scope,
             } => {
                 let cache_scope = self.resolve_cache_scope(cache_scope)?;
-                let use_default_mtp =
-                    mtp.is_none() && mtp_drafts.is_none() && mtp_policy.is_none() && mtp_lookup.is_none();
+                let admission = TextBatchAdmission {
+                    default_mtp: mtp.is_none() && mtp_drafts.is_none() && mtp_policy.is_none() && mtp_lookup.is_none(),
+                    peer_reserved: qwen4_batch_peer,
+                };
                 let mut drafts = self.resolve_default_mtp(mtp, mtp_drafts, &sampling)?;
                 let mtp_scheduling =
                     self.resolve_mtp_scheduling(mtp_policy, mtp_lookup, mtp_drafts.is_some(), &mut drafts)?;
@@ -1474,7 +1485,7 @@ impl<B: GenerationBackend> GenerationWorker<B> {
                 {
                     return Err("context_overflow");
                 }
-                self.generate_completion(&input, None, input.len(), &options, stream, output, use_default_mtp)
+                self.generate_completion(&input, None, input.len(), &options, stream, output, admission)
             },
             Request::PrepareImage {
                 rendered_prompt,
@@ -1620,7 +1631,7 @@ impl<B: GenerationBackend> GenerationWorker<B> {
                     &options,
                     stream,
                     output,
-                    false,
+                    TextBatchAdmission::default(),
                 )
             },
             Request::ResetCache {} => {
@@ -1838,6 +1849,7 @@ pub(crate) fn run_lines<B: GenerationBackend>(
             && rows >= 2
         {
             readiness["qwen4_batch_rows"] = json!(rows);
+            readiness["qwen4_batch_peer_hint"] = json!(true);
         }
     }
     readiness["context_sizing_policy"] = json!(capacity.policy());

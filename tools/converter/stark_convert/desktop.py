@@ -42,6 +42,7 @@ from .catalog_reasons import REPOSITORY as ORIGINAL_REPOSITORY
 from .chat import (
     MIN_THINKING_BUDGET_OUTPUT_TOKENS,
     QWEN4_GENERATION_SLOTS,
+    ChatBatchUnavailable,
     ChatBudgetUnavailable,
     ChatCancelled,
     ChatError,
@@ -509,6 +510,7 @@ class Desktop:
         self.api_primary_job = None
         self.api_primary_text = False
         self.api_auxiliary_jobs = {}
+        self.api_batch_jobs = {}
         self.worker = None
         self.converter = None
         self.catalog_process = None
@@ -3297,7 +3299,7 @@ class Desktop:
         except (MediaError, ChatImageError) as error:
             raise DesktopError(str(error)) from None
         except APIError as error:
-            if error.code == "automatic_output_unavailable":
+            if error.code in {"automatic_output_unavailable", "batch_generation_failed"}:
                 raise DesktopError(error.message) from None
             raise
         with self.lock:
@@ -3626,15 +3628,31 @@ class Desktop:
             request["stop_token_ids"] = protocol_ids
         if capability["supported"] and not native_mtp_default:
             request["mtp_drafts"] = drafts
+        if native_mtp_default and getattr(primary, "qwen4_batch_peer_hint", False):
+            with self.lock:
+                current = threading.current_thread()
+                if current in self.api_batch_jobs and any(
+                    peer is not current and not control.is_set() for peer, control in self.api_batch_jobs.items()
+                ):
+                    request["qwen4_batch_peer"] = True
         if prefix_cache and cache_scope is not None:
             request["cache_scope"] = cache_scope
         if stop:
             request["stop"] = stop
-        if on_delta is not None:
-            request["stream"] = True
-            reply = worker.request(request, on_delta=on_delta, cancelled=cancelled, **progress_options)
-        else:
-            reply = worker.request(request, cancelled=cancelled)
+        try:
+            if on_delta is not None:
+                request["stream"] = True
+                reply = worker.request(request, on_delta=on_delta, cancelled=cancelled, **progress_options)
+            else:
+                reply = worker.request(request, cancelled=cancelled)
+        except ChatBatchUnavailable as error:
+            with self.lock:
+                if self.worker is not primary or self.epoch != dispatch_epoch:
+                    raise APIError(503, "Model changed or stopped during this request.", "model_changed") from None
+                primary.qwen4_batch_rows = 0
+            if cancelled is not None and cancelled.is_set():
+                raise cancellation_error(cancelled) from None
+            raise APIError(503, str(error), "batch_generation_failed") from None
         if not isinstance(reply.get("text"), str) or "error" in reply:
             raise ValueError
         if prefix_cache and not valid_reuse(
@@ -4002,6 +4020,7 @@ class Desktop:
     def release_api_request(self):
         """Release the caller's lane while holding self.lock."""
         current = threading.current_thread()
+        self.api_batch_jobs.pop(current, None)
         if self.api_primary_job is current:
             if self.job is current:
                 self.job = None
@@ -4094,6 +4113,14 @@ class Desktop:
             lane = self.reserve_api_request(
                 epoch, identifier, cancelled, text=request["image"] is None, maximum=maximum or self.api_maximum
             )
+            if (
+                getattr(worker, "qwen4_batch_peer_hint", False)
+                and request["image"] is None
+                and request["sampling"]["mode"] == "greedy"
+                and (maximum or self.api_maximum) > 1
+                and (drafts == 0 or request["mtp"] is None and drafts == capability["default_drafts"])
+            ):
+                self.api_batch_jobs[threading.current_thread()] = cancelled
             principal = getattr(cancelled, "cache_principal", None)
             cache_scope = self.api_cache_scope(principal)
             # OpenCode sizes explicit output from a client-side prompt estimate.

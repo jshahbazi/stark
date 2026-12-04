@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use stark_engine::engine::hybrid::{BatchDecodeRow, SharedBatchDecoder, SharedTextWeights};
+use stark_engine::engine::hybrid::{BatchDecodeRow, Error, Qwen4BatchDecode, SharedBatchDecoder, SharedTextWeights};
 
 pub(crate) const MAX_ROWS: usize = 16;
 
@@ -24,9 +24,9 @@ struct Submission {
     reply: Sender<Completed>,
 }
 
-pub(crate) struct Completed {
-    pub(crate) row: BatchDecodeRow,
-    pub(crate) draw: Result<(u32, usize), &'static str>,
+struct Completed {
+    row: BatchDecodeRow,
+    draw: Option<(u32, usize)>,
 }
 
 #[derive(Default)]
@@ -93,6 +93,7 @@ impl BatchClient {
     pub(crate) fn join(
         &self,
         drafting_off: bool,
+        peer_reserved: bool,
     ) -> Option<(BatchRequest, bool)> {
         if !self.activity.live.load(Ordering::Acquire) {
             return None;
@@ -100,18 +101,21 @@ impl BatchClient {
         let mut active = self.activity.turns.lock().ok()?;
         active.compatible += 1;
         self.activity.changed.notify_all();
-        let (mut active, _) = self
-            .activity
-            .changed
-            .wait_timeout_while(active, ADMISSION_WINDOW, |turns| {
-                turns.compatible < 2 && self.activity.live.load(Ordering::Acquire)
-            })
-            .ok()?;
+        if !peer_reserved {
+            active = self
+                .activity
+                .changed
+                .wait_timeout_while(active, ADMISSION_WINDOW, |turns| {
+                    turns.compatible < 2 && self.activity.live.load(Ordering::Acquire)
+                })
+                .ok()?
+                .0;
+        }
         if !self.activity.live.load(Ordering::Acquire) {
             active.compatible -= 1;
             return None;
         }
-        let overlap = active.compatible >= 2;
+        let overlap = peer_reserved || active.compatible >= 2;
         let decodes_rows = drafting_off || overlap;
         active.decode_rows += usize::from(decodes_rows);
         Some((
@@ -137,18 +141,21 @@ impl BatchRequest {
         }) {
             return Some(Completed {
                 row: error.0.row,
-                draw: Err("batch_generation_failed"),
+                draw: None,
             });
         }
         let completed = terminal.recv().ok()?;
-        if let Ok((_, rows)) = completed.draw {
+        if let Some((_, rows)) = completed.draw {
             self.steps[rows] += 1;
         }
         Some(completed)
     }
 }
 
-impl stark_engine::engine::hybrid::Qwen4BatchDecode for BatchRequest {
+// SAFETY: Each submission owns its row and a private reply channel. The
+// coordinator returns the same row through that channel after synchronous
+// GPU completion, or returns it directly if it was never submitted.
+unsafe impl Qwen4BatchDecode for BatchRequest {
     fn wants_row(&self) -> bool {
         self.client.activity.live.load(Ordering::Acquire)
             && self.client.activity.turns.lock().is_ok_and(|turns| turns.decode_rows >= 2)
@@ -159,7 +166,7 @@ impl stark_engine::engine::hybrid::Qwen4BatchDecode for BatchRequest {
         row: BatchDecodeRow,
     ) -> Option<(BatchDecodeRow, stark_engine::engine::hybrid::Result<u32>)> {
         let completed = self.decode(row)?;
-        let draw = completed.draw.map(|(token, _)| token).map_err(|_| stark_engine::engine::hybrid::Error::BatchDecode);
+        let draw = completed.draw.map(|(token, _)| token).ok_or(Error::BatchDecode);
         Some((completed.row, draw))
     }
 }
@@ -212,6 +219,10 @@ fn run(
         let count = rows.len();
         let draws = decoder.decode(&mut rows);
         let success = draws.as_ref().is_ok_and(|draws| draws.len() == count);
+        if !success {
+            activity.live.store(false, Ordering::Release);
+            activity.changed.notify_all();
+        }
         for (index, (row, reply)) in rows.drain(..).zip(replies.drain(..)).enumerate() {
             let draw = draws
                 .as_ref()
@@ -219,8 +230,7 @@ fn run(
                 .and_then(|tokens| tokens.get(index))
                 .copied()
                 .filter(|_| success)
-                .map(|token| (token, count))
-                .ok_or("batch_generation_failed");
+                .map(|token| (token, count));
             let _ = reply.send(Completed {
                 row,
                 draw,
@@ -229,12 +239,11 @@ fn run(
         if !success {
             // A failed queue cannot safely accept another group. Preserve
             // state ownership for requests already submitted by the lanes.
-            activity.live.store(false, Ordering::Release);
-            activity.changed.notify_all();
+            drop(decoder);
             while let Ok(queued) = inbox.recv() {
                 let _ = queued.reply.send(Completed {
                     row: queued.row,
-                    draw: Err("batch_generation_failed"),
+                    draw: None,
                 });
             }
             return;
@@ -244,7 +253,6 @@ fn run(
 
 #[cfg(test)]
 mod tests {
-    use stark_engine::engine::hybrid::Qwen4BatchDecode;
 
     use super::*;
 
@@ -262,28 +270,37 @@ mod tests {
     #[test]
     fn staggered_defaults_keep_the_first_solo_policy_and_batch_following_peers() {
         let client = client_without_decoder();
-        let (first, first_overlap) = client.join(false).unwrap();
+        let (first, first_overlap) = client.join(false, false).unwrap();
         assert!(!first_overlap);
-        let (second, second_overlap) = client.join(false).unwrap();
+        let (second, second_overlap) = client.join(false, false).unwrap();
         assert!(second_overlap);
         assert!(!second.wants_row());
-        let (third, third_overlap) = client.join(false).unwrap();
+        let (third, third_overlap) = client.join(false, false).unwrap();
         assert!(third_overlap);
         assert!(second.wants_row() && third.wants_row());
         drop(third);
         assert!(!second.wants_row());
         drop((first, second));
-        assert!(!client.join(false).unwrap().1);
+        assert!(!client.join(false, false).unwrap().1);
     }
 
     #[test]
     fn active_mtp_off_lane_can_join_and_return_to_solo_as_peers_arrive_and_leave() {
         let client = client_without_decoder();
-        let (first, overlap) = client.join(true).unwrap();
+        let (first, overlap) = client.join(true, false).unwrap();
         assert!(!overlap && !first.wants_row());
-        let (late, overlap) = client.join(true).unwrap();
+        let (late, overlap) = client.join(true, false).unwrap();
         assert!(overlap && first.wants_row() && late.wants_row());
         drop(late);
         assert!(!first.wants_row());
+    }
+
+    #[test]
+    fn reserved_peer_changes_the_default_before_that_lane_finishes_rendering() {
+        let client = client_without_decoder();
+        let (first, overlap) = client.join(false, true).unwrap();
+        assert!(overlap && !first.wants_row());
+        let (peer, overlap) = client.join(false, false).unwrap();
+        assert!(overlap && first.wants_row() && peer.wants_row());
     }
 }

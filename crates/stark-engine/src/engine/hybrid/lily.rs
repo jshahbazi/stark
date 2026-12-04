@@ -1899,7 +1899,9 @@ impl<'a> GreedyDecode<'a> {
             token: self.start.token,
         };
         let (row, draw) = batch.decode_row(row).ok_or(Error::Invalid("Qwen4 shared decode state lost"))?;
-        row.state.restore(self.state);
+        row.state
+            .restore(self.context, self.state)
+            .map_err(|_| Error::Invalid("Qwen4 shared decode state returned to the wrong lane"))?;
         let token = draw?;
         if token as usize >= self.vocab_size {
             return Err(Error::BatchDecode);
