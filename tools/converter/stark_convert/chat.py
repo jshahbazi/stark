@@ -1477,4 +1477,8 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # Image qualification imports this module to handle the expected
+    # malformed-image rejection. Run through that same exception identity.
+    from .chat import main as cli_main
+
+    raise SystemExit(cli_main())

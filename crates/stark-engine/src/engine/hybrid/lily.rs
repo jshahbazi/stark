@@ -2201,6 +2201,7 @@ mod tests {
     fn private_checkpoint_mtp_verify_and_rollback_match_serial() {
         let path = std::env::var_os("STARK_TEST_MODEL_PATH").expect("private model fixture path");
         let path = Path::new(&path);
+        let images = std::env::var_os("STARK_TEST_MTP_WITH_IMAGES").is_some();
         let tokenizer = tokenizers::Tokenizer::from_file(path.join("tokenizer.json"))
             .unwrap_or_else(|_| panic!("private model tokenizer failed"));
         let input = tokenizer
@@ -2209,8 +2210,9 @@ mod tests {
             .get_ids()
             .to_vec();
         assert!(!input.is_empty());
-        let mut model = LilyModel::load_with_mtp(path, true).unwrap();
+        let mut model = LilyModel::load_with_options(path, true, images).unwrap();
         assert!(model.supports_mtp());
+        assert_eq!(model.supports_images(), images);
         let prefill = |model: &mut LilyModel| {
             model.reset();
             model.set_mtp_enabled(true).unwrap();
