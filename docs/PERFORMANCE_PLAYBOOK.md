@@ -833,6 +833,8 @@ To measure shared-slot throughput, route the burst through Desktop’s FIFO and 
 
 For cross-request decode batching, count completed model forwards by the number of distinct request states they advance. Verify each full output against the independent decode path. The Qwen4 experiment completed 1,196 four-row forwards plus 16 first-token draws from prefill per 4,800-token burst. The opt-in worker delivered 232.1 aggregate tok/s with all 48 measured outputs exact. This experiment used live HTTP streaming, image weights resident and drafting off. [Four-row Qwen4 results](benchmarks/2026-12-04-qwen4-standard.md#qwen4-four-row-decode)
 
+At 16 independent Qwen4 rows, the same burst took 299 decode forwards and 15.59 seconds end to end, down from 20.68 seconds at four rows. All 48 full-output hashes matched. Native decode took 14.61 seconds in the median trial, or 48.9 ms per forward, and separate prompt prefills took 0.96 seconds. The archived MLX-VLM burst took 13.13 seconds. Matching the supported batch width recovered part of the throughput gap. The remaining difference needs operator or scheduler timings from both engines to attribute. [16-row Qwen4 results](benchmarks/2026-12-04-qwen4-standard.md#qwen4-sixteen-row-decode)
+
 1. Count per token: command submissions, waits, uploads, bytes read back. Get to one submission and one completion per token before anything else.
 2. Settle the precision policy against a reference, and record which pack and per-tensor widths are being run.
 3. Time the sampler on a real readout for each sampling mode.

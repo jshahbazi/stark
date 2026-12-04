@@ -1,5 +1,6 @@
 # Model change and experiment ledger
 
+- [20261204-QWEN4-BURST-03 · Qwen4 sixteen-row decode](../benchmarks/2026-12-04-qwen4-standard.md#qwen4-sixteen-row-decode) tests a single decode step across all 16 burst requests against the archived four-row, four-slot and serial controls.
 - [20261204-QWEN4-BURST-02 · Qwen4 cross-request batched decode](../benchmarks/2026-12-04-qwen4-standard.md#qwen4-four-row-decode) measures four requests per model step on the same burst, with exact full-output checks against both Stark controls.
 
 - [20261204-QWEN4-BURST-01 · Qwen4 four-slot burst](../benchmarks/2026-12-04-qwen4-standard.md#qwen4-four-slot-burst) compares the shared-weight scheduler on 16 simultaneous requests with the archived MLX-VLM result.

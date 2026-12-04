@@ -168,3 +168,41 @@ uv run --project tools/converter --locked --offline --no-sync \
 ```
 
 The two standard run directory names are in the reproduction table above. For the measured host with the Playground loaded, the runner also received `--idle-resident-worker` with the installed worker executable. It checked that process for activity across trials.
+
+<a id="qwen4-sixteen-row-decode"></a>
+
+## 20261204-QWEN4-BURST-03 · Sixteen requests in one decode step
+
+**Stark reached 307.9 aggregate tokens/s at 16 rows, up 32.6% from four rows and 84.2% of the archived MLX-VLM rate.** The median burst finished in 15.59 seconds. All 48 measured 300-token completions matched the four-row, four-independent-slot and serial Stark controls on the same input IDs.
+
+| Configuration | Median aggregate tokens/s (range) | Median burst seconds | Median time to first text per request¹ |
+| --- | ---: | ---: | ---: |
+| Stark, 16-row decode | 307.9 (292.7–321.8) | 15.59 | 0.52 s |
+| Stark, four-row decode, archived | 232.1 (224.4–236.9) | 20.68 | 7.79 s |
+| Stark Desktop, four independent slots, archived | 134.0 (126.4–141.9) | 35.82 | 13.42 s |
+| MLX-VLM, up to 16 sequences, archived | 365.7 (332.3–370.6) | 13.13 | 1.54 s |
+
+¹ Time to first text is measured by each HTTP client and pooled across the 48 measured requests in each configuration. Burst wall time and throughput are medians over three complete bursts. The engines were timed in separate sessions.
+
+The standard streaming HTTP client submits the same 16 prompts and times the burst from simultaneous release until the last stream finishes. On the M5 Max with 128 GiB, the experimental worker holds 16 separate request states on the Qwen4 oQ4e-MTP weights, with the BF16 vision tower and draft head resident. Each request uses greedy decoding, zero drafts, a cold prefix, a 2,048-token context and a 300-token output limit. The worker prefills each prompt separately and draws its first token. The joint decode then advances all live states in one model forward. Each row has its own recurrent state and attention cache.
+
+| Measured burst | Aggregate tokens/s | Wall seconds | Native prefill seconds | Native decode seconds | 16-row forwards | Exact outputs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 321.8 | 14.92 | 0.94 | 13.96 | 299 | 16/16 |
+| 2 | 307.9 | 15.59 | 0.96 | 14.61 | 299 | 16/16 |
+| 3 | 292.7 | 16.40 | 1.02 | 15.36 | 299 | 16/16 |
+
+The worker counted the width returned by each completed model forward. Every measured burst produced 16 first tokens from prefill and 4,784 tokens from exactly 299 full-width decode steps. Every lower-width count was zero. The excluded warmup also matched all 16 outputs at 336.7 tok/s. Native decode time increased in each measured burst. The measurements do not isolate the cause of that drift or the remaining 2.46-second median gap to MLX-VLM.
+
+Peak sampled Metal allocation was 25.84 GiB for the benchmark worker. The installed Playground worker stayed idle and loaded. The host reported 94 W AC power, nominal process thermal state at both ends, zero sleeps, zero pageouts and zero swapouts. Four pages swapped in. Desktop still uses its existing slot scheduler. This experiment covers full-width, fixed-length text requests with drafting off. Partial batches, cancellation, prefix reuse, speculative decoding and image requests would require separate qualification for a Desktop rollout.
+
+### Reproducing the 16-row result
+
+Commit `bb98afb77` contains the measured worker and runner sources. Follow the four-row reproduction instructions above using that revision, add `--rows 16 --four-row-receipt runtime/qwen4-four-row-http-burst-0aa8cb4.json`, and choose a new `--output` path. This runs only the burst. The runner checks native input IDs and compares each full output digest against the three archived Stark controls. MLX-VLM used the same prompt bytes and token counts for its throughput measurements. The archived MLX-VLM run did not record complete output token IDs.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Private receipt `runtime/qwen4-sixteen-row-http-burst.json` | `a7f4c070cfc0266cc3170424db1471287d76f50921eb90667d140e2599aff84b` |
+| Scored release worker | `547fc09e4449886b359c5ce83edf867cf219b5bc647e77fb287b4284cd1598c0` |
+| Burst runner | `48a3b3b9f721db0bdae653dab23908e513ab96cd41b45ee7e6ab9b5c81b3c0fa` |
+| Sorted input/output token-digest pairs | `38630b33706f9bf3e2982b2889e6957d5847aee250b7057918ce87844eca0c8b` |

@@ -71,6 +71,12 @@ The batched graph skips draft-head updates when Qwen4 drafting is disabled.
 The validation worker schedules separate request states through the upstream
 `commit_rows` and `finish_rows` interfaces. [Four-row burst measurement](../../docs/benchmarks/2026-12-04-qwen4-standard.md#qwen4-four-row-decode)
 
+The 16-row Qwen4 validation worker opts into 16 independent request states
+in one decode pass. Stark extends the source-equivalent shared-expert Q8
+projection to 16 rows and adds a 16-row specialization of the Q8 vocabulary
+projection in `src/kernels/metal/official_head_q8_rows.metal`. Ordinary
+callers retain the four-row capacity. [16-row burst measurement](../../docs/benchmarks/2026-12-04-qwen4-standard.md#qwen4-sixteen-row-decode)
+
 Stark adds an allocation-only text-request inventory in
 `src/qwen4exp/request_memory.rs`, exposed from the loaded model. It uses the
 selected K/V format, loaded draft-head presence, cache growth alignment,
