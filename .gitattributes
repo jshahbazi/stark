@@ -11,3 +11,5 @@ docs/archive/experiments/2026-11-16-lily-projection-adoption/integration.patch -
 tools/converter/tests/fixtures/tool_templates/*.jinja -text -whitespace
 tools/converter/tests/fixtures/tool_templates/*license-v1.0.txt -text -whitespace
 tools/converter/stark_convert/_third_party/decider/*.txt -text -whitespace
+tools/converter/stark_convert/_third_party/qwen4/*.py -text -whitespace
+tools/converter/stark_convert/_third_party/qwen4/*.txt -text -whitespace

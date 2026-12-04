@@ -646,3 +646,7 @@ kernels and Stark's kernel style.
 Lily's Apache-2.0 attribution applies to the modified files. Exactness
 evidence (kernel byte tests, the private real-model verify and rollback
 control and end-to-end output hashes) is recorded in the attempt records.
+
+### Released Qwen4-35B-A3B
+
+Stark extends the existing Qwen4Exp graph for the released 40-layer MoE geometry and prepared oQ4e weights. The local changes cover config validation, BF16 router dispatch and the vision patch layout. The release config, source quantization, reference implementation revisions and validation are recorded in [20261203-QWEN4-01 and -02](../../docs/model-experiments/2026-12-03-qwen4-35b-a3b.md).

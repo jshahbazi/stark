@@ -46,11 +46,13 @@ from .chat import (
     ChatError,
     ChatImageError,
     ChatRequestTooLarge,
+    Qwen4ChatTemplate,
     Worker,
     automatic_generation_budget,
     load_template,
     read_model_config,
     render_template,
+    tokenize_prompt,
 )
 from .decision import DecisionInputError, ScoreWorker, decide
 from .desktop_decider import DesktopDeciderWorker, is_decider, prepared_decider, validate_desktop_inputs
@@ -83,7 +85,7 @@ from .model_removal import RemovalError, prepare_removal, removal_info, remove_m
 from .model_support import support_matrix
 from .mtp import mtp_capabilities, resolve_mtp
 from .native_catalog import FAMILY_ID as NATIVE_FAMILY_ID
-from .native_catalog import HY4_FAMILY_ID, INKLING_FAMILY_ID, RIPPLE_FAMILY_ID
+from .native_catalog import HY4_FAMILY_ID, INKLING_FAMILY_ID, QWEN4_FAMILY_ID, RIPPLE_FAMILY_ID
 from .native_catalog import allowed_choice as native_choice_allowed
 from .native_catalog import catalog_item as native_catalog_item
 from .native_catalog import catalog_items as native_catalog_items
@@ -103,6 +105,7 @@ from .tool_protocols import protocol_stop_ids
 from .vision_runtime import (
     HY4_STQ_VISION_PROFILE,
     HY4_VISION_PROFILE,
+    QWEN4_FAMILY_PROFILE,
     VISION_MODEL_TYPES,
     model_image_family,
     supported_image_family,
@@ -1137,7 +1140,7 @@ class Desktop:
             native_choice = native_source_choice(family, native_identity)
             fixed_native_ids = {native_item["id"] for native_item in native_catalog_items(family)}
             if (
-                family in {NATIVE_FAMILY_ID, RIPPLE_FAMILY_ID, INKLING_FAMILY_ID, HY4_FAMILY_ID}
+                family in {NATIVE_FAMILY_ID, RIPPLE_FAMILY_ID, INKLING_FAMILY_ID, HY4_FAMILY_ID, QWEN4_FAMILY_ID}
                 or item["id"] in fixed_native_ids
             ) and native_choice is None:
                 raise DesktopError("Refresh this family before downloading a model.")
@@ -2383,6 +2386,11 @@ class Desktop:
                 raise DesktopError("This Stark folder is incomplete or has no supported chat template.")
             if converted:
                 config = read_model_config(path)
+                if config.get("model_type") == QWEN4_FAMILY_ID:
+                    from .qwen4_oq4e import prepared_identity as qwen4_identity
+
+                    if qwen4_identity(path, verify_payload=True) is None:
+                        raise DesktopError("The prepared Qwen4 folder failed its checkpoint integrity check.")
                 stored_mode = (
                     "decision"
                     if is_decider(config)
@@ -2612,6 +2620,11 @@ class Desktop:
                 # A completed download may remain after cancellation or a
                 # registry failure. Validate and reuse it before any new child.
                 if kind == "native" and output.exists():
+                    if NATIVE_SOURCES[source]["architecture"] == QWEN4_FAMILY_ID:
+                        from .qwen4_oq4e import prepared_identity as qwen4_identity
+
+                        if qwen4_identity(output, verify_payload=True) is None:
+                            raise DesktopError("The cached Qwen4 download failed its checkpoint integrity check.")
                     result, failure_category = 0, None
                 else:
                     converter_result = (
@@ -2637,13 +2650,18 @@ class Desktop:
                     raise DesktopError("The downloaded model does not match its checked source. Check models again.")
                 if kind == "native":
                     pinned = NATIVE_SOURCES[source]
-                    if prepared_identity(output) != {
+                    prepared = prepared_identity(output)
+                    expected = {
                         "repo": pinned["weights_repo"],
                         "revision": pinned["weights_revision"],
                         "architecture": pinned["architecture"],
                         "weight_bytes": pinned["weight_bytes"],
                         "quantization": pinned["quantization"],
-                    }:
+                    }
+                    if prepared is not None and expected["architecture"] == QWEN4_FAMILY_ID:
+                        # Preparation rewrites the shards; its checked receipt measures the output.
+                        expected["weight_bytes"] = prepared["weight_bytes"]
+                    if prepared != expected:
                         raise DesktopError("The prepared model does not match the pinned catalogue source.")
                 with self.lock:
                     if epoch != self.epoch:
@@ -2708,6 +2726,7 @@ class Desktop:
                 "inkling2-mini-native-v1",
                 HY4_VISION_PROFILE,
                 HY4_STQ_VISION_PROFILE,
+                QWEN4_FAMILY_PROFILE,
             }
             and contract.get("schema_version") not in (3, 4, 5)
         ):
@@ -3527,9 +3546,7 @@ class Desktop:
             if not isinstance(reply.get("text"), str) or "error" in reply:
                 raise ValueError
             return completed_reply(reply)
-        tokens = worker.request(
-            {"operation": "tokenize", "text": prompt, "add_special_tokens": False}, cancelled=cancelled
-        )
+        tokens = tokenize_prompt(worker, prompt, cancelled=cancelled)
         count = tokens.get("token_count")
         if type(count) is not int or count < 0:
             raise ValueError
@@ -4003,6 +4020,7 @@ class Desktop:
                     self.context_capacity_known and self.worker and getattr(self.worker, "images", False)
                 ),
                 allow_tools=True,
+                preserve_text_parts=isinstance(self.template, Qwen4ChatTemplate),
             )
             maximum = request["maximum"]
             messages = request["messages"]
@@ -4122,6 +4140,7 @@ class Desktop:
                         call_id_prefix=uuid.uuid4().hex,
                         tool_choice=request["tool_choice"],
                         initial_thinking=reply.get("_tool_initial_thinking", False),
+                        generated_token_ids=reply.get("generated_token_ids"),
                     )
                     if tool_request
                     else (

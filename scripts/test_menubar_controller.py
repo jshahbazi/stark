@@ -1357,7 +1357,7 @@ extension EngineController {
                   TopModelRanking.entries.first(where: { $0.id == "qwen3_5" })?.searchChoices.map(\.query) ==
                       ["Qwen3.5", "Qwen3.6-27B", "Qwen3.8-27B"] else { return false }
             return rows.map(\.name) == ["Decider Flash v1.3", "Decider v1.3", "Elephant 1", "Flint", "Gemma 2", "Gemma 3", "Gemma 3 images", "Gemma 4", "GLM-5.3 Flash", "Granite", "Hy4-flash", "Inkling 2 Mini", "LFM2", "Llama", "LLaMBA",
-                "Mistral", "OLMo 3", "Phi-3", "Qwen2", "Qwen3", "Qwen3.5 / 3.8", "Qwen3.5 MoE", "Qwen3.8 Flash Next", "Ripple-65B Preview", "SmolLM3"] &&
+                "Mistral", "OLMo 3", "Phi-3", "Qwen2", "Qwen3", "Qwen3.5 / 3.8", "Qwen3.5 MoE", "Qwen3.8 Flash Next", "Qwen4", "Ripple-65B Preview", "SmolLM3"] &&
                 !rows.contains(where: { $0.id == "modernbert" })
         case "models-display-event":
             engine.apply(["event": "models", "models": [
@@ -1396,6 +1396,7 @@ extension EngineController {
                 ("olmo3", "OLMo 3", "allenai/Olmo-3-7B-Instruct"),
                 ("gemma3", "Gemma 3 images", "google/gemma-3-4b-it"),
                 ("qwen3_5_moe", "Qwen3.5 MoE", "mlx-community/Qwen3.5-35B-A3B-4bit"),
+                ("qwen4_moe", "Qwen4", "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"),
                 ("gemma4_text", "Gemma 4", "google/gemma-4-E2B-it"),
                 ("hy4_flash", "Hy4-flash", "AngelSlim/Hy4-flash-GGUF")
             ] {
@@ -3631,7 +3632,7 @@ class ControllerLifecycleTests(unittest.TestCase):
     def test_ripple_inventory_preserves_family_quantization_and_weight_size(self):
         self.exercise("models-ripple-display-event")
 
-    def test_installed_model_display_accepts_olmo3_and_gemma4_families(self):
+    def test_installed_model_display_accepts_native_families(self):
         self.exercise("models-display-native-families")
 
     def test_tool_labels_distinguish_protocol_support_and_never_grant_live_capabilities(

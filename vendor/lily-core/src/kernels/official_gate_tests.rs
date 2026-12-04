@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn direct_bf16_gate_matches_host_and_preserves_weight_bits() -> Result<()> {
     let ctx = MetalContext::new()?;
-    let (m, n, k) = (3, 4, 128);
+    let (m, n, k) = (4, 256, 2048);
     let values: Vec<f32> =
         (0..m * k).map(|i| (i as i32 % 17 - 8) as f32 / 64.0).collect();
     let weights: Vec<f32> =
@@ -15,12 +15,15 @@ fn direct_bf16_gate_matches_host_and_preserves_weight_bits() -> Result<()> {
     let original = w.codes.raw_bytes().to_vec();
     let y = Tensor::zeros(&ctx, &[m, n], DType::BF16)?;
     let yf = Tensor::zeros(&ctx, &[n], DType::F32)?;
+    let verify = Tensor::zeros(&ctx, &[m, n], DType::F32)?;
     let pass = ctx.begin_concurrent()?;
     dense_bf16_project(&ctx, &pass, &x, &w.codes, &y)?;
     gemv_quant(&ctx, &pass, &w, &x.view(0, &[k])?, &yf)?;
+    gemv_quant_rows_decode_exact(&ctx, &pass, &w, &x, &verify)?;
     pass.commit()?.wait()?;
     let actual = y.to_f32()?;
     let actual_f = yf.to_f32()?;
+    let verify = verify.to_f32()?;
     for row in 0..m {
         for out in 0..n {
             let expected: f32 =
@@ -29,6 +32,10 @@ fn direct_bf16_gate_matches_host_and_preserves_weight_bits() -> Result<()> {
                 actual[row * n + out].to_bits()
                     == half::bf16::from_f32(expected).to_f32().to_bits(),
                 "BF16 gate projection mismatch"
+            );
+            ensure!(
+                verify[row * n + out].to_bits() == expected.to_bits(),
+                "verifier gate projection mismatch"
             );
             if row == 0 {
                 ensure!(

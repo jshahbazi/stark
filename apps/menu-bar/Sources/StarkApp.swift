@@ -593,6 +593,7 @@ struct ModelFamily: Identifiable {
         case "elephant-1": return "Elephant 1"
         case "qwen3_5_moe": return "Qwen3.5 MoE"
         case "qwen4_exp": return "Qwen3.8 Flash Next"
+        case "qwen4_moe": return "Qwen4"
         case "glm5_next": return "GLM-5.3 Flash"
         case "hy4_flash": return "Hy4-flash"
         case "ricursive": return "Ripple-65B Preview"

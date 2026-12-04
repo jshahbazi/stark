@@ -1,10 +1,8 @@
 // Modified by Stark: in-process core extraction; see UPSTREAM.md.
-//! HF `config.json` parsing for Qwen3.8-Flash-Next, Qwen's `qwen4_exp` preview
-//! architecture, as written by `tools/convert/convert_qwen38_flash_next.py`
-//! (see `docs/qwen38-flash-next-checkpoint-format.md`). The file is a
-//! multimodal wrapper; lily reads `text_config`, the converter's `lily`
-//! block, and `vision_config` plus the vision token ids when the converter
-//! kept the tower (`lily.vision` says so; a conversion without it strips them).
+//! Prepared configs for Qwen3.8-Flash-Next (`qwen4_exp`) and the released
+//! Qwen4-35B-A3B (`qwen4_moe`). Each multimodal wrapper carries the text
+//! geometry, the Lily affine storage contract, and the vision geometry and
+//! control tokens when a tower is retained.
 
 use std::path::Path;
 
@@ -513,6 +511,7 @@ struct WrapperJson {
 pub const VISION_PREFIX: &str = "model.visual.";
 
 pub const FORMAT: &str = "qwen4_exp-affine-v1";
+pub const QWEN4_MOE_FORMAT: &str = "qwen4_moe-affine-v1";
 
 /// Hex digits of [`checkpoint_identity`] kept in the disk tier's key.
 const CHECKPOINT_ID_HEX: usize = 12;
@@ -563,7 +562,7 @@ pub fn checkpoint_identity(dir: &Path) -> Result<String> {
 /// M-RoPE, the only layout the vision path is written for (VISION.md).
 pub const MROPE_SECTION: &[usize] = &[11, 11, 10];
 
-/// The parsed, validated Qwen3.8-Flash-Next text model configuration.
+/// The parsed, validated Qwen hybrid model configuration.
 #[derive(Clone, Debug)]
 pub struct Qwen4ExpConfig {
     pub hidden_size: usize,
@@ -978,6 +977,67 @@ mod official_mlx_tests {
             assert!(indexed_mlx_config(value).is_err());
         }
     }
+
+    #[test]
+    fn released_qwen4_geometry_keeps_vision_and_mtp_on_the_canonical_route() {
+        let layers: Vec<&str> = (0..40)
+            .map(|i| if i % 4 == 3 { "full_attention" } else { "linear_attention" })
+            .collect();
+        let artifact = json!({
+            "model_type":"qwen4_moe", "qwen4_norm_convention":"delta",
+            "image_token_id":248056, "video_token_id":248057,
+            "vision_start_token_id":248053, "vision_end_token_id":248054,
+            "text_config": {
+                "model_type":"qwen4_moe_text", "hidden_size":2048,
+                "num_hidden_layers":40, "layer_types":layers, "vocab_size":248320,
+                "rms_norm_eps":0.000001, "max_position_embeddings":1048576, "eos_token_id":248044,
+                "num_experts":256, "num_experts_per_tok":8, "moe_intermediate_size":512,
+                "shared_expert_intermediate_size":512, "num_attention_heads":16,
+                "num_key_value_heads":2, "head_dim":256,
+                "rope_parameters": {"rope_theta":10000000, "partial_rotary_factor":0.25,
+                    "mrope_section":[11,11,10], "mrope_interleaved":true},
+                "linear_num_key_heads":16, "linear_num_value_heads":32, "linear_key_head_dim":128,
+                "linear_value_head_dim":128, "linear_conv_kernel_dim":4, "output_gate_type":"sigmoid",
+                "hidden_act":"silu", "hc_count":4, "hc_lowrank":256, "ple_layer_ids":[2],
+                "ple_embed_dim":2048, "split_ngram_parts":128, "indexer_n_heads":4, "indexer_kv_heads":1,
+                "indexer_head_dim":128, "indexer_budget":2048, "indexer_compress_ratio":4
+            },
+            "vision_config": {"model_type":"qwen4_moe_vision", "depth":27, "hidden_size":1152, "num_heads":16,
+                "intermediate_size":4304, "patch_size":16, "temporal_patch_size":2, "spatial_merge_size":2,
+                "in_channels":3, "num_position_embeddings":2304, "out_hidden_size":2048,
+                "hidden_act":"gelu_pytorch_tanh"},
+            "lily": {
+                "format":QWEN4_MOE_FORMAT, "quantization": {
+                    "default":{"bits":4,"group_size":64}, "ngram_embedding":{"bits":4,"group_size":32},
+                    "q8_groups":["attn","gdn","shared","head","embed"]
+                },
+                "ple":{"layer_multipliers":[1,3,5], "ngram_heads_vocab_sizes":vec![17;16],
+                    "ngram_heads_offsets":vec![0;16], "padded_vocab_size":512},
+                "mtp":{"layers":1,"layer_types":["full_attention"],"rope_theta":10000000},
+                "vision":{"dtype":"bf16","tensors":333}
+            }
+        });
+        let parse = |value: &serde_json::Value| {
+            Qwen4ExpConfig::from_json(&serde_json::to_vec(value).unwrap())
+        };
+        let config = parse(&artifact).unwrap();
+        assert!(config.qwen4_moe());
+        assert_eq!(config.norm_weight_bias(), 1.0);
+        assert_eq!(config.gdn_conv_channels(), 8192);
+        assert_eq!(config.ple.unwrap().head_dim(), 128);
+        for (pointer, value) in [
+            ("/lily/format", json!(FORMAT)),
+            ("/qwen4_norm_convention", json!("folded")),
+            ("/text_config/num_experts", json!(512)),
+            ("/text_config/layer_types/3", json!("linear_attention")),
+            ("/lily/mtp", serde_json::Value::Null),
+            ("/lily/vision", serde_json::Value::Null),
+        ] {
+            let mut invalid = artifact.clone();
+            *invalid.pointer_mut(pointer).unwrap() = value;
+            assert!(parse(&invalid).is_err(), "{pointer}");
+        }
+    }
 }
 
 impl Qwen4ExpConfig {
@@ -1005,16 +1065,34 @@ impl Qwen4ExpConfig {
         }
         let wrapper: WrapperJson =
             serde_json::from_slice(bytes).context("parsing config.json")?;
+        let released = wrapper.model_type == "qwen4_moe";
         ensure!(
-            wrapper.model_type == "qwen4_exp",
-            "unsupported model_type {:?}; this loader is for Qwen3.8-Flash-Next (qwen4_exp)",
-            wrapper.model_type
+            released || wrapper.model_type == "qwen4_exp",
+            "unsupported Qwen model type"
         );
+        let expected_format = if released { QWEN4_MOE_FORMAT } else { FORMAT };
         ensure!(
-            wrapper.lily.format == FORMAT,
-            "checkpoint format {:?} != {FORMAT}; re-run tools/convert",
+            wrapper.lily.format == expected_format,
+            "checkpoint format {:?} != {expected_format}",
             wrapper.lily.format
         );
+        if released {
+            ensure!(
+                value
+                    .pointer("/text_config/model_type")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("qwen4_moe_text")
+                    && value
+                        .pointer("/vision_config/model_type")
+                        .and_then(serde_json::Value::as_str)
+                        == Some("qwen4_moe_vision")
+                    && value
+                        .get("qwen4_norm_convention")
+                        .and_then(serde_json::Value::as_str)
+                        == Some("delta"),
+                "unsupported Qwen4 MoE architecture or norm convention"
+            );
+        }
         let t = wrapper.text_config;
         ensure!(
             t.layer_types.len() == t.num_hidden_layers,
@@ -1198,7 +1276,7 @@ impl Qwen4ExpConfig {
             mtp,
             vision,
         };
-        config.validate_flash_next()?;
+        config.validate_geometry(released)?;
         config.validate_vision()?;
         Ok(config)
     }
@@ -1332,9 +1410,8 @@ impl Qwen4ExpConfig {
         Ok(())
     }
 
-    /// The kernels are written for Qwen3.8-Flash-Next's exact shape; refuse
-    /// anything else loudly rather than run subtly wrong.
-    fn validate_flash_next(&self) -> Result<()> {
+    /// The affine graph is shared, with distinct admission for each geometry.
+    fn validate_geometry(&self, released: bool) -> Result<()> {
         let layer_pattern = self.layer_types.iter().enumerate().all(|(i, ty)| {
             *ty == if i % 4 == 3 {
                 LayerType::FullAttention
@@ -1342,38 +1419,70 @@ impl Qwen4ExpConfig {
                 LayerType::LinearAttention
             }
         });
-        ensure!(
+        let admitted_variant = if released {
+            self.hidden_size == 2048
+                && self.num_hidden_layers == 40
+                && self.num_experts == 256
+                && self.num_experts_per_tok == 8
+                && self.moe_intermediate_size == 512
+                && self.shared_expert_intermediate_size == 512
+                && self.num_attention_heads == 16
+                && self.linear_num_value_heads == 32
+                && self.hc_lowrank == 256
+                && self.gdn_gate == GateAct::Sigmoid
+                && self.norm_topk_prob
+                && self.mtp.is_some()
+                && self.vision.as_ref().is_some_and(|v| {
+                    v.depth == 27
+                        && v.hidden_size == 1152
+                        && v.intermediate_size == 4304
+                        && v.num_heads == 16
+                        && v.num_position_embeddings == 2304
+                        && v.patch_size == 16
+                        && v.image_token_id == 248_056
+                        && v.video_token_id == 248_057
+                        && v.vision_start_token_id == 248_053
+                        && v.vision_end_token_id == 248_054
+                })
+                && self.ple.as_ref().is_some_and(|p| {
+                    p.table_shards == 128 && p.ngram_size == 3 && p.heads_per_ngram == 8
+                })
+                && self.storage.q8_groups().len() == Q8Group::ALL.len()
+                && !self.storage.draft_head_copy()
+        } else {
             self.hidden_size == 2560
                 && (1..=48).contains(&self.num_hidden_layers)
-                && self.vocab_size == 248_320
                 && self.num_experts == 512
                 && self.num_experts_per_tok == 10
                 && self.moe_intermediate_size == 640
                 && self.shared_expert_intermediate_size == 640
                 && self.num_attention_heads == 24
+                && self.linear_num_value_heads == 48
+                && self.hc_lowrank == 320
+        };
+        ensure!(
+            admitted_variant
+                && self.vocab_size == 248_320
                 && self.num_key_value_heads == 2
                 && self.head_dim == 256
                 && self.linear_num_key_heads == 16
-                && self.linear_num_value_heads == 48
                 && self.linear_key_head_dim == 128
                 && self.linear_value_head_dim == 128
                 && self.linear_conv_kernel_dim == 4
                 && self.hc_count == 4
-                && self.hc_lowrank == 320
                 && self.indexer.n_heads == 4
                 && self.indexer.head_dim == 128
                 && self.indexer.budget == 2048
                 && self.indexer.compress_ratio == 4
                 && self.rotary_dim() == 64
                 && layer_pattern,
-            "checkpoint is not the supported Qwen3.8-Flash-Next shape"
+            "unsupported geometry for the selected Qwen model type"
         );
         if let Some(ple) = &self.ple {
             ensure!(
                 ple.layer == 1
-                    && ple.embed_dim == 2560
+                    && ple.embed_dim == self.hidden_size
                     && ple.ngram_heads() == 16
-                    && ple.head_dim() == 160
                     && ple.conv_kernel_size == 4
                     && ple.quantization.bits == 4
                     && ple.quantization.group_size == 32,
@@ -1381,6 +1490,11 @@ impl Qwen4ExpConfig {
             );
         }
         Ok(())
+    }
+
+    /// The released 35B MoE is the only admitted variant at this width.
+    pub(super) fn qwen4_moe(&self) -> bool {
+        self.hidden_size == 2048
     }
 
     /// Rotary dims of each attention head (the rest pass through unrotated).

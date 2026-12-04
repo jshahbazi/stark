@@ -1,5 +1,7 @@
 # Model change and experiment ledger
 
+- [20261203-QWEN4-01 and -02 · Qwen4-35B-A3B oQ4e-MTP](2026-12-03-qwen4-35b-a3b.md) records the release architecture, quantization choices, lossless repacking and model-bound checks.
+
 [Look up research and speed changes by model](../MODEL_RESEARCH.md), including benchmark comparisons and branch-only attempts. The [source index](source-index.md) groups individual reports by family and topic.
 
 - [20261202-LILYSQ4-01–05, LILYPREFILL-01–03, and LILYINT8-01–02 · Lily SQ4 and INT8 prefill](../benchmarks/2026-12-02-lily-sq4-and-int8-prefill.md) records the isolated SQ4 gain, the rejected decode and hybrid paths, exact packed tile controls, the stock 4K stage profile, and the slower stock-Q4 INT8 activation path. Keep stock on the measured M5 Max setup.

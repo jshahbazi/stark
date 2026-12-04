@@ -1443,6 +1443,22 @@ def test_hy4_sushi_is_the_only_catalog_and_search_choice():
     assert catalog.search_catalog("Hy4-flash Sushi", offline=True)["items"] == [{**sushi, "family_id": HY4_FAMILY_ID}]
 
 
+def test_qwen4_catalog_pins_the_vision_and_mtp_pack(monkeypatch):
+    from stark_convert.native_catalog import QWEN4_CHOICE, QWEN4_FAMILY_ID, QWEN_FAMILY_ID, source_choice
+
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    report = catalog.family_catalog(QWEN4_FAMILY_ID, limit=1)
+    (item,) = report["items"]
+    assert report["next_offset"] is None
+    assert item["repo"] == "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
+    assert item["revision"] == "1818a053e7a73515b84be7661dd628c4db7e375f"
+    assert item["artifact_modes"] == ["vision-language"]
+    assert item["default_artifact_mode"] == "vision-language"
+    assert source_choice(QWEN4_FAMILY_ID, item) == QWEN4_CHOICE
+    assert source_choice(QWEN_FAMILY_ID, item) is None
+    assert catalog.search_catalog("Qwen4-35B-A3B", offline=True)["items"] == [{**item, "family_id": QWEN4_FAMILY_ID}]
+
+
 def test_native_glm_source_choice_rejects_modified_entry():
     from stark_convert.native_catalog import CHOICE, FAMILY_ID, catalog_item, source_choice
 

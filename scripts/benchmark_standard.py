@@ -2937,9 +2937,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self.error(404, "not_found")
 
     def tokenize(self, text):
-        reply = self.server.worker.request(
-            {"operation": "tokenize", "text": text, "add_special_tokens": False}
-        )
+        from stark_convert.chat import tokenize_prompt
+
+        reply = tokenize_prompt(self.server.worker, text)
         if reply.get("error") or "token_ids" not in reply:
             raise ValueError("tokenization_failed")
         return reply["token_ids"]

@@ -12,6 +12,8 @@ FAMILY_ID = "glm5_next"
 CHOICE = "glm53-q2"
 QWEN_FAMILY_ID = "qwen4_exp"
 QWEN_CHOICE = "qwen38-mixed"
+QWEN4_FAMILY_ID = "qwen4_moe"
+QWEN4_CHOICE = "qwen4-35b-a3b-oq4e-mtp"
 FLINT_FAMILY_ID = "flint"
 FLINT_CHOICE = "flint-int4"
 RIPPLE_FAMILY_ID = "ricursive"
@@ -21,6 +23,7 @@ HY4_CHOICE = "hy4-sushi-stq"
 _NATIVE_CHOICES = {
     FAMILY_ID: (CHOICE,),
     QWEN_FAMILY_ID: (QWEN_CHOICE, "qwen38-lily-q4-xl", "qwen38-mlx-serve-mixed"),
+    QWEN4_FAMILY_ID: (QWEN4_CHOICE,),
     FLINT_FAMILY_ID: (FLINT_CHOICE,),
     RIPPLE_FAMILY_ID: ("ripple-q8", "ripple-q4-k-m"),
     HY4_FAMILY_ID: (HY4_CHOICE,),
@@ -29,6 +32,8 @@ _NATIVE_CHOICES = {
     # revision, which the app's installed-model matching cannot tell apart.
     INKLING_FAMILY_ID: (INKLING_CHOICE,),
 }
+_VISION_ONLY_FAMILIES = {INKLING_FAMILY_ID, HY4_FAMILY_ID, QWEN4_FAMILY_ID}
+_VISION_ONLY_CHOICES = {INKLING_CHOICE, HY4_CHOICE, QWEN4_CHOICE}
 
 
 def source_for(choice: str) -> dict | None:
@@ -56,19 +61,23 @@ def family_definition(family: str = FAMILY_ID) -> dict:
         if family == HY4_FAMILY_ID
         else "Inkling 2 Mini"
         if family == INKLING_FAMILY_ID
+        else "Qwen4"
+        if family == QWEN4_FAMILY_ID
         else "Flint"
         if family == FLINT_FAMILY_ID
         else "GLM-5.3 Flash",
-        "architecture_aliases": [family, "hy_v4_flash"] if family == HY4_FAMILY_ID else [family],
+        "architecture_aliases": [family, "hy_v4_flash"]
+        if family == HY4_FAMILY_ID
+        else [family, "qwen4_moe_text"]
+        if family == QWEN4_FAMILY_ID
+        else [family],
         "config_classes": [],
         "model_kind": "language",
         "conversion": {
             "status": "implemented",
-            "containers": [".safetensors"]
-            if family in {FLINT_FAMILY_ID, INKLING_FAMILY_ID, HY4_FAMILY_ID}
-            else [".gguf"],
+            "containers": [".safetensors"] if family in {FLINT_FAMILY_ID, *_VISION_ONLY_FAMILIES} else [".gguf"],
             "source_formats": [source_for(choice)["quantization"] for choice in _NATIVE_CHOICES[family]]
-            if family in {RIPPLE_FAMILY_ID, INKLING_FAMILY_ID, HY4_FAMILY_ID}
+            if family in {RIPPLE_FAMILY_ID, *_VISION_ONLY_FAMILIES}
             else ["MLX affine INT4"]
             if family == FLINT_FAMILY_ID
             else ["UD-Q2_K_XL"],
@@ -86,13 +95,15 @@ def family_definition(family: str = FAMILY_ID) -> dict:
                 "caveats": [],
             },
             "vision-language": {
-                "status": "conditional" if family in {INKLING_FAMILY_ID, HY4_FAMILY_ID} else "unsupported",
+                "status": "conditional" if family in _VISION_ONLY_FAMILIES else "unsupported",
                 "message": "Inkling 2 Mini includes its image tower."
                 if family == INKLING_FAMILY_ID
                 else "Hy4-flash includes its BF16 image projector."
                 if family == HY4_FAMILY_ID
+                else "The pinned Qwen4 oQ4e artifact retains its BF16 vision tower and MTP head."
+                if family == QWEN4_FAMILY_ID
                 else "Image input is not supported for this model family.",
-                "caveats": ["local_image_checks_required"] if family in {INKLING_FAMILY_ID, HY4_FAMILY_ID} else [],
+                "caveats": ["local_image_checks_required"] if family in _VISION_ONLY_FAMILIES else [],
             },
         },
     }
@@ -120,6 +131,8 @@ def catalog_item(choice: str = CHOICE) -> dict:
         name = "Qwen3.8-Flash-Next-MLX-Serve-mixed-4-8bit"
     elif choice == INKLING_CHOICE:
         name = "Inkling 2 Mini"
+    elif choice == QWEN4_CHOICE:
+        name = "Qwen4-35B-A3B oQ4e MTP"
     else:
         raise ValueError("unknown native catalog choice")
     return {
@@ -128,16 +141,20 @@ def catalog_item(choice: str = CHOICE) -> dict:
         "revision": revision,
         **({"download_revision": INKLING_DOWNLOAD_REVISION} if choice == INKLING_CHOICE else {}),
         "name": name,
-        "size_label": "65B" if source["architecture"] == RIPPLE_FAMILY_ID else None,
+        "size_label": "65B"
+        if choice in _NATIVE_CHOICES[RIPPLE_FAMILY_ID]
+        else "35B"
+        if choice == QWEN4_CHOICE
+        else None,
         "parameter_count": 64_782_689_360 if source["architecture"] == RIPPLE_FAMILY_ID else None,
         "weight_bytes": source["weight_bytes"],
         "quantization": source["quantization"],
         "artifact_modes": ["vision-language"]
-        if choice in {INKLING_CHOICE, HY4_CHOICE}
+        if choice in _VISION_ONLY_CHOICES
         else ["text", "vision-language"]
         if choice in {"qwen38-lily-q4-xl", "qwen38-mlx-serve-mixed"}
         else ["text"],
-        "default_artifact_mode": "vision-language" if choice in {INKLING_CHOICE, HY4_CHOICE} else "text",
+        "default_artifact_mode": "vision-language" if choice in _VISION_ONLY_CHOICES else "text",
         "downloadable": True,
         "model_group": None,
     }

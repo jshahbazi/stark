@@ -815,6 +815,8 @@ These rules are for optimization work on one engine. To compare engines, or to s
 
 ## Checklist for a new family
 
+For a new Qwen4 pack, compare routed-expert and n-gram bit widths separately against the packed kernels. Record whether repacking preserves the source working-set advantage. On the 35B-A3B oQ4e-MTP pack the whole import grew by 0.13 GB. Widening the routed experts in oQ3e-MTP alone would cost about 4 GB. [Verified preparation and estimates](model-experiments/2026-12-03-qwen4-35b-a3b.md)
+
 1. Count per token: command submissions, waits, uploads, bytes read back. Get to one submission and one completion per token before anything else.
 2. Settle the precision policy against a reference, and record which pack and per-tensor widths are being run.
 3. Time the sampler on a real readout for each sampling mode.

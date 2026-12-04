@@ -32,6 +32,7 @@ from .vision_runtime import (
     GEMMA4_FAMILY_PROFILE,
     HY4_STQ_VISION_PROFILE,
     HY4_VISION_PROFILE,
+    QWEN4_FAMILY_PROFILE,
     _current_os_version,
     artifact_image_family,
     family_image_input_contract,
@@ -238,7 +239,7 @@ def check_identity(worker) -> dict:
         raise ImageCheckError("Cannot identify this image runtime.")
     package = Path(__file__).parent
     checker = hashlib.sha256()
-    for name in (
+    sources = (
         "image_checks.py",
         "chat.py",
         "vision_runtime.py",
@@ -247,7 +248,10 @@ def check_identity(worker) -> dict:
         "hybrid_image_memory.py",
         "media.py",
         "_build_metadata.py",
-    ):
+    )
+    if contract["family_profile"] == QWEN4_FAMILY_PROFILE:
+        sources += ("qwen4_chat.py", "_third_party/qwen4/encoding.py")
+    for name in sources:
         checker.update(name.encode())
         checker.update(bytes.fromhex(file_hash(package / name)))
     return {
@@ -452,7 +456,7 @@ def _valid_reply(reply: dict, maximum: int, *, inkling: bool = False) -> bool:
 
 def verify_images(worker, ready: dict, *, directory: Path | None = None) -> bool:
     """Run or reuse local checks. Return whether an existing receipt was reused."""
-    from .chat import ChatImageError, load_template
+    from .chat import ChatImageError, load_template, prompt_arguments, tokenize_prompt
 
     store = None
     identity = None
@@ -498,11 +502,11 @@ def verify_images(worker, ready: dict, *, directory: Path | None = None) -> bool
             )
 
         worker._image_deadline = worker._verification_deadline
-        text = worker.request({"operation": "generate", "rendered_prompt": prompt(), **options})
+        text = worker.request({"operation": "generate", **prompt_arguments(prompt()), **options})
         if not _valid_reply(text, maximum, inkling=inkling) or text["input_tokens"] + maximum > context:
             raise ImageCheckError("The model did not pass the text execution check.")
         image_prompt = prompt(True)
-        tokens = worker.request({"operation": "tokenize", "text": image_prompt, "add_special_tokens": False})
+        tokens = tokenize_prompt(worker, image_prompt)
         base_count = tokens.get("token_count")
         if (
             "error" in tokens

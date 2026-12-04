@@ -295,6 +295,7 @@ fn extend_eos(
 pub fn recognizes(path: &Path) -> Result<bool> {
     let value = config(path)?;
     Ok(value.get("type").and_then(Value::as_str) == Some(uzu::CONFIG_TYPE)
+        || released_qwen_checkpoint(&value)
         || matches!(
             value.get("model_type").and_then(Value::as_str),
             Some("glm5_next" | "qwen4_exp" | "flint" | "ricursive")
@@ -343,20 +344,27 @@ fn glm_exl3_checkpoint(config: &Value) -> bool {
         && config.pointer("/expert_streaming/quant").and_then(Value::as_str) == Some("exl3-k3-mul1")
 }
 
+fn released_qwen_checkpoint(config: &Value) -> bool {
+    config.get("model_type").and_then(Value::as_str) == Some("qwen4_moe")
+        && config.pointer("/text_config/model_type").and_then(Value::as_str) == Some("qwen4_moe_text")
+        && config.pointer("/lily/format").and_then(Value::as_str) == Some("qwen4_moe-affine-v1")
+}
+
 fn mixed_precision_checkpoint(config: &Value) -> bool {
-    config.get("model_type").and_then(Value::as_str) == Some("qwen4_exp")
-        && (config.pointer("/lily/format").and_then(Value::as_str) == Some("qwen4_exp-affine-v1")
-            || (config.pointer("/text_config/ple_storage/manifest").and_then(Value::as_str)
-                == Some("ple_manifest.json")
-                && config.pointer("/quantization/mode").and_then(Value::as_str) == Some("affine")
-                && config.pointer("/quantization/bits").and_then(Value::as_u64) == Some(4)
-                && config.pointer("/quantization/group_size").and_then(Value::as_u64) == Some(64))
-            || (config.pointer("/ngram_table/file").and_then(Value::as_str) == Some("ngram_table.bin")
-                && config.pointer("/ngram_table/bits").and_then(Value::as_u64) == Some(4)
-                && config.pointer("/ngram_table/group_size").and_then(Value::as_u64) == Some(32)
-                && config.pointer("/quantization/mode").and_then(Value::as_str) == Some("affine")
-                && config.pointer("/quantization/bits").and_then(Value::as_u64) == Some(4)
-                && config.pointer("/quantization/group_size").and_then(Value::as_u64) == Some(64)))
+    released_qwen_checkpoint(config)
+        || config.get("model_type").and_then(Value::as_str) == Some("qwen4_exp")
+            && (config.pointer("/lily/format").and_then(Value::as_str) == Some("qwen4_exp-affine-v1")
+                || (config.pointer("/text_config/ple_storage/manifest").and_then(Value::as_str)
+                    == Some("ple_manifest.json")
+                    && config.pointer("/quantization/mode").and_then(Value::as_str) == Some("affine")
+                    && config.pointer("/quantization/bits").and_then(Value::as_u64) == Some(4)
+                    && config.pointer("/quantization/group_size").and_then(Value::as_u64) == Some(64))
+                || (config.pointer("/ngram_table/file").and_then(Value::as_str) == Some("ngram_table.bin")
+                    && config.pointer("/ngram_table/bits").and_then(Value::as_u64) == Some(4)
+                    && config.pointer("/ngram_table/group_size").and_then(Value::as_u64) == Some(32)
+                    && config.pointer("/quantization/mode").and_then(Value::as_str) == Some("affine")
+                    && config.pointer("/quantization/bits").and_then(Value::as_u64) == Some(4)
+                    && config.pointer("/quantization/group_size").and_then(Value::as_u64) == Some(64)))
 }
 
 pub struct Model {
@@ -720,7 +728,7 @@ impl Model {
     }
 
     pub fn image_family_profile(&self) -> Option<(&'static str, u32)> {
-        self.image_artifact.as_ref().map(|_| (image::artifact::PROFILE, 1))
+        self.image_artifact.as_ref().map(|artifact| (artifact.profile, 1))
     }
 
     pub fn prepare_image(
@@ -1719,6 +1727,27 @@ mod tests {
         assert!(!mixed_precision_checkpoint(&serde_json::json!({
             "model_type": "flint", "lily": {"format": "qwen4_exp-affine-v1"}
         })));
+    }
+
+    #[stark_test]
+    fn mixed_precision_selection_requires_the_prepared_qwen4_contract() {
+        let prepared = serde_json::json!({
+            "model_type": "qwen4_moe",
+            "text_config": {"model_type": "qwen4_moe_text"},
+            "lily": {"format": "qwen4_moe-affine-v1"},
+        });
+        assert!(released_qwen_checkpoint(&prepared));
+        assert!(mixed_precision_checkpoint(&prepared));
+        for (pointer, replacement) in [
+            ("/lily", serde_json::Value::Null),
+            ("/lily/format", serde_json::json!("qwen4_exp-affine-v1")),
+            ("/text_config/model_type", serde_json::json!("qwen4_exp_text")),
+            ("/model_type", serde_json::json!("qwen4_exp")),
+        ] {
+            let mut invalid = prepared.clone();
+            *invalid.pointer_mut(pointer).unwrap() = replacement;
+            assert!(!mixed_precision_checkpoint(&invalid), "{pointer}");
+        }
     }
 
     #[stark_test]

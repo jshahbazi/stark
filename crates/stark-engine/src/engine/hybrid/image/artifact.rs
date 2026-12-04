@@ -18,6 +18,14 @@ use crate::engine::vision::VisionArtifactIdentity;
 
 pub const PROFILE: &str = "qwen38-lily-retained-bf16-vision-v1";
 const PROCESSOR: &str = "022f906548d5a89d3a18c61c0a87de760db8c81d618437501baa3dcdc14d4ecd";
+pub const QWEN4_PROFILE: &str = "qwen4-retained-bf16-vision-v1";
+const QWEN4_PROCESSOR: &str = "87f21cf5bc2c54d3932ae6f9c1a7a7bae4fa08f622a78b92242ff291f1aaad3b";
+const QWEN4_WEIGHTS: (&str, &str) =
+    ("mlx-community/Qwen4-35B-A3B-oQ4e-mtp", "1818a053e7a73515b84be7661dd628c4db7e375f");
+const QWEN4_METADATA: (&str, &str) = ("Qwen/Qwen4-35B-A3B", "c06f0c19d9411aba77f8d5948f69ae825c7161cb");
+const QWEN4_ARTIFACT_SHA256: &str = "7b70b5c74947e9500a2cbb0327634ce26955a7d28ac7308409948c959cd917eb";
+const QWEN4_CONFIG_SHA256: &str = "38b34f9aa96d815d3c21f089b92e5b6c327225238d38fbf0928dba218101e54b";
+const QWEN4_INDEX_SHA256: &str = "1a89a8c064d5ea9538ce8f3c6063e7c6123fafbe95b284b748e6f6fb10df8648";
 // Keep validation bounded while allowing independent shards to use the disk's
 // bandwidth. Each verifier owns an 8 MiB read buffer and no model state.
 const HASH_WORKERS: usize = 4;
@@ -134,6 +142,7 @@ struct Manifest {
 
 pub(in crate::engine::hybrid) struct ImageArtifact {
     pub identity: VisionArtifactIdentity,
+    pub profile: &'static str,
     pub source: String,
     pub revision: String,
     signatures: BTreeMap<String, Vec<u64>>,
@@ -258,6 +267,14 @@ fn source_identity_matches(
     receipt: &Value,
     config_sha256: &str,
 ) -> bool {
+    let architecture = config["model_type"].as_str();
+    let (metadata_source, metadata_revision) = match architecture {
+        Some("qwen4_exp") => (source, revision),
+        Some("qwen4_moe") if (source, revision) == QWEN4_WEIGHTS && super::super::released_qwen_checkpoint(config) => {
+            QWEN4_METADATA
+        },
+        _ => return false,
+    };
     let valid_source = !source.is_empty()
         && source.len() <= 256
         && source.split('/').count() <= 2
@@ -268,17 +285,16 @@ fn source_identity_matches(
     valid_source
         && revision.len() == 40
         && revision.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        && config["model_type"] == "qwen4_exp"
         && config["stark_native_hybrid"]["schema_version"].as_u64() == Some(1)
         && config["stark_native_hybrid"]["source"] == source
         && config["stark_native_hybrid"]["revision"] == revision
         && receipt["schema_version"].as_u64() == Some(1)
-        && receipt["architecture"] == "qwen4_exp"
+        && receipt["architecture"].as_str() == architecture
         && receipt["config_sha256"] == config_sha256
         && receipt["weights_source"]["repo"] == source
         && receipt["weights_source"]["revision"] == revision
-        && receipt["metadata_source"]["repo"] == source
-        && receipt["metadata_source"]["revision"] == revision
+        && receipt["metadata_source"]["repo"] == metadata_source
+        && receipt["metadata_source"]["revision"] == metadata_revision
 }
 
 impl ImageArtifact {
@@ -287,12 +303,19 @@ impl ImageArtifact {
         let manifest_bytes = read(&path.join("stark-image-artifact.json"), 128 * 1024)?;
         let manifest_sha256 = format!("{:x}", Sha256::digest(&manifest_bytes));
         let manifest: Manifest = serde_json::from_slice(&manifest_bytes)?;
-        if manifest.kind != "Qwen38RetainedVisionArtifact"
-            || manifest.schema_version != 6
-            || manifest.family_profile != PROFILE
+        let (architecture, profile) =
+            match (manifest.kind.as_str(), manifest.family_profile.as_str(), manifest.processor_sha256.as_str()) {
+                ("Qwen38RetainedVisionArtifact", PROFILE, PROCESSOR) => ("qwen4_exp", PROFILE),
+                ("Qwen4RetainedVisionArtifact", QWEN4_PROFILE, QWEN4_PROCESSOR) => ("qwen4_moe", QWEN4_PROFILE),
+                _ => return Err(Error::Invalid("retained image artifact profile")),
+            };
+        if manifest.schema_version != 6
             || manifest.family_version != 1
-            || manifest.processor_sha256 != PROCESSOR
             || !(1..=256).contains(&manifest.weight_files.len())
+            || (profile == QWEN4_PROFILE
+                && (manifest.artifact_sha256 != QWEN4_ARTIFACT_SHA256
+                    || manifest.config_sha256 != QWEN4_CONFIG_SHA256
+                    || manifest.index_sha256 != QWEN4_INDEX_SHA256))
         {
             return Err(Error::Invalid("retained image artifact profile"));
         }
@@ -313,13 +336,15 @@ impl ImageArtifact {
         let config: Value = serde_json::from_slice(&read(&path.join("config.json"), 8 * 1024 * 1024)?)?;
         let (receipt_sha256, receipt_signature, _) = hash(&path.join("native-source.json"), 8 * 1024 * 1024)?;
         let receipt: Value = serde_json::from_slice(&read(&path.join("native-source.json"), 8 * 1024 * 1024)?)?;
-        if !source_identity_matches(
-            &manifest.model_source,
-            &manifest.model_revision,
-            &config,
-            &receipt,
-            &manifest.config_sha256,
-        ) || signature(&open(&path.join("native-source.json"))?)? != receipt_signature
+        if config["model_type"] != architecture
+            || !source_identity_matches(
+                &manifest.model_source,
+                &manifest.model_revision,
+                &config,
+                &receipt,
+                &manifest.config_sha256,
+            )
+            || signature(&open(&path.join("native-source.json"))?)? != receipt_signature
             || format!("{:x}", Sha256::digest(read(&path.join("native-source.json"), 8 * 1024 * 1024)?))
                 != receipt_sha256
         {
@@ -402,6 +427,7 @@ impl ImageArtifact {
             },
             source: manifest.model_source,
             revision: manifest.model_revision,
+            profile,
             signatures,
         })
     }
@@ -583,6 +609,30 @@ mod tests {
         assert!(!source_identity_matches(source, revision, &config, &receipt, &digest));
         receipt["metadata_source"]["revision"] = serde_json::json!(revision);
         config["stark_native_hybrid"]["source"] = serde_json::json!("other/model");
+        assert!(!source_identity_matches(source, revision, &config, &receipt, &digest));
+    }
+
+    #[stark_test]
+    fn qwen4_image_source_binds_quantized_weights_and_official_metadata() {
+        let (source, revision) = QWEN4_WEIGHTS;
+        let (official_source, official_revision) = QWEN4_METADATA;
+        let digest = "a".repeat(64);
+        let config = serde_json::json!({
+            "model_type": "qwen4_moe",
+            "text_config": {"model_type": "qwen4_moe_text"},
+            "lily": {"format": "qwen4_moe-affine-v1"},
+            "stark_native_hybrid": {"schema_version": 1, "source": source, "revision": revision}
+        });
+        let mut receipt = serde_json::json!({
+            "schema_version": 1,
+            "architecture": "qwen4_moe",
+            "config_sha256": digest,
+            "weights_source": {"repo": source, "revision": revision},
+            "metadata_source": {"repo": official_source, "revision": official_revision}
+        });
+        assert!(source_identity_matches(source, revision, &config, &receipt, &digest));
+        assert!(!source_identity_matches(official_source, official_revision, &config, &receipt, &digest));
+        receipt["metadata_source"]["revision"] = serde_json::json!(revision);
         assert!(!source_identity_matches(source, revision, &config, &receipt, &digest));
     }
 }

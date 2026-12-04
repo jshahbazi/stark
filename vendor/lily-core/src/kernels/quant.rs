@@ -209,6 +209,16 @@ pub fn gemv_quant_rows_decode_exact(
     x: &Tensor,
     y: &Tensor,
 ) -> Result<()> {
+    if w.bits == 16 {
+        ensure!(
+            x.shape().len() == 2
+                && (1..=4).contains(&x.shape()[0])
+                && x.shape()[1] == w.in_features()
+                && y.numel() == x.shape()[0] * w.out_features(),
+            "decode row projection geometry"
+        );
+        return dense_bf16_project(ctx, pass, x, &w.codes, y);
+    }
     let (n, k) = check_quant(w)?;
     ensure!(
         x.dtype() == DType::BF16 && x.shape().len() == 2,

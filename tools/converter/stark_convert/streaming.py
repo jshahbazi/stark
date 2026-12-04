@@ -756,11 +756,12 @@ def write_plan(
         for op in operations
     ):
         raise ConversionError("invalid_scalar_transform")
-    if any(op.kind in {"mlx_repack", "mlx_params", "mlx_widen"} for op in operations):
+    mlx_operations = {"mlx_repack", "mlx_params", "mlx_widen", "mlx_split_groups"}
+    if any(op.kind in mlx_operations for op in operations):
         from .compressed import validate_mlx_operation
 
         for op in operations:
-            if op.kind in {"mlx_repack", "mlx_params", "mlx_widen"}:
+            if op.kind in mlx_operations:
                 validate_mlx_operation(op)
     for op in operations:
         if op.kind == "transpose_f32" and (
@@ -820,6 +821,10 @@ def write_plan(
                     from .compressed import write_mlx_widen
 
                     peak = max(peak, write_mlx_widen(op, output, chunk_bytes))
+                elif op.kind == "mlx_split_groups":
+                    from .compressed import write_mlx_split_groups
+
+                    peak = max(peak, write_mlx_split_groups(op, output, chunk_bytes))
                 else:
                     raise ConversionError("Conversion plan has an invalid operation")
                 if output.tell() - before != op.nbytes:

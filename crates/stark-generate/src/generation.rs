@@ -171,7 +171,10 @@ enum Request {
     },
     ResetCache {},
     PrepareImage {
-        rendered_prompt: String,
+        #[serde(default, deserialize_with = "present_value")]
+        rendered_prompt: Option<String>,
+        #[serde(default, deserialize_with = "present_value")]
+        input_token_ids: Option<Vec<u32>>,
         image: ImageReference,
         context_tokens: u32,
         max_new_tokens: u32,
@@ -253,7 +256,7 @@ fn image_family_limits(
         | ("qwen35-dense-affine-merged-v3", 3, 3)
         | ("qwen35-moe-affine-merged-v4", 4, 3)
         | ("qwen35-moe-bf16-merged-v5", 5, 3) => ((16, 2), 4096, 1024),
-        ("qwen38-lily-retained-bf16-vision-v1", 1, 6) => ((16, 2), 65_536, 16_384),
+        ("qwen38-lily-retained-bf16-vision-v1" | "qwen4-retained-bf16-vision-v1", 1, 6) => ((16, 2), 65_536, 16_384),
         (
             "gemma4-e2b-bf16-v1"
             | "gemma4-e4b-bf16-v1"
@@ -283,6 +286,7 @@ mod image_family_tests {
             ("qwen35-moe-affine-merged-v4", 4, 3, (16, 2), (4096, 1024, 1048576)),
             ("qwen35-moe-bf16-merged-v5", 5, 3, (16, 2), (4096, 1024, 1048576)),
             ("qwen38-lily-retained-bf16-vision-v1", 1, 6, (16, 2), (65_536, 16_384, 16_777_216)),
+            ("qwen4-retained-bf16-vision-v1", 1, 6, (16, 2), (65_536, 16_384, 16_777_216)),
             ("gemma4-e2b-bf16-v1", 1, 4, (16, 3), (2520, 280, 645120)),
             ("gemma4-e4b-bf16-v1", 1, 4, (16, 3), (2520, 280, 645120)),
             ("gemma4-31b-bf16-v1", 1, 4, (16, 3), (2520, 280, 645120)),
@@ -1448,12 +1452,17 @@ impl<B: GenerationBackend> GenerationWorker<B> {
             },
             Request::PrepareImage {
                 rendered_prompt,
+                input_token_ids,
                 image,
                 context_tokens,
                 max_new_tokens,
                 request_id,
             } => {
-                if rendered_prompt.len() > self.budget.input_bytes {
+                if rendered_prompt.as_ref().is_some_and(|prompt| prompt.len() > self.budget.input_bytes)
+                    || input_token_ids
+                        .as_ref()
+                        .is_some_and(|ids| ids.len() > self.budget.input_bytes / std::mem::size_of::<u32>())
+                {
                     return Err("resource_budget_exceeded");
                 }
                 if !self.backend.supports_images() || self.media.is_none() {
@@ -1477,8 +1486,12 @@ impl<B: GenerationBackend> GenerationWorker<B> {
                 if self.backend.cancelled(request_id)? {
                     return Err("generation_cancelled");
                 }
-                let tokens = self.tokenize(&rendered_prompt, false)?;
-                if tokens.is_empty() {
+                let tokens = match (rendered_prompt, input_token_ids) {
+                    (Some(prompt), None) => self.tokenize(&prompt, false)?,
+                    (None, Some(ids)) => ids,
+                    _ => return Err("invalid_image_request"),
+                };
+                if tokens.is_empty() || !valid_ids(&tokens, self.backend.vocab_size()) {
                     return Err("invalid_image_request");
                 }
                 // The one source image placeholder cannot shrink. Reject a
@@ -3169,6 +3182,23 @@ mod tests {
         assert_eq!(post(&mut worker, request)["error"], "invalid_prepared_image");
         assert_eq!(post(&mut worker, json!({"operation":"discard_image"}))["discarded"], false);
         assert_eq!(post(&mut worker, standard())["finish_reason"], "eos");
+    }
+
+    #[test]
+    fn image_prepare_accepts_explicit_ids_and_rejects_ambiguous_or_invalid_inputs() {
+        let root = crate::media::tests::PrivateRoot::new();
+        let mut worker = image_worker(&root);
+        let mut request = image_prepare(&root);
+        request["input_token_ids"] = json!([2, 3]);
+        assert_eq!(post(&mut worker, request.clone())["error"], "invalid_image_request");
+        request.as_object_mut().unwrap().remove("rendered_prompt");
+        assert!(post(&mut worker, request.clone()).get("prepared_id").is_some());
+        assert_eq!(worker.backend.tokenization_calls, 0);
+        for ids in [json!([]), json!([u32::MAX])] {
+            request["input_token_ids"] = ids;
+            assert_eq!(post(&mut worker, request.clone())["error"], "invalid_image_request");
+        }
+        assert_eq!(worker.backend.image_preparations, 1);
     }
 
     #[test]

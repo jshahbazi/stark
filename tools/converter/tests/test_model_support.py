@@ -66,6 +66,7 @@ def test_matrix_is_shared_bounded_mutation_safe_and_separate_from_qualification(
         "glm5_next",
         "hy4_flash",
         "inkling2_loop",
+        "qwen4_moe",
         "ricursive",
     }
     family_ids = [item["family_id"] for item in matrix["families"]]

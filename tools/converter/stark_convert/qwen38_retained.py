@@ -224,7 +224,11 @@ def validate_native_geometry(architecture):
 def vision_tensor_shapes(config):
     """Mirror the exact BF16 names and shapes consumed by vision_weights.rs."""
     validate_vision_config(config)
-    v = config["vision_config"]
+    return bf16_vision_tensor_shapes(config["vision_config"])
+
+
+def bf16_vision_tensor_shapes(v):
+    """Describe the same BF16 tower graph for already validated geometry."""
     h, intermediate, out = v["hidden_size"], v["intermediate_size"], v["out_hidden_size"]
     merge = h * v["spatial_merge_size"] ** 2
     shapes = {

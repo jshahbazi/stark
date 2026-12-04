@@ -1,6 +1,6 @@
 // Modified by Stark: in-process core extraction; see UPSTREAM.md.
-//! The vision tower's weights (`model.visual.*`), resident bf16 on the GPU
-//! exactly as the converter copied them (`docs/qwen38-flash-next-checkpoint-format.md`).
+//! The retained Qwen vision tower's weights (`model.visual.*`), resident BF16
+//! on the GPU. The loader normalizes patch input layout when needed.
 //! Every shape is checked against `VisionConfig`, so a checkpoint whose
 //! `config.json` and tensors disagree fails at load. Loading only: the
 //! compute is `docs/architecture.md`, "The vision tower", and the layouts here are
@@ -113,7 +113,7 @@ fn patch_channels_first(input: &[u8], shape: [usize; 5]) -> Result<Vec<u8>> {
 pub(crate) fn load(
     loader: &Loader<'_>,
     v: &VisionConfig,
-    indexed_mlx: bool,
+    allow_channels_last: bool,
 ) -> Result<VisionWeights> {
     let h = v.hidden_size;
     let bytes = std::cell::Cell::new(0usize);
@@ -135,7 +135,7 @@ pub(crate) fn load(
         [h, v.temporal_patch_size, v.patch_size, v.patch_size, v.in_channels];
     let canonical =
         [h, v.in_channels, v.temporal_patch_size, v.patch_size, v.patch_size];
-    let conv = if indexed_mlx
+    let conv = if allow_channels_last
         && loader
             .checkpoint()
             .meta(&patch_name)
@@ -146,7 +146,7 @@ pub(crate) fn load(
                 .checkpoint()
                 .meta(&patch_name)
                 .is_some_and(|meta| meta.dtype == SafetensorsDType::BF16),
-            "indexed MLX patch embedding requires BF16 storage"
+            "channels-last patch embedding requires BF16 storage"
         );
         // Read the small patch projection before allocating its final GPU
         // buffer. No redundant source GPU allocation survives model loading.

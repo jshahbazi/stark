@@ -1,8 +1,8 @@
 // Modified by Stark: in-process core extraction; see UPSTREAM.md.
-//! Checkpoint loading for Qwen3.8-Flash-Next in lily's `qwen4_exp-affine-v1`
-//! layout (`docs/qwen38-flash-next-checkpoint-format.md`). Tensor names are
-//! the Hugging Face names; every linear projection and both embedding tables
-//! are affine `{weight, scales, biases}` triples, the vision tower stays bf16.
+//! Checkpoint loading for the Qwen3.8-Flash-Next preview and Qwen4-35B-A3B.
+//! Tensor names follow the canonical Hugging Face layout. Projections and
+//! embeddings use affine `{weight, scales, biases}` triples, with admitted
+//! BF16 gates and a retained BF16 vision tower.
 //! Every tensor in the file must be consumed or explicitly skip-listed so a
 //! name-scheme drift fails loudly.
 
@@ -190,7 +190,10 @@ pub struct SessionContext {
 /// fused stack (q|k|v, the GDN `in_proj_*`, the shared gate|up) is one width:
 /// every base must be in the same group, and the loader's row concatenation
 /// rejects slices of different packed widths anyway.
-fn expected_bits(storage: StoragePolicy, bases: &[&str]) -> usize {
+fn expected_bits(storage: StoragePolicy, qwen4_moe: bool, bases: &[&str]) -> usize {
+    if qwen4_moe && bases.len() == 1 && bases[0].ends_with(".mlp.gate") {
+        return 16;
+    }
     if storage.external_mlx()
         && bases.len() == 1
         && (bases[0].ends_with(".block_inject_weight")
@@ -638,7 +641,7 @@ pub fn load_checkpoint(
     let recording = ctx.record_buffers()?;
     ensure!(
         ckpt.meta(&format!("{PREFIX}embed_tokens.weight")).is_some(),
-        "unsupported checkpoint layout; expected lily's qwen4_exp-affine-v1"
+        "unsupported canonical Qwen affine checkpoint layout"
     );
     // The config must match the weights in both directions: a tower in the
     // files that config.json does not declare would otherwise be skipped
@@ -659,12 +662,13 @@ pub fn load_checkpoint(
         (true, true) => &[],
     };
     let policy = config.storage;
+    let qwen4_moe = config.qwen4_moe();
     let loader = Loader::new(
         ctx,
         ckpt,
         config.quantization,
         skip,
-        Box::new(move |bases| expected_bits(policy, bases)),
+        Box::new(move |bases| expected_bits(policy, qwen4_moe, bases)),
     );
     // Older exports can store copies of the PLE hashing controls. They must
     // agree exactly with the typed architecture; kernels use the validated
@@ -745,7 +749,7 @@ pub fn load_checkpoint(
         (Some(v), true) => Some(Box::new(vision_weights::load(
             &loader,
             v,
-            config.storage.indexed_mlx(),
+            config.storage.indexed_mlx() || qwen4_moe,
         )?)),
         _ => None,
     };

@@ -16,6 +16,7 @@ from .decider_specs import DECIDER_BY_REPO, FLASH_DECIDER
 from .hybrid_prepare import prepared_identity
 from .hybrid_vision import prepared_image_identity
 from .model_support import normalize_architecture
+from .native_catalog import QWEN4_FAMILY_ID
 from .streaming import authorize_source_path
 from .vision_runtime import VISION_MODEL_TYPES
 
@@ -520,7 +521,7 @@ def model_display(model):
             weight_bytes=hybrid["weight_bytes"],
             source_revision=hybrid["revision"],
         )
-        if prepared_image_identity(root) is not None:
+        if hybrid["architecture"] == QWEN4_FAMILY_ID or prepared_image_identity(root) is not None:
             result["artifact_mode"] = "vision-language"
         return result
     try:

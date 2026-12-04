@@ -1,5 +1,7 @@
 # Model-family support and installation preflight
 
+**Qwen4-35B-A3B.** In Model Catalog, select **Qwen4-35B-A3B oQ4e MTP** to prepare the pinned MLX Community weights with the vision tower and draft head. The import reads 35.22 GB of source shards and writes 35.35 GB of prepared shards. The [artifact record](model-experiments/2026-12-03-qwen4-35b-a3b.md) gives the CLI command, supported layout and qualification status.
+
 Stark uses one family registry for conversion and native-preparation coverage, intended application
 modes and early installation checks. The converter CLI and **Model Catalog**
 tab in the menu bar app's **Manage Models** window consume that registry. A family

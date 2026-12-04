@@ -30,6 +30,10 @@ For before/after results, use the [family speed histories](../MODEL_RESEARCH.md)
 - [Exact native qualification records](../../tools/converter/stark_convert/native_qualifications.json) and [vision runtime qualifications](../../tools/converter/stark_convert/vision_runtime_qualifications.json)
 - [Frozen scoring validation](../../provenance/SCORING_VALIDATION.json) and [ColGrep generation validation](../../provenance/COLGREP_GENERATION_VALIDATION.json)
 
+## Qwen4-35B-A3B
+
+- [Released architecture, oQ4e-MTP preparation and qualification](2026-12-03-qwen4-35b-a3b.md) · 2026-12-03
+
 ## Qwen3.8-Flash-Next and Lily
 
 - [Generation context policy follow-up](2026-11-26-context-sizing-follow-up.md) · Experiment, 2026-11-26, attempt 20261126-CTX-02

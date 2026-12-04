@@ -1676,6 +1676,75 @@ mod tests {
         assert!(fit_hybrid_lanes(primary, 6_000, 3, estimate).is_none());
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires the prepared Qwen4 artifact and an exclusive Metal run"]
+    fn private_qwen4_live_budget_fits_smaller_context_and_serial_slot() {
+        let path = std::env::var_os("STARK_TEST_MODEL_PATH").expect("private Qwen4 artifact path");
+        let mut backend = HybridBackend::load_vision(Path::new(&path), None).unwrap();
+        assert_eq!(backend.image_family_profile(), Some(("qwen4-retained-bf16-vision-v1", 1)));
+        let ContextCapacity::Shared(mut startup) = backend.context_capacity else {
+            panic!("Qwen4 startup should use shared memory sizing");
+        };
+        let cold_slot = backend.model.cold_shared_slot_bytes(startup.context_tokens.min(4096)).unwrap();
+        let startup_budget = cold_slot + cold_slot / 2;
+        startup.memory_budget_bytes = startup_budget;
+        backend.context_capacity = ContextCapacity::Shared(startup);
+        assert!(backend.take_additional_slots(3).is_empty());
+
+        let ids = backend.tokenize("Explain why harbor pilots check tide charts.", false).unwrap();
+        let input_tokens = ids.len() as u32;
+        let requested = 131_072;
+        let smaller = 32_768;
+        let mut options = GenerationOptions {
+            context_tokens: requested,
+            max_new_tokens: requested - input_tokens,
+            seed: 0,
+            sampling: Sampling::Greedy {},
+            thinking_budget_tokens: None,
+            mtp_drafts: 0,
+            mtp_scheduling: MtpScheduling::default(),
+            eos_token_ids: backend.eos_token_ids().to_vec(),
+            extra_stop_token_ids: Vec::new(),
+            stop: Vec::new(),
+            request_id: 1,
+            cache_scope: None,
+        };
+        let request = ContextPlanningRequest {
+            input_tokens,
+            maximum: requested,
+            input_token_ids: Some(&ids),
+            options: &options,
+        };
+        assert_eq!(backend.plan_context_length(&request, usize::MAX), Ok(Some(requested)));
+        let request_budget =
+            backend.model.generation_memory_bytes_for_request(smaller, input_tokens, false, true).unwrap();
+        let fitted = backend.plan_context_length(&request, request_budget).unwrap().unwrap();
+        assert!((smaller..requested).contains(&fitted));
+        options.context_tokens = fitted;
+        options.max_new_tokens = 16;
+        let control = backend.generate(&ids, &options, None, None).unwrap();
+        assert!(!control.generated_token_ids.is_empty());
+
+        backend.slot_memory_budget = Some(request_budget);
+        let oversized = GenerationOptions {
+            context_tokens: requested,
+            max_new_tokens: requested - input_tokens,
+            ..options.clone()
+        };
+        assert!(matches!(backend.generate(&ids, &oversized, None, None), Err("resource_budget_exceeded")));
+        let fallback = backend.generate(&ids, &options, None, None).unwrap();
+        assert!(control.generated_token_ids == fallback.generated_token_ids, "serial fallback output changed");
+        assert_eq!(control.finish_reason, fallback.finish_reason);
+        assert_eq!(control.sampled_tokens, fallback.sampled_tokens);
+        println!(
+            "startup_budget_bytes={startup_budget} cold_slot_bytes={cold_slot} serial_slots=1 \
+             request_budget_bytes={request_budget} requested_context={requested} fitted_context={fitted} \
+             explicit_over_budget_error=resource_budget_exceeded matching_tokens={}",
+            fallback.generated_token_ids.len()
+        );
+    }
+
     #[test]
     fn prefill_progress_reports_content_free_activity_at_bounded_intervals() {
         let mut last = Duration::ZERO;

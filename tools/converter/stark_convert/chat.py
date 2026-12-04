@@ -18,7 +18,7 @@ from pathlib import Path
 
 from jinja2.exceptions import TemplateError
 
-from . import inkling_prepare
+from . import inkling_prepare, qwen4_chat
 from ._build_metadata import ConversionError, file_hash, open_regular
 from .api_tools import tool_parser_for
 from .generation_eta import progress_frame
@@ -44,6 +44,7 @@ from .vision_runtime import (
     HY4_STQ_VISION_PROFILE,
     HY4_VISION_PROFILE,
     LILY_FAMILY_PROFILE,
+    QWEN4_FAMILY_PROFILE,
     VISION_MODEL_TYPES,
     family_image_input_contract,
     image_input_contract,
@@ -210,10 +211,47 @@ class _ChatTemplate(IsolatedTemplate):
             raise ChatError("The model's chat template is unsupported or exceeded its resource limits.") from None
 
 
+class Qwen4ChatTemplate:
+    """Run the vendored chat protocol with the artifact's pinned tokenizer data."""
+
+    def __init__(self, raw_tokenizer):
+        self._tokenizer = raw_tokenizer
+
+    def render(self, **arguments):
+        return self.render_with_cancellation(None, **arguments)
+
+    def render_with_cancellation(self, cancelled, **arguments):
+        if cancelled is not None and cancelled.is_set():
+            raise ChatCancelled("Request cancelled.")
+        arguments.pop("bos_token", None)
+        arguments.pop("eos_token", None)
+        try:
+            result = qwen4_chat.encode_prompt(self._tokenizer, **arguments)
+        except TemplateSizeLimit:
+            raise ChatRequestTooLarge("Conversation exceeds the template request limit; use /reset.") from None
+        except Exception:
+            raise ChatError("The Qwen4 chat encoder could not encode these messages.") from None
+        if cancelled is not None and cancelled.is_set():
+            raise ChatCancelled("Request cancelled.")
+        return result
+
+
 def render_template(template, *, cancelled=None, **arguments):
-    if isinstance(template, IsolatedTemplate):
+    if isinstance(template, (IsolatedTemplate, Qwen4ChatTemplate)):
         return template.render_with_cancellation(cancelled, **arguments)
     return template.render(**arguments)
+
+
+def prompt_arguments(prompt):
+    if isinstance(prompt, qwen4_chat.RenderedPrompt):
+        return {"input_token_ids": prompt.token_ids}
+    return {"rendered_prompt": prompt}
+
+
+def tokenize_prompt(worker, prompt, **options):
+    if isinstance(prompt, qwen4_chat.RenderedPrompt):
+        return {"token_count": len(prompt.token_ids), "token_ids": prompt.token_ids}
+    return worker.request({"operation": "tokenize", "text": prompt, "add_special_tokens": False}, **options)
 
 
 _RECOVERABLE_IMAGE_ERRORS = {
@@ -275,6 +313,7 @@ def load_template(model, *, expected_hashes=None):
         config = json.loads(data)
         image_family = model_image_family(config, model)
         image_profile = (image_family or {}).get("profile")
+        qwen4 = config.get("model_type") == "qwen4_moe"
         hy4 = config.get("model_type") == "hy_v4_flash" and image_profile in (
             HY4_VISION_PROFILE,
             HY4_STQ_VISION_PROFILE,
@@ -326,6 +365,8 @@ def load_template(model, *, expected_hashes=None):
             source = codec["prompt_template"]
             if codec.get("type") != "ChatCodecConfig" or not isinstance(source, str) or not source:
                 raise ValueError
+        if qwen4 and hashlib.sha256(source.encode("utf-8")).hexdigest() != qwen4_chat.TEMPLATE_SHA256:
+            raise ValueError
         if config.get("type") in VISION_MODEL_TYPES or image_family is not None:
             # Only the recognized program may reach Jinja compilation. An
             # immutable sandbox does not bound arbitrary template computation.
@@ -352,6 +393,8 @@ def load_template(model, *, expected_hashes=None):
                 from . import qwen38_retained
 
                 template_hashes = qwen38_retained.SUPPORTED_TEMPLATE_HASHES
+            elif image_profile == QWEN4_FAMILY_PROFILE:
+                template_hashes = {qwen4_chat.TEMPLATE_SHA256}
             elif image_family == {"profile": inkling_prepare.VISION_PROFILE, "version": 1}:
                 template_hashes = {inkling_prepare.TEMPLATE_SHA}
             elif hy4:
@@ -402,7 +445,18 @@ def load_template(model, *, expected_hashes=None):
         if policy is not None and policy != SYSTEM_ROLE_POLICY:
             raise ValueError
         runtime_source = _hy4_runtime_template(source) if hy4 else source
-        template = _ChatTemplate(runtime_source, system_role=SYSTEM_ROLE_FOLD if policy is not None else None)
+        if qwen4:
+            if policy is not None:
+                raise ValueError
+            tokenizer_bytes = _chat_file(model / "tokenizer.json", 32 * 1024 * 1024)
+            tokenizer_digest = hashlib.sha256(tokenizer_bytes).hexdigest()
+            if tokenizer_digest != qwen4_chat.TOKENIZER_SHA256 or (
+                expected_hashes is not None and tokenizer_digest != expected_hashes["tokenizer_sha256"]
+            ):
+                raise ValueError
+            template = Qwen4ChatTemplate(tokenizer_bytes)
+        else:
+            template = _ChatTemplate(runtime_source, system_role=SYSTEM_ROLE_FOLD if policy is not None else None)
         # A template selected from a named list keeps tool calling unavailable.
         return codec_with_template_review(codec, review), template
     except TemplateHelperMissing:
@@ -983,7 +1037,7 @@ class Worker:
                         {
                             "operation": "prepare_image",
                             "image": reference,
-                            "rendered_prompt": prompt,
+                            **prompt_arguments(prompt),
                             "context_tokens": options["context_tokens"],
                             "max_new_tokens": prepare_maximum,
                         },
@@ -1303,7 +1357,7 @@ def run_chat(args, worker):
                     **({"on_delta": lambda _text: None} if streaming else {}),
                 )
             else:
-                tokens = worker.request({"operation": "tokenize", "text": prompt, "add_special_tokens": False})
+                tokens = tokenize_prompt(worker, prompt)
                 count = tokens.get("token_count")
                 if type(count) is not int or count < 0:
                     raise ChatError("Worker could not tokenize the conversation.")
@@ -1330,7 +1384,7 @@ def run_chat(args, worker):
                     continue
                 request = {
                     "operation": "generate",
-                    "rendered_prompt": prompt,
+                    **prompt_arguments(prompt),
                     "context_tokens": request_context if context_capacity_known else count + maximum,
                     "max_new_tokens": maximum,
                     "sampling": {"mode": "greedy"},

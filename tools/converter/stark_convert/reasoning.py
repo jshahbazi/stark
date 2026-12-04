@@ -4,6 +4,7 @@ import hashlib
 
 from .api_tools import GLM53_TEMPLATE_SHA256, HY4_REASONING_TAGS, HY4_TOOL_PARSER
 from .inkling_prepare import TEMPLATE_SHA as INKLING_TEMPLATE_SHA
+from .qwen4_chat import TEMPLATE_SHA256 as QWEN4_TEMPLATE_SHA256
 from .template_compat import template_program_sha256
 from .vision_runtime import _HY4_METADATA_HASHES
 
@@ -34,6 +35,10 @@ def reasoning_options(codec, *, thinking=False, effort=None):
             if effort is not None and effort not in {"low", "high", "max"}:
                 raise ValueError("This model does not support the requested reasoning effort.")
             return {"reasoning_effort": effort or ("high" if thinking else "none")}
+        if digest == QWEN4_TEMPLATE_SHA256:
+            if effort is not None and effort not in {"low", "high", "max"}:
+                raise ValueError("This model does not support the requested reasoning effort.")
+            return {"reasoning_effort": "xhigh" if effort == "max" else effort or ("high" if thinking else "off")}
         if digest == _HY4_METADATA_HASHES["template_sha256"]:
             if effort is not None and effort not in {"high", "max"}:
                 raise ValueError("This model supports only high or disabled reasoning.")

@@ -1,5 +1,7 @@
 # Qwen3.8-Flash-Next and Lily speed results
 
+The released Qwen4-35B-A3B uses the same kernel family with different geometry, tokenizer semantics and stored quantization. Its bring-up and timing status have a [separate artifact record](2026-12-03-qwen4-35b-a3b.md).
+
 Use each comparison within its recorded checkpoint, build, workload and host conditions. Useful decode rate excludes the first token. First-token, startup, component and whole-request timings have separate measurement boundaries. See the [optimization history](../benchmarks/QWEN38_OPTIMIZATION_HISTORY.md) for October experiments and the [performance playbook](../PERFORMANCE_PLAYBOOK.md#records) for the full sequence and measurement guidance.
 
 ## October decode and sampler work
