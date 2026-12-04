@@ -854,7 +854,7 @@ pub fn gemv_quant_logits_rows_decode_exact(
     if m > 1 && w.bits == 8 {
         return gemv_quant_logits_q8_rows_candidate(ctx, pass, w, x, y, true);
     }
-    if m > 1
+    if (2..=4).contains(&m)
         && w.bits == 4
         && w.group_size == 64
         && official_head_stock_qmv_fast_supported(n, k)
@@ -868,7 +868,6 @@ pub fn gemv_quant_logits_rows_decode_exact(
             2 => "official_head_qmv_exact_rows2_q4_g64_bf16_values_f32",
             3 => "official_head_qmv_exact_rows3_q4_g64_bf16_values_f32",
             4 => "official_head_qmv_exact_rows4_q4_g64_bf16_values_f32",
-            5 => "official_head_qmv_exact_rows5_q4_g64_bf16_values_f32",
             _ => unreachable!(),
         };
         let pipeline = ctx.pipeline_with_math_mode(
