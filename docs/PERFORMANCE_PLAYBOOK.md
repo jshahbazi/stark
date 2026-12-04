@@ -829,6 +829,8 @@ Stock MLX-VLM 0.8.2 can serve the original Qwen4 oQ4e-MTP shards for a client-ti
 
 The three-block Qwen4 standard run measured 3,052 versus 2,343 client prefill tok/s on exactly 8,800 matched cold IDs. For an MLX-VLM comparison, use the pinned adapter to preserve Qwen4’s reasoning-disabled token IDs and read the engine’s completed-prompt timer. Its batched path lacks a native decode counter. The 16-request burst measures aggregate wall-clock throughput with drafting off. [Qwen4 standard results and timer boundaries](benchmarks/2026-12-04-qwen4-standard.md)
 
+To measure shared-slot throughput, route the burst through Desktop’s FIFO and record overlapping streamed text from distinct native lanes. Record the waiting queue limit separately from the active slot count. On oQ4e-MTP, four active lanes delivered 134.0 aggregate tok/s on 16 × 300 tokens. The single-lane gateway delivered 107.8 and MLX-VLM with up to 16 batched sequences delivered 365.7. [Qwen4 four-slot burst](benchmarks/2026-12-04-qwen4-standard.md#qwen4-four-slot-burst)
+
 1. Count per token: command submissions, waits, uploads, bytes read back. Get to one submission and one completion per token before anything else.
 2. Settle the precision policy against a reference, and record which pack and per-tensor widths are being run.
 3. Time the sampler on a real readout for each sampling mode.

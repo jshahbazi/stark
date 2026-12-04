@@ -1,5 +1,7 @@
 # Model change and experiment ledger
 
+- [20261204-QWEN4-BURST-01 · Qwen4 four-slot burst](../benchmarks/2026-12-04-qwen4-standard.md#qwen4-four-slot-burst) compares the shared-weight scheduler on 16 simultaneous requests with the archived MLX-VLM result.
+
 - [20261204-QWEN4-STD-01 · Qwen4 standard benchmark](../benchmarks/2026-12-04-qwen4-standard.md) binds the complete workload, reference adapter and natural-text quality evidence to the oQ4e-MTP release.
 
 - [20261204-QWEN4-HTTP-01 · Qwen4 streaming API benchmark](../benchmarks/2026-12-04-qwen4-quick-server.md) measures a single active stream on natural code and prose with the release oQ4e weights.

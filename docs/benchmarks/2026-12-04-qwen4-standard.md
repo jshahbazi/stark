@@ -2,7 +2,7 @@
 
 ## 20261204-QWEN4-STD-01
 
-**Stark with two drafts led MLX-VLM on all ten standard rows in every block.** On this 128 GiB M5 Max, initial coding streamed at 162.8 versus 61.1 tok/s, novel prose at 106.2 versus 61.5 tok/s, and the 16K coding rung at 146.9 versus 52.8 tok/s. Cold prefill of exactly 8,800 tokens measured 3,052 versus 2,343 tok/s at the client. With 16 simultaneous requests and drafting off, MLX-VLM delivered 365.7 aggregate tok/s versus Stark's 107.8.
+**Stark with two drafts led MLX-VLM on all ten standard rows in every block.** On this 128 GiB M5 Max, initial coding streamed at 162.8 versus 61.1 tok/s, novel prose at 106.2 versus 61.5 tok/s, and the 16K coding rung at 146.9 versus 52.8 tok/s. Cold prefill of exactly 8,800 tokens measured 3,052 versus 2,343 tok/s at the client. In the standard 16-request burst with drafting off, the single-lane Stark gateway delivered 107.8 aggregate tok/s and MLX-VLM with up to 16 sequences delivered 365.7. The four-slot Stark follow-up is below.
 
 The tables give medians, sample ranges and the number of included measurements. Rates are tokens per second unless the row specifies seconds. Paired ratios divide the Stark median by the MLX-VLM median within each block and then take the median of those three ratios. For elapsed time the direction is reversed, so a ratio above one always favors Stark. Every row is server-level and client-timed except the explicitly marked engine prefill row.
 
@@ -36,7 +36,7 @@ The coding prompts had 79 input tokens initially and 80 on the sustained pass. N
 | 16 × 300 burst, aggregate tok/s | 107.8 (100.6–108.6, 3) | 365.7 (332.3–370.6, 3) | 0.29× (0.29–0.30, 3) |
 | 16 × 300 burst, seconds | 44.5 (44.2–47.7, 3) | 13.1 (13.0–14.4, 3) | 0.29× (0.29–0.30, 3) |
 
-All three measured bursts per engine finished all 16 streams at exactly 300 tokens with zero cached input. The supplementary burst ratios above are computed from matching trial numbers across all three physical blocks. The CLI pairs by run directory and automatically joins the last two burst pairs. Reviewing the first pair's timestamps and receipts gives the third pair. Every standard row has three pairs from the CLI.
+All three measured bursts per engine finished all 16 streams at exactly 300 tokens with zero cached input. The supplementary burst ratios above match trial numbers. The first Stark and MLX-VLM burst sessions ran on opposite sides of the interruption described below. Only trials two and three were adjacent within a physical run. Every standard row has three pairs from the CLI.
 
 ### Workload
 
@@ -96,3 +96,33 @@ uv run --project tools/converter --locked --python 3.13.13 \
   --stark-binary target/release/stark-generate --llmprobe runtime/llmprobe-0.6.18 \
   --repeats 3 --sessions probe,prefill,burst --output runtime/benchmark/qwen4
 ```
+
+<a id="qwen4-four-slot-burst"></a>
+
+## 20261204-QWEN4-BURST-01 · Four-slot Stark burst
+
+**Four active Stark slots delivered 134.0 aggregate tokens/s, 24.3% more than the single-lane result. MLX-VLM delivered 365.7 tokens/s, or 2.73× the four-slot Stark rate.**
+
+| Engine and concurrency | Aggregate tokens/s, median (range) | Wall seconds, median (range) |
+| --- | ---: | ---: |
+| Stark, four shared-weight slots | 134.0 (126.4–141.9) | 35.82 (33.83–37.98) |
+| MLX-VLM, up to 16 batched sequences, archived | 365.7 (332.3–370.6) | 13.13 (12.95–14.44) |
+| Stark, single-lane gateway, archived | 107.8 (100.6–108.6) | 44.53 (44.21–47.70) |
+
+The follow-up repeats only the 16-request burst on Stark with the same oQ4e-MTP artifact, worker and BF16 vision weights resident. Each of the 16 clients sends its own raw-text prompt, with a 300-token cap, greedy sampling and drafting off. Aggregate throughput is the number of output tokens across all streams divided by the wall time from releasing the client barrier until the last stream finishes.
+
+The reference values come from the three MLX-VLM bursts recorded above. MLX-VLM allowed up to 16 sequences. The earlier Stark comparison used a single worker lane. Since the four-slot follow-up ran later, the comparison uses the three medians and reports each range.
+
+The standard HTTP client and streaming gateway used Stark Desktop’s FIFO to assign requests to the primary worker and three shared-weight auxiliary workers. The benchmark raised the waiting queue from eight to 16 to accept the simultaneous arrivals. Each slot had a 2,048-token request context. The pinned CPU tokenizer ran inside each timed request. Its input IDs matched both the native tokenizer and the archived single-lane inputs for all 16 prompts.
+
+| Measured burst | Aggregate tokens/s | Wall seconds | Seconds all four slots streamed | Completions per slot |
+| --- | ---: | ---: | ---: | --- |
+| 1 | 126.4 | 37.98 | 36.03 | 4, 4, 4, 4 |
+| 2 | 134.0 | 35.82 | 33.69 | 4, 4, 4, 4 |
+| 3 | 141.9 | 33.83 | 32.32 | 4, 4, 4, 4 |
+
+The overlap column sums intervals in which all four distinct native workers emitted text. Each interval lay between the first and last streamed text from each participating request. All 48 measured requests finished at 300 tokens, with zero draft proposals and zero cached input. Each complete output token sequence matched the archived single-lane Stark sequence for its prompt. The trace establishes concurrent generation. Stark schedules four independent decode loops on the shared GPU, while MLX-VLM batches up to 16 sequences. The burst does not isolate the cost of either scheduling choice.
+
+The run used one excluded warmup (141.4 aggregate tokens/s) followed by three measured bursts on the same loaded worker. The original standard benchmark warmed a fresh server for each measured block. The four-slot run held the exclusive scoring lock on the same M5 Max, with AC at 94 W, Low Power Mode off, zero sleeps and nominal to fair thermal state. SHA-256 of the private result `runtime/qwen4-production-slot-burst-033195b-final.json` is `44d58d133540445b4bce7aa1e1fc72400283f1355d1619a77f2181b94d61c751`. The slot wrapper SHA-256 is `f056e74ad6c2e5bef6792b66c86a5b3408557e920a2b96f84c0675260a281427`. It used the standard continuation harness recorded above.
+
+Two preliminary warmups yielded no valid timing. The measurement wrapper required a cache counter that the three cache-disabled auxiliary workers omit. The second attempt traced all 12 missing counters to those workers. The corrected wrapper accepts an absent counter only on a worker that advertised caching disabled. The HTTP client still requires zero cached input tokens on every request.
