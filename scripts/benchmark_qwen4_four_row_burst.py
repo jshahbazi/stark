@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Run only the archived Qwen4 raw streaming HTTP burst on the four-row worker."""
 
 import argparse
@@ -7,18 +6,17 @@ import fcntl
 import hashlib
 import json
 import os
-from pathlib import Path
 import queue
 import re
 import statistics
 import subprocess
 import threading
 import time
-
-from tokenizers import Tokenizer
+from pathlib import Path
 
 import benchmark_lily_fixed_corpus as helpers
 import benchmark_standard as bench
+from tokenizers import Tokenizer
 
 FOUR_SLOT_SHA = "44d58d133540445b4bce7aa1e1fc72400283f1355d1619a77f2181b94d61c751"
 BENCH_SHA = "d9ae95289204a8f1a65debdd56787e0a5005652554f769c3400af97d0f95cb3f"
@@ -48,8 +46,14 @@ def safe_failure(error):
 
 
 def archive_inputs(model, standard_runs, four_slot_path):
-    require(helpers.sha256_file(Path(bench.__file__)) == BENCH_SHA, "standard_client_identity")
-    require(helpers.sha256_file(four_slot_path) == FOUR_SLOT_SHA, "four_slot_archive_identity")
+    require(
+        helpers.sha256_file(Path(bench.__file__)) == BENCH_SHA,
+        "standard_client_identity",
+    )
+    require(
+        helpers.sha256_file(four_slot_path) == FOUR_SLOT_SHA,
+        "four_slot_archive_identity",
+    )
     tokenizer_path = model / "tokenizer.json"
     require(helpers.sha256_file(tokenizer_path) == TOKENIZER_SHA, "tokenizer_identity")
     tokenizer = Tokenizer.from_file(str(tokenizer_path))
@@ -59,16 +63,29 @@ def archive_inputs(model, standard_runs, four_slot_path):
         prior = []
         for run in standard_runs:
             folder = run / label
-            prior.extend(row for row in bench.read_jsonl(folder / "burst.jsonl") if not row["warmup"])
+            prior.extend(
+                row
+                for row in bench.read_jsonl(folder / "burst.jsonl")
+                if not row["warmup"]
+            )
             if label != "stark-oq4e-mtp":
                 continue
             for row in bench.read_jsonl(folder / "native.jsonl"):
                 if row.get("event") == "native_generation" and row.get("cap") == CAP:
                     digest = row["input_ids_le_u32_sha256"]
                     value = (row["input_tokens"], row["output_ids_le_u32_sha256"])
-                    require(official_tokens.setdefault(digest, value) == value, "archived_serial_output_consistency")
-        require(len(prior) == 3 and all(row["valid"] and row["total_generated_tokens"] == WIDTH * CAP for row in prior),
-                "archived_standard_trial_validity")
+                    require(
+                        official_tokens.setdefault(digest, value) == value,
+                        "archived_serial_output_consistency",
+                    )
+        require(
+            len(prior) == 3
+            and all(
+                row["valid"] and row["total_generated_tokens"] == WIDTH * CAP
+                for row in prior
+            ),
+            "archived_standard_trial_validity",
+        )
         previous[label] = prior
     prompts = bench.burst_prompts()
     tokens = {}
@@ -78,31 +95,56 @@ def archive_inputs(model, standard_runs, four_slot_path):
         count, output = official_tokens[digest]
         require(count == len(ids), "archived_serial_prompt_count")
         for prior in previous.values():
-            require(all(row["requests"][slot]["input_utf8_sha256"] == bench.text_digest(prompt)
-                        and row["requests"][slot]["prompt_tokens"] == len(ids) for row in prior),
-                    "archived_prompt_identity")
+            require(
+                all(
+                    row["requests"][slot]["input_utf8_sha256"]
+                    == bench.text_digest(prompt)
+                    and row["requests"][slot]["prompt_tokens"] == len(ids)
+                    for row in prior
+                ),
+                "archived_prompt_identity",
+            )
         tokens[digest] = (slot, ids, output)
     require(len(tokens) == len(official_tokens) == WIDTH, "archived_prompt_count")
     pairs = sorted((sha, row[2]) for sha, row in tokens.items())
-    pairs_sha = hashlib.sha256(json.dumps(pairs, separators=(",", ":")).encode()).hexdigest()
+    pairs_sha = hashlib.sha256(
+        json.dumps(pairs, separators=(",", ":")).encode()
+    ).hexdigest()
     require(pairs_sha == ARCHIVED_PAIRS_SHA, "archived_prompt_output_pair_identity")
     four_slot = json.loads(four_slot_path.read_text())
-    previous["stark-production-four-slots"] = [t for t in four_slot["trials"] if not t["warmup"]]
+    previous["stark-production-four-slots"] = [
+        t for t in four_slot["trials"] if not t["warmup"]
+    ]
     require(len(previous["stark-production-four-slots"]) == 3, "four_slot_trial_count")
     four_outputs = {}
     for trial in previous["stark-production-four-slots"]:
-        require(trial["valid"] and trial["total_generated_tokens"] == WIDTH * CAP, "four_slot_trial_valid")
+        require(
+            trial["valid"] and trial["total_generated_tokens"] == WIDTH * CAP,
+            "four_slot_trial_valid",
+        )
         outputs = trial["native_slots"]["requests"]
-        require(len(outputs) == WIDTH and len({row["input_ids_sha256"] for row in outputs}) == WIDTH,
-                "four_slot_input_count")
+        require(
+            len(outputs) == WIDTH
+            and len({row["input_ids_sha256"] for row in outputs}) == WIDTH,
+            "four_slot_input_count",
+        )
         for row in outputs:
             sha = row["input_ids_sha256"]
             assert_row = tokens[sha]
-            require(row["request_slot"] == assert_row[0] and row["prompt_tokens"] == len(assert_row[1]),
-                    "four_slot_input_identity")
+            require(
+                row["request_slot"] == assert_row[0]
+                and row["prompt_tokens"] == len(assert_row[1]),
+                "four_slot_input_identity",
+            )
             output = row["output_ids_sha256"]
-            require(four_outputs.setdefault(sha, output) == output, "four_slot_output_consistency")
-            require(output == assert_row[2], "archived_serial_and_four_slot_output_consistency")
+            require(
+                four_outputs.setdefault(sha, output) == output,
+                "four_slot_output_consistency",
+            )
+            require(
+                output == assert_row[2],
+                "archived_serial_and_four_slot_output_consistency",
+            )
     return tokenizer, prompts, tokens, four_outputs, previous
 
 
@@ -116,8 +158,10 @@ def shared_gpu_lock(path):
             raise bench.BenchError("benchmark_lock_held") from None
         yield
         current, locked = path.stat(), os.fstat(handle.fileno())
-        require((current.st_dev, current.st_ino) == (locked.st_dev, locked.st_ino),
-                "benchmark_lock_replaced")
+        require(
+            (current.st_dev, current.st_ino) == (locked.st_dev, locked.st_ino),
+            "benchmark_lock_replaced",
+        )
 
 
 def cpu_seconds(stamp):
@@ -135,7 +179,9 @@ class QuietHost:
         self.previous = None
 
     def observe(self, own_worker=None):
-        table = bench.run_text(["/bin/ps", "-axo", "pid=,state=,time=,%cpu=,rss=,comm="])
+        table = bench.run_text(
+            ["/bin/ps", "-axo", "pid=,state=,time=,%cpu=,rss=,comm="]
+        )
         require(table is not None, "process_activity_unavailable")
         competing = set()
         resident = []
@@ -147,48 +193,83 @@ class QuietHost:
             if int(pid) == own_worker:
                 continue
             if Path(command) == self.resident_worker_path:
-                resident.append({"pid": int(pid), "state": state, "cpu_s": cpu_seconds(cpu_time),
-                                 "cpu_pct": float(cpu_pct), "rss_kib": int(rss)})
+                resident.append(
+                    {
+                        "pid": int(pid),
+                        "state": state,
+                        "cpu_s": cpu_seconds(cpu_time),
+                        "cpu_pct": float(cpu_pct),
+                        "rss_kib": int(rss),
+                    }
+                )
                 continue
             if (name := Path(command).name) in bench.COMPETING_PROCESSES:
                 competing.add(name)
-        return {"competing_processes": sorted(competing), "installed_playground": resident}
+        return {
+            "competing_processes": sorted(competing),
+            "installed_playground": resident,
+        }
 
     def validate(self, observation):
         require(not observation["competing_processes"], "competing_processes_running")
         resident = observation["installed_playground"]
         require(len(resident) <= 1, "multiple_installed_workers")
         for row in resident:
-            require(row["cpu_pct"] <= 0.3 and row["state"][0] in "SI", "installed_playground_busy")
+            require(
+                row["cpu_pct"] <= 0.3 and row["state"][0] in "SI",
+                "installed_playground_busy",
+            )
         if self.previous is not None:
-            require([row["pid"] for row in self.previous] == [row["pid"] for row in resident],
-                    "installed_playground_changed")
+            require(
+                [row["pid"] for row in self.previous]
+                == [row["pid"] for row in resident],
+                "installed_playground_changed",
+            )
             for before, after in zip(self.previous, resident):
-                require(after["cpu_s"] - before["cpu_s"] <= 0.15, "installed_playground_active")
+                require(
+                    after["cpu_s"] - before["cpu_s"] <= 0.15,
+                    "installed_playground_active",
+                )
         self.previous = resident
 
 
 def hardware_activity():
     pressure = bench.run_text(["/usr/bin/memory_pressure", "-Q"]) or ""
-    gpu = bench.run_text(["/usr/sbin/ioreg", "-r", "-d", "1", "-c", "AGXAccelerator"]) or ""
+    gpu = (
+        bench.run_text(["/usr/sbin/ioreg", "-r", "-d", "1", "-c", "AGXAccelerator"])
+        or ""
+    )
     vm = bench.run_text(["/usr/bin/vm_stat"]) or ""
     free = re.search(r"System-wide memory free percentage: ([0-9]+)%", pressure)
     utilization = re.search(r'"Device Utilization %"=([0-9]+)', gpu)
-    page_counts = dict(re.findall(r"^(Pageouts|Swapouts|Swapins):\s+(\d+)\.", vm, re.MULTILINE))
-    return {"memory_pressure_free_percent": int(free[1]) if free else None,
-            "gpu_utilization_percent": int(utilization[1]) if utilization else None,
-            "vm_page_counts": {key.lower(): int(value) for key, value in page_counts.items()}}
+    page_counts = dict(
+        re.findall(r"^(Pageouts|Swapouts|Swapins):\s+(\d+)\.", vm, re.MULTILINE)
+    )
+    return {
+        "memory_pressure_free_percent": int(free[1]) if free else None,
+        "gpu_utilization_percent": int(utilization[1]) if utilization else None,
+        "vm_page_counts": {
+            key.lower(): int(value) for key, value in page_counts.items()
+        },
+    }
 
 
 class NativeWorker:
     def __init__(self, binary, model):
         self.process = subprocess.Popen(
             [str(binary), "--model-path", str(model), "--validation-qwen4-batch"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            text=True, encoding="utf-8", bufsize=1, env=bench.client_env(),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            bufsize=1,
+            env=bench.client_env(),
         )
         self.events = queue.Queue()
-        self.reader = threading.Thread(target=self.read_stdout, name="native-pipe", daemon=True)
+        self.reader = threading.Thread(
+            target=self.read_stdout, name="native-pipe", daemon=True
+        )
         self.reader.start()
 
     def read_stdout(self):
@@ -255,16 +336,24 @@ class BurstDispatcher:
             return {"token_ids": ids, "token_count": len(ids)}
         try:
             return self.generate(request, on_delta)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - reduce boundary failures to fixed codes
             self.add_failure(error)
             return {"error": safe_failure(error)}
 
     def generate(self, request, on_delta):
-        require(request.get("operation") == "generate" and request.get("stream") is True
-                and on_delta is not None and request.get("context_tokens") == CONTEXT
-                and request.get("max_new_tokens") == CAP and request.get("sampling") == {"mode": "greedy"}
-                and request.get("mtp_drafts") == 0 and request.get("seed") == 0
-                and "cache_scope" not in request and "stop" not in request, "burst_policy")
+        require(
+            request.get("operation") == "generate"
+            and request.get("stream") is True
+            and on_delta is not None
+            and request.get("context_tokens") == CONTEXT
+            and request.get("max_new_tokens") == CAP
+            and request.get("sampling") == {"mode": "greedy"}
+            and request.get("mtp_drafts") == 0
+            and request.get("seed") == 0
+            and "cache_scope" not in request
+            and "stop" not in request,
+            "burst_policy",
+        )
         ids = request["input_token_ids"]
         digest = bench.ids_digest(ids)
         slot, expected_ids, serial_output = self.tokens[digest]
@@ -276,7 +365,9 @@ class BurstDispatcher:
             self.pending[slot] = (entry, events)
             if len(self.pending) == WIDTH:
                 batch, self.pending = self.pending, {}
-                threading.Thread(target=self.submit, args=(batch,), name="burst-worker", daemon=True).start()
+                threading.Thread(
+                    target=self.submit, args=(batch,), name="burst-worker", daemon=True
+                ).start()
         deltas = 0
         while True:
             try:
@@ -294,17 +385,33 @@ class BurstDispatcher:
             output = event["token_sha256"]
             count = event["token_count"]
             finish = event["finish_reason"]
-            require(isinstance(output, str) and re.fullmatch(r"[a-f0-9]{64}", output)
-                    and type(count) is int and 0 <= count <= CAP and finish in {"length", "stop"},
-                    "native_generation_accounting")
+            require(
+                isinstance(output, str)
+                and re.fullmatch(r"[a-f0-9]{64}", output)
+                and type(count) is int
+                and 0 <= count <= CAP
+                and finish in {"length", "stop"},
+                "native_generation_accounting",
+            )
             require(deltas > 0, "native_stream_has_no_text")
-            return {"request_slot": slot, "input_tokens": len(ids), "output_tokens": count,
-                    "sampled_tokens": count, "finish_reason": finish, "reused_input_tokens": 0,
-                    "mtp": {"enabled": False, "drafts": 0, "stats": {"proposed": 0, "accepted": 0}},
-                    "output_ids_sha256": output, "archived_serial_output_match": output == serial_output,
-                    "archived_four_slot_output_match": output == self.four_outputs[digest],
-                    "native_delta_count": deltas,
-                    "native_stop_token_present": event.get("stop_token_id") is not None}
+            return {
+                "request_slot": slot,
+                "input_tokens": len(ids),
+                "output_tokens": count,
+                "sampled_tokens": count,
+                "finish_reason": finish,
+                "reused_input_tokens": 0,
+                "mtp": {
+                    "enabled": False,
+                    "drafts": 0,
+                    "stats": {"proposed": 0, "accepted": 0},
+                },
+                "output_ids_sha256": output,
+                "archived_serial_output_match": output == serial_output,
+                "archived_four_slot_output_match": output == self.four_outputs[digest],
+                "native_delta_count": deltas,
+                "native_stop_token_present": event.get("stop_token_id") is not None,
+            }
 
     def submit(self, batch):
         try:
@@ -314,24 +421,38 @@ class BurstDispatcher:
                 event = self.worker.receive()
                 if "id" not in event:
                     counts = event.get("batch_steps_by_rows")
-                    require(event.get("done") is True and len(finished) == WIDTH
-                            and isinstance(counts, list) and len(counts) == 5 and counts[0] == 0
-                            and all(type(count) is int and count >= 0 for count in counts),
-                            "native_batch_forward_accounting")
-                    self.finished_batches.put({"forward_count_by_rows": counts,
-                                               "four_row_distinct_forwards": counts[4],
-                                               "forward_rows_total": sum(i * n for i, n in enumerate(counts)),
-                                               "prefill_seconds": event.get("prefill_seconds"),
-                                               "decode_seconds": event.get("decode_seconds")})
+                    require(
+                        event.get("done") is True
+                        and len(finished) == WIDTH
+                        and isinstance(counts, list)
+                        and len(counts) == 5
+                        and counts[0] == 0
+                        and all(type(count) is int and count >= 0 for count in counts),
+                        "native_batch_forward_accounting",
+                    )
+                    self.finished_batches.put(
+                        {
+                            "forward_count_by_rows": counts,
+                            "four_row_distinct_forwards": counts[4],
+                            "forward_rows_total": sum(
+                                i * n for i, n in enumerate(counts)
+                            ),
+                            "prefill_seconds": event.get("prefill_seconds"),
+                            "decode_seconds": event.get("decode_seconds"),
+                        }
+                    )
                     return
                 slot = event["id"]
-                require(type(slot) is int and slot in batch and slot not in finished, "native_unexpected_stream_id")
+                require(
+                    type(slot) is int and slot in batch and slot not in finished,
+                    "native_unexpected_stream_id",
+                )
                 if event.get("done") is True:
                     finished.add(slot)
                 else:
                     require("delta" in event, "native_unexpected_stream_event")
                 batch[slot][1].put(event)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - unblock all waiting streams on failure
             self.add_failure(error)
             self.finished_batches.put(error)
             for _, events in batch.values():
@@ -339,19 +460,32 @@ class BurstDispatcher:
 
 
 class BurstGateway(bench.Gateway):
-    def record_generation(self, surface, reply, ids, cap, requested, engine_mtp, context):
+    def record_generation(
+        self, surface, reply, ids, cap, requested, engine_mtp, context
+    ):
         # The worker hashes token IDs itself. Preserve the standard HTTP events
         # and usage while keeping raw outputs and token vectors out of receipts.
         self.receipts.native_generation(
-            {"request_slot": reply["request_slot"], "surface": surface,
-             "input_tokens": len(ids), "input_ids_le_u32_sha256": bench.ids_digest(ids),
-             "output_tokens": reply["output_tokens"], "output_ids_le_u32_sha256": reply["output_ids_sha256"],
-             "cached_tokens": reply["reused_input_tokens"], "cap": cap, "drafts_requested": requested,
-             "engine_mtp": engine_mtp, "context": context, "finish_reason": reply["finish_reason"],
-             "native_delta_count": reply["native_delta_count"],
-             "native_stop_token_present": reply["native_stop_token_present"],
-             "archived_serial_output_match": reply["archived_serial_output_match"],
-             "archived_four_slot_output_match": reply["archived_four_slot_output_match"]}
+            {
+                "request_slot": reply["request_slot"],
+                "surface": surface,
+                "input_tokens": len(ids),
+                "input_ids_le_u32_sha256": bench.ids_digest(ids),
+                "output_tokens": reply["output_tokens"],
+                "output_ids_le_u32_sha256": reply["output_ids_sha256"],
+                "cached_tokens": reply["reused_input_tokens"],
+                "cap": cap,
+                "drafts_requested": requested,
+                "engine_mtp": engine_mtp,
+                "context": context,
+                "finish_reason": reply["finish_reason"],
+                "native_delta_count": reply["native_delta_count"],
+                "native_stop_token_present": reply["native_stop_token_present"],
+                "archived_serial_output_match": reply["archived_serial_output_match"],
+                "archived_four_slot_output_match": reply[
+                    "archived_four_slot_output_match"
+                ],
+            }
         )
 
 
@@ -372,8 +506,10 @@ class BurstReceipts(bench.Receipts):
         if kind == "burst":
             with self.lock:
                 rows, self.rows = self.rows, []
-            require(len(rows) == WIDTH and len({r["request_slot"] for r in rows}) == WIDTH,
-                    "http_native_stream_count")
+            require(
+                len(rows) == WIDTH and len({r["request_slot"] for r in rows}) == WIDTH,
+                "http_native_stream_count",
+            )
             try:
                 forwards = self.dispatcher.finished_batches.get(timeout=10)
             except queue.Empty:
@@ -388,16 +524,31 @@ class BurstReceipts(bench.Receipts):
             worker_pid = self.dispatcher.worker.process.pid
             observation = self.host.observe(own_worker=worker_pid) | hardware_activity()
             row = {
-                **row, "native_prefill_request_seconds_sum": None, "native_decode_request_seconds_sum": None,
-                "native_forwards": forwards, "native_requests": native, "output_hash_matches": matches,
+                **row,
+                "native_prefill_request_seconds_sum": None,
+                "native_decode_request_seconds_sum": None,
+                "native_forwards": forwards,
+                "native_requests": native,
+                "output_hash_matches": matches,
                 "host_activity": observation,
-                "all_exact": bool(row["valid"] and min(matches.values()) == WIDTH and forwards["four_row_distinct_forwards"]),
+                "all_exact": bool(
+                    row["valid"]
+                    and min(matches.values()) == WIDTH
+                    and forwards["four_row_distinct_forwards"]
+                ),
             }
             self.trials.append(row)
             super().write(kind, row)
-            log(stage="trial", warmup=row["warmup"], protocol_valid=row["valid"], all_exact=row["all_exact"],
-                tok_s=row["aggregate_tok_s"], wall_s=row["wall_s"], distinct_four_row_forwards=forwards["four_row_distinct_forwards"],
-                output_hash_matches=matches)
+            log(
+                stage="trial",
+                warmup=row["warmup"],
+                protocol_valid=row["valid"],
+                all_exact=row["all_exact"],
+                tok_s=row["aggregate_tok_s"],
+                wall_s=row["wall_s"],
+                distinct_four_row_forwards=forwards["four_row_distinct_forwards"],
+                output_hash_matches=matches,
+            )
             self.host.validate(observation)
             return
         super().write(kind, row)
@@ -405,8 +556,12 @@ class BurstReceipts(bench.Receipts):
 
 def totals(rows):
     return {
-        field: {"median": statistics.median(r[field] for r in rows), "min": min(r[field] for r in rows),
-                "max": max(r[field] for r in rows), "n": len(rows)}
+        field: {
+            "median": statistics.median(r[field] for r in rows),
+            "min": min(r[field] for r in rows),
+            "max": max(r[field] for r in rows),
+            "n": len(rows),
+        }
         for field in ("aggregate_tok_s", "wall_s")
     }
 
@@ -414,77 +569,134 @@ def totals(rows):
 def verify_ready(worker, tokenizer, prompts):
     ready = worker.receive()
     fields = {
-        "ready": True, "batch_rows": 4, "context_tokens": CONTEXT,
+        "ready": True,
+        "batch_rows": 4,
+        "context_tokens": CONTEXT,
         "vision_profile": "qwen4-retained-bf16-vision-v1",
         "image_artifact_sha256": ARTIFACT_SHA,
-        "mtp_drafts": 0, "prefix_cache": False,
+        "mtp_drafts": 0,
+        "prefix_cache": False,
     }
-    require(all(ready.get(key) == value for key, value in fields.items()), "native_readiness_mismatch")
+    require(
+        all(ready.get(key) == value for key, value in fields.items()),
+        "native_readiness_mismatch",
+    )
     for prompt in prompts:
         worker.send({"operation": "tokenize", "text": prompt})
         tokenized = worker.receive()
         ids = tokenizer.encode(prompt, add_special_tokens=False).ids
-        require(tokenized.get("token_ids") == ids and tokenized.get("token_count") == len(ids),
-                "native_input_ids_mismatch")
+        require(
+            tokenized.get("token_ids") == ids
+            and tokenized.get("token_count") == len(ids),
+            "native_input_ids_mismatch",
+        )
     return fields
 
 
 def run(args):
     output = args.output.resolve()
     model = args.model.resolve(strict=True)
-    tokenizer, prompts, tokens, four_outputs, previous = archive_inputs(model, args.standard_run, args.four_slot_receipt)
+    tokenizer, prompts, tokens, four_outputs, previous = archive_inputs(
+        model, args.standard_run, args.four_slot_receipt
+    )
     if args.check_inputs:
-        log(stage="inputs_checked", prompt_count=len(tokens), archive_runs={key: len(value) for key, value in previous.items()})
+        log(
+            stage="inputs_checked",
+            prompt_count=len(tokens),
+            archive_runs={key: len(value) for key, value in previous.items()},
+        )
         return 0
     require(not output.exists(), "output_exists")
     binary = args.worker.resolve(strict=True)
     report = {
-        "status": "failed", "worker_sha256": helpers.sha256_file(binary),
-        "runner_sha256": helpers.sha256_file(Path(__file__)), "standard_client_sha256": BENCH_SHA,
-        "artifact_sha256": ARTIFACT_SHA, "tokenizer_sha256": TOKENIZER_SHA,
+        "status": "failed",
+        "worker_sha256": helpers.sha256_file(binary),
+        "runner_sha256": helpers.sha256_file(Path(__file__)),
+        "standard_client_sha256": BENCH_SHA,
+        "artifact_sha256": ARTIFACT_SHA,
+        "tokenizer_sha256": TOKENIZER_SHA,
         "archived_four_slot_receipt_sha256": FOUR_SLOT_SHA,
         "archived_prompt_output_pair_sha256": ARCHIVED_PAIRS_SHA,
         "archived_standard_manifest_sha256": [
             helpers.sha256_file(root / "manifest.json") for root in args.standard_run
         ],
-        "context_tokens": CONTEXT, "streams": WIDTH, "cap": CAP,
+        "context_tokens": CONTEXT,
+        "streams": WIDTH,
+        "cap": CAP,
         "http_transport": "standard benchmark client, raw completions SSE, timed local CPU tokenization and HTTP streaming",
         "scheduler": "private validation gateway gathers 16 FIFO arrivals into one native worker submission",
-        "started_utc": bench.now_utc(), "trials": [],
+        "started_utc": bench.now_utc(),
+        "trials": [],
         "archives": {key: totals(value) for key, value in previous.items()},
     }
     quiet_host = QuietHost(args.idle_resident_worker)
     began = time.time()
     dispatcher = None
     try:
-        with shared_gpu_lock(args.lock), bench.caffeinated() as caffeinated, helpers.scrubbed_environment(True):
+        with (
+            shared_gpu_lock(args.lock),
+            bench.caffeinated() as caffeinated,
+            helpers.scrubbed_environment(True),
+        ):
             report["caffeinated"] = caffeinated
             report["host_before"] = bench.host_snapshot()
             report["host_before"].update(quiet_host.observe())
             report["host_before"].update(hardware_activity())
             bench.require_timing_host(report["host_before"])
             quiet_host.validate(report["host_before"])
-            require(report["host_before"]["process_thermal_state"] in (0, 1), "host_thermal_state")
-            require(report["host_before"]["gpu_utilization_percent"] is not None
-                    and report["host_before"]["gpu_utilization_percent"] <= 20, "host_gpu_busy")
+            require(
+                report["host_before"]["process_thermal_state"] in (0, 1),
+                "host_thermal_state",
+            )
+            require(
+                report["host_before"]["gpu_utilization_percent"] is not None
+                and report["host_before"]["gpu_utilization_percent"] <= 20,
+                "host_gpu_busy",
+            )
             worker = NativeWorker(binary, model)
             try:
                 report["runtime"] = verify_ready(worker, tokenizer, prompts)
-                report["host_ready"] = quiet_host.observe(own_worker=worker.process.pid) | hardware_activity()
+                report["host_ready"] = (
+                    quiet_host.observe(own_worker=worker.process.pid)
+                    | hardware_activity()
+                )
                 quiet_host.validate(report["host_ready"])
                 dispatcher = BurstDispatcher(worker, tokenizer, tokens, four_outputs)
                 receipts = BurstReceipts(output.with_suffix(""), dispatcher, quiet_host)
                 report["trials"] = receipts.trials
                 model_id = "qwen4-35b-a3b-oq4e-mtp"
-                with BurstGateway(dispatcher, receipts=receipts, burst_mode=True, cache=False,
-                                  renderer=None, stream_factory=None, parse_reply=None, model_id=model_id,
-                                  min_context=CONTEXT, max_context=CONTEXT, burst_context=CONTEXT,
-                                  vocab_size=bench.model_vocab(model, 248320)) as gateway:
-                    serving = threading.Thread(target=gateway.serve_forever, name="benchmark-http", daemon=True)
+                with BurstGateway(
+                    dispatcher,
+                    receipts=receipts,
+                    burst_mode=True,
+                    cache=False,
+                    renderer=None,
+                    stream_factory=None,
+                    parse_reply=None,
+                    model_id=model_id,
+                    min_context=CONTEXT,
+                    max_context=CONTEXT,
+                    burst_context=CONTEXT,
+                    vocab_size=bench.model_vocab(model, 248320),
+                ) as gateway:
+                    serving = threading.Thread(
+                        target=gateway.serve_forever, name="benchmark-http", daemon=True
+                    )
                     serving.start()
-                    log(stage="ready", rows=4, context=CONTEXT, resident_playground=bool(quiet_host.previous))
+                    log(
+                        stage="ready",
+                        rows=4,
+                        context=CONTEXT,
+                        resident_playground=bool(quiet_host.previous),
+                    )
                     try:
-                        bench.burst(gateway.server_port, model_id, receipts, warmups=1, repeats=3)
+                        bench.burst(
+                            gateway.server_port,
+                            model_id,
+                            receipts,
+                            warmups=1,
+                            repeats=3,
+                        )
                     finally:
                         gateway.shutdown()
                         serving.join(timeout=5)
@@ -495,17 +707,32 @@ def run(args):
             report["host_after"].update(hardware_activity())
             bench.require_timing_host(report["host_after"])
             quiet_host.validate(report["host_after"])
-            require(report["host_after"]["process_thermal_state"] in (0, 1), "host_thermal_state")
+            require(
+                report["host_after"]["process_thermal_state"] in (0, 1),
+                "host_thermal_state",
+            )
             report["sleep"] = bench.sleep_events(began, time.time())
             require(report["sleep"]["sleep_events"] == 0, "host_sleep_check")
             before = report["host_ready"]["vm_page_counts"]
             after = report["host_after"]["vm_page_counts"]
-            require(set(before) == set(after) == {"pageouts", "swapins", "swapouts"}, "host_paging_check")
-            report["scoring_vm_page_deltas"] = {key: after[key] - before[key] for key in before}
-            require(report["scoring_vm_page_deltas"]["pageouts"] == 0
-                    and report["scoring_vm_page_deltas"]["swapouts"] == 0, "host_paging_during_scoring")
-            report["status"] = "complete" if all(r["all_exact"] for r in report["trials"]) else "diagnostic"
-    except Exception as error:
+            require(
+                set(before) == set(after) == {"pageouts", "swapins", "swapouts"},
+                "host_paging_check",
+            )
+            report["scoring_vm_page_deltas"] = {
+                key: after[key] - before[key] for key in before
+            }
+            require(
+                report["scoring_vm_page_deltas"]["pageouts"] == 0
+                and report["scoring_vm_page_deltas"]["swapouts"] == 0,
+                "host_paging_during_scoring",
+            )
+            report["status"] = (
+                "complete"
+                if all(r["all_exact"] for r in report["trials"])
+                else "diagnostic"
+            )
+    except Exception as error:  # noqa: BLE001 - write a redacted receipt on failure
         report["status"] = "failed"
         report["failure_code"] = safe_failure(error)
     if dispatcher:
@@ -514,8 +741,12 @@ def run(args):
     report["measured"] = totals(measured) if measured else {}
     report["finished_utc"] = bench.now_utc()
     helpers.write_report(output, report)
-    log(status=report["status"], failure=report.get("failure_code"), measured=report["measured"],
-        sha256=helpers.sha256_file(output))
+    log(
+        status=report["status"],
+        failure=report.get("failure_code"),
+        measured=report["measured"],
+        sha256=helpers.sha256_file(output),
+    )
     return 0 if report["status"] == "complete" else 1
 
 
@@ -532,6 +763,6 @@ if __name__ == "__main__":
     parser.add_argument("--check-inputs", action="store_true")
     try:
         raise SystemExit(run(parser.parse_args()))
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - prevent exception context in CLI output
         log(status="preflight_failed", failure=safe_failure(error))
         raise SystemExit(2) from None
