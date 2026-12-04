@@ -5,12 +5,11 @@
 //! Row `r` is one session's token at that session's own position. The rows
 //! sit at `r * width` of the batched scratch (`PrefillScratch::rows(m)`, as
 //! in a verify pass), and every part of the graph that does not touch
-//! per-session state runs once over all rows with the kernels the verify
-//! pass runs at 2 to 4 rows: the projections (skinny GEMMs), the fused
-//! small-batch hyper-connection reads, the injects, the norms, the small-m
-//! MoE and the LM head. What reads or writes a session's state (the GDN
-//! state and conv window, the PLE conv window, the attention and indexer
-//! caches, the position and rope delta, the draw with the row's own sampler
+//! per-session state runs over all rows in the same pass. This covers the
+//! projections, hyper-connection reads, injects, norms, MoE and LM head.
+//! What reads or writes a session's state (the GDN state and conv window,
+//! the PLE conv window, the attention and indexer caches, the position and
+//! rope delta, the draw with the row's own sampler
 //! settings and penalty counts) is the decode step's own kernel dispatched
 //! once per row with that row's buffers: Metal 4 binds every dispatch
 //! through its own argument table entries, so per-row cache pointers need no
@@ -44,9 +43,13 @@
 //! step runs the same kernels in the same order as an unparked one; only where
 //! its token ids come from and the wait differ, so it is bit-identical.
 
+use super::super::QWEN4_BATCH_VALIDATION_ROWS;
 use super::*;
 use crate::engine::{BatchRow, CountsSlot, RowKey, RowsInFlight, RowsStepTiming};
 use crate::metal::{PassTiming, host_secs};
+
+// Shared attention and GDN projections use the prefill projection stack.
+const _: () = assert!(QWEN4_BATCH_VALIDATION_ROWS <= skinny::DENSE_SMALLM_THRESHOLD);
 
 /// Per-slot and per-row buffers of a batched decode step, allocated by the
 /// first one.
@@ -95,20 +98,31 @@ impl<'t> AttnRow<'t> {
 }
 
 impl Qwen4ExpModel {
-    /// Rows a batched decode step takes: the fused small-batch
-    /// hyper-connection read's limit (`HC_FUSED_MAX_ROWS`). None under the
-    /// expert cache, whose MoE path and one-session budget are not built for
-    /// it.
+    /// Configure the dedicated Qwen4 validation worker while the model is
+    /// idle. The model starts with a four-row capacity.
+    pub fn set_qwen4_batch_capacity(&mut self, rows: usize) -> Result<()> {
+        ensure!(
+            self.config.qwen4_moe()
+                && self.expert_cache_stats().is_none()
+                && matches!(rows, HC_FUSED_MAX_ROWS | QWEN4_BATCH_VALIDATION_ROWS),
+            "unsupported Qwen4 batch validation capacity {rows}"
+        );
+        self.batch_rows = rows;
+        Ok(())
+    }
+
+    /// Rows allowed in one decode pass. Batched decode requires resident
+    /// experts. The default width also bounds Lily's fused HC read.
     pub(super) fn batch_rows(&self) -> usize {
-        if self.expert_cache_stats().is_some() { 0 } else { HC_FUSED_MAX_ROWS }
+        if self.expert_cache_stats().is_some() { 0 } else { self.batch_rows }
     }
 
     fn ensure_batch_scratch(&self, ctx: &MetalContext, s: &mut Scratch) -> Result<()> {
-        if s.batch.is_some() {
+        let slots = self.batch_rows().max(1);
+        if s.batch.as_ref().is_some_and(|batch| batch.rows.len() >= slots) {
             return Ok(());
         }
         let cfg = &self.config;
-        let slots = self.batch_rows().max(1);
         let (nq, hd) = (cfg.num_attention_heads, cfg.head_dim);
         // Dense decode only ever runs up to the indexer's dense limit.
         let splits = sdpa_split_scratch_splits(cfg.indexer.dense_limit());
@@ -122,6 +136,11 @@ impl Qwen4ExpModel {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        if let Some(previous) = &s.batch {
+            for (new, old) in rows.iter().zip(&previous.rows) {
+                new.sampler.copy_counts_from(&old.sampler)?;
+            }
+        }
         s.batch = Some(BatchScratch {
             rows,
             logits: Tensor::zeros(ctx, &[slots, cfg.vocab_size], DType::F32)?,
@@ -193,6 +212,10 @@ impl Qwen4ExpModel {
         ensure!(
             (1..=slots).contains(&m),
             "a batched decode step takes 1 to {slots} rows, got {m}"
+        );
+        ensure!(
+            m <= HC_FUSED_MAX_ROWS || !self.mtp_enabled,
+            "wide Qwen4 decode validation requires drafting off"
         );
         for (r, row) in rows.iter().enumerate() {
             let state = &*row.state;
@@ -595,7 +618,7 @@ impl Qwen4ExpModel {
         self.hc_read_shared_decode(ctx, pass, &self.weights.final_mixer, &ps.hyper, s, ps)?;
         let logits = bs.logits.view(0, &[m, vocab])?;
         if cfg.qwen4_moe() {
-            quant::gemv_quant_logits_rows_decode_exact(
+            quant::gemv_quant_logits_qwen4_independent_rows(
                 ctx,
                 pass,
                 &self.weights.lm_head,

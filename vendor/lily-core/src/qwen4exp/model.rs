@@ -415,6 +415,7 @@ pub struct Qwen4ExpModel {
     /// bit-identity test of the staging pipeline).
     ngram_ahead: bool,
     mtp_enabled: bool,
+    batch_rows: usize,
     #[cfg(debug_assertions)]
     numerical_trace: RefCell<Option<super::NumericalTrace>>,
     /// The attention K/V caches' element format (`--kv-cache`); states and
@@ -1811,6 +1812,7 @@ impl Qwen4ExpModel {
             prefill_chunk,
             ngram_ahead: true,
             mtp_enabled,
+            batch_rows: HC_FUSED_MAX_ROWS,
             #[cfg(debug_assertions)]
             numerical_trace: RefCell::new(None),
             kv_format: kv_format_from_env()?.unwrap_or_default(),

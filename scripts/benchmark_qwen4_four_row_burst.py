@@ -1,4 +1,4 @@
-"""Run only the archived Qwen4 raw streaming HTTP burst on the four-row worker."""
+"""Run only the archived Qwen4 raw streaming HTTP burst at four or sixteen rows."""
 
 import argparse
 import contextlib
@@ -19,6 +19,7 @@ import benchmark_standard as bench
 from tokenizers import Tokenizer
 
 FOUR_SLOT_SHA = "44d58d133540445b4bce7aa1e1fc72400283f1355d1619a77f2181b94d61c751"
+FOUR_ROW_SHA = "157f24e8372eb27f13bec467c5e7fb5690b90e2465ad20d3df9faeeb76d59781"
 BENCH_SHA = "d9ae95289204a8f1a65debdd56787e0a5005652554f769c3400af97d0f95cb3f"
 TOKENIZER_SHA = "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e"
 ARTIFACT_SHA = "7b70b5c74947e9500a2cbb0327634ce26955a7d28ac7308409948c959cd917eb"
@@ -148,6 +149,41 @@ def archive_inputs(model, standard_runs, four_slot_path):
     return tokenizer, prompts, tokens, four_outputs, previous
 
 
+def archive_four_row(path, tokens):
+    require(helpers.sha256_file(path) == FOUR_ROW_SHA, "four_row_archive_identity")
+    report = json.loads(path.read_text())
+    trials = [trial for trial in report["trials"] if not trial["warmup"]]
+    require(report["status"] == "complete" and len(trials) == 3, "four_row_trial_count")
+    outputs = {}
+    for trial in trials:
+        require(
+            trial["valid"]
+            and trial["all_exact"]
+            and trial["total_generated_tokens"] == WIDTH * CAP
+            and trial["native_forwards"]["forward_count_by_rows"]
+            == [0, 0, 0, 0, WIDTH // 4 * (CAP - 1)],
+            "four_row_trial_validity",
+        )
+        by_input = {
+            row["input_ids_le_u32_sha256"]: row for row in trial["native_requests"]
+        }
+        require(
+            len(trial["native_requests"]) == WIDTH and by_input.keys() == tokens.keys(),
+            "four_row_input_count",
+        )
+        for digest, (slot, ids, expected) in tokens.items():
+            row = by_input[digest]
+            require(
+                row["request_slot"] == slot
+                and row["input_tokens"] == len(ids)
+                and row["output_tokens"] == CAP
+                and row["output_ids_le_u32_sha256"] == expected,
+                "archived_serial_and_four_row_output_consistency",
+            )
+            outputs[digest] = row["output_ids_le_u32_sha256"]
+    return outputs, trials
+
+
 @contextlib.contextmanager
 def shared_gpu_lock(path):
     # Hold the archived lock's inode without modifying the primary checkout.
@@ -185,12 +221,14 @@ class QuietHost:
         require(table is not None, "process_activity_unavailable")
         competing = set()
         resident = []
+        worker_rss = None
         for line in table.splitlines():
             fields = line.split(None, 5)
             if len(fields) != 6 or not fields[0].isdigit():
                 continue
             pid, state, cpu_time, cpu_pct, rss, command = fields
             if int(pid) == own_worker:
+                worker_rss = int(rss)
                 continue
             if Path(command) == self.resident_worker_path:
                 resident.append(
@@ -208,6 +246,7 @@ class QuietHost:
         return {
             "competing_processes": sorted(competing),
             "installed_playground": resident,
+            "benchmark_worker_rss_kib": worker_rss,
         }
 
     def validate(self, observation):
@@ -255,22 +294,52 @@ def hardware_activity():
 
 
 class NativeWorker:
-    def __init__(self, binary, model):
-        self.process = subprocess.Popen(
-            [str(binary), "--model-path", str(model), "--validation-qwen4-batch"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            encoding="utf-8",
-            bufsize=1,
-            env=bench.client_env(),
+    def __init__(self, binary, model, rows):
+        command = [str(binary), "--model-path", str(model), "--validation-qwen4-batch"]
+        if rows == 16:
+            command.extend(["--validation-qwen4-batch-rows", str(rows)])
+        memory_in, memory_out = os.pipe()
+        try:
+            os.set_blocking(memory_out, False)
+            self.process = subprocess.Popen(
+                command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                bufsize=1,
+                env=bench.client_env() | {"STARK_GPU_MEMORY_FD": str(memory_out)},
+                pass_fds=(memory_out,),
+            )
+        except OSError:
+            os.close(memory_in)
+            raise
+        finally:
+            os.close(memory_out)
+        self.memory_samples = []
+        self.memory_reader = threading.Thread(
+            target=self.read_memory,
+            args=(memory_in,),
+            name="native-memory",
+            daemon=True,
         )
+        self.memory_reader.start()
         self.events = queue.Queue()
         self.reader = threading.Thread(
             target=self.read_stdout, name="native-pipe", daemon=True
         )
         self.reader.start()
+
+    def read_memory(self, descriptor):
+        with os.fdopen(descriptor, "rb") as stream:
+            for line in stream:
+                try:
+                    size = json.loads(line).get("gpu_memory_bytes")
+                except (AttributeError, ValueError):
+                    continue
+                if type(size) is int and size > 0:
+                    self.memory_samples.append(size)
 
     def read_stdout(self):
         try:
@@ -309,6 +378,7 @@ class NativeWorker:
                 self.process.kill()
                 self.process.wait()
         self.reader.join(timeout=2)
+        self.memory_reader.join(timeout=2)
         self.process.stdin.close()
         self.process.stdout.close()
 
@@ -316,11 +386,12 @@ class NativeWorker:
 class BurstDispatcher:
     prefix_cache = False
 
-    def __init__(self, worker, tokenizer, tokens, four_outputs):
+    def __init__(self, worker, tokenizer, tokens, archived_outputs, rows):
         self.worker = worker
         self.tokenizer = tokenizer
         self.tokens = tokens
-        self.four_outputs = four_outputs
+        self.archived_outputs = archived_outputs
+        self.rows = rows
         self.lock = threading.Lock()
         self.pending = {}
         self.finished_batches = queue.Queue()
@@ -394,6 +465,11 @@ class BurstDispatcher:
                 "native_generation_accounting",
             )
             require(deltas > 0, "native_stream_has_no_text")
+            output_matches = {"serial": output == serial_output}
+            output_matches.update(
+                (name, output == hashes[digest])
+                for name, hashes in self.archived_outputs.items()
+            )
             return {
                 "request_slot": slot,
                 "input_tokens": len(ids),
@@ -407,8 +483,7 @@ class BurstDispatcher:
                     "stats": {"proposed": 0, "accepted": 0},
                 },
                 "output_ids_sha256": output,
-                "archived_serial_output_match": output == serial_output,
-                "archived_four_slot_output_match": output == self.four_outputs[digest],
+                "output_hash_matches": output_matches,
                 "native_delta_count": deltas,
                 "native_stop_token_present": event.get("stop_token_id") is not None,
             }
@@ -425,7 +500,7 @@ class BurstDispatcher:
                         event.get("done") is True
                         and len(finished) == WIDTH
                         and isinstance(counts, list)
-                        and len(counts) == 5
+                        and len(counts) == self.rows + 1
                         and counts[0] == 0
                         and all(type(count) is int and count >= 0 for count in counts),
                         "native_batch_forward_accounting",
@@ -433,7 +508,7 @@ class BurstDispatcher:
                     self.finished_batches.put(
                         {
                             "forward_count_by_rows": counts,
-                            "four_row_distinct_forwards": counts[4],
+                            "full_width_forwards": counts[self.rows],
                             "forward_rows_total": sum(
                                 i * n for i, n in enumerate(counts)
                             ),
@@ -481,10 +556,10 @@ class BurstGateway(bench.Gateway):
                 "finish_reason": reply["finish_reason"],
                 "native_delta_count": reply["native_delta_count"],
                 "native_stop_token_present": reply["native_stop_token_present"],
-                "archived_serial_output_match": reply["archived_serial_output_match"],
-                "archived_four_slot_output_match": reply[
-                    "archived_four_slot_output_match"
-                ],
+                **{
+                    f"archived_{name}_output_match": match
+                    for name, match in reply["output_hash_matches"].items()
+                },
             }
         )
 
@@ -496,6 +571,7 @@ class BurstReceipts(bench.Receipts):
         self.host = host
         self.rows = []
         self.trials = []
+        self.memory_sample_cursor = len(dispatcher.worker.memory_samples)
 
     def native_generation(self, row):
         with self.lock:
@@ -518,11 +594,21 @@ class BurstReceipts(bench.Receipts):
                 raise forwards
             matches = {
                 key: sum(r[f"archived_{key}_output_match"] for r in rows)
-                for key in ("serial", "four_slot")
+                for key in ("serial", *self.dispatcher.archived_outputs)
             }
+            batch_rows = self.dispatcher.rows
+            expected_steps = WIDTH // batch_rows * (CAP - 1)
             native = sorted(rows, key=lambda r: r["request_slot"])
             worker_pid = self.dispatcher.worker.process.pid
             observation = self.host.observe(own_worker=worker_pid) | hardware_activity()
+            memory_samples = self.dispatcher.worker.memory_samples[
+                self.memory_sample_cursor :
+            ]
+            self.memory_sample_cursor += len(memory_samples)
+            observation["metal_allocation_bytes_sampled_peak"] = max(
+                memory_samples, default=None
+            )
+            observation["metal_allocation_sample_count"] = len(memory_samples)
             row = {
                 **row,
                 "native_prefill_request_seconds_sum": None,
@@ -534,7 +620,8 @@ class BurstReceipts(bench.Receipts):
                 "all_exact": bool(
                     row["valid"]
                     and min(matches.values()) == WIDTH
-                    and forwards["four_row_distinct_forwards"]
+                    and forwards["forward_count_by_rows"]
+                    == [0] * batch_rows + [expected_steps]
                 ),
             }
             self.trials.append(row)
@@ -546,7 +633,7 @@ class BurstReceipts(bench.Receipts):
                 all_exact=row["all_exact"],
                 tok_s=row["aggregate_tok_s"],
                 wall_s=row["wall_s"],
-                distinct_four_row_forwards=forwards["four_row_distinct_forwards"],
+                full_width_forwards=forwards["full_width_forwards"],
                 output_hash_matches=matches,
             )
             self.host.validate(observation)
@@ -566,17 +653,19 @@ def totals(rows):
     }
 
 
-def verify_ready(worker, tokenizer, prompts):
+def verify_ready(worker, tokenizer, prompts, rows):
     ready = worker.receive()
     fields = {
         "ready": True,
-        "batch_rows": 4,
+        "batch_rows": rows,
         "context_tokens": CONTEXT,
         "vision_profile": "qwen4-retained-bf16-vision-v1",
         "image_artifact_sha256": ARTIFACT_SHA,
         "mtp_drafts": 0,
         "prefix_cache": False,
     }
+    if rows == 16:
+        fields["mtp_weights_resident"] = True
     require(
         all(ready.get(key) == value for key, value in fields.items()),
         "native_readiness_mismatch",
@@ -590,7 +679,7 @@ def verify_ready(worker, tokenizer, prompts):
             and tokenized.get("token_count") == len(ids),
             "native_input_ids_mismatch",
         )
-    return fields
+    return fields | {"cpu_tokenizer_verified_prompts": len(prompts)}
 
 
 def run(args):
@@ -599,6 +688,12 @@ def run(args):
     tokenizer, prompts, tokens, four_outputs, previous = archive_inputs(
         model, args.standard_run, args.four_slot_receipt
     )
+    archived_outputs = {"four_slot": four_outputs}
+    require(args.rows != 16 or args.four_row_receipt, "four_row_receipt_required")
+    if args.four_row_receipt:
+        four_row_outputs, trials = archive_four_row(args.four_row_receipt, tokens)
+        archived_outputs["four_row"] = four_row_outputs
+        previous["stark-experimental-four-row"] = trials
     if args.check_inputs:
         log(
             stage="inputs_checked",
@@ -616,11 +711,15 @@ def run(args):
         "artifact_sha256": ARTIFACT_SHA,
         "tokenizer_sha256": TOKENIZER_SHA,
         "archived_four_slot_receipt_sha256": FOUR_SLOT_SHA,
+        "archived_four_row_receipt_sha256": FOUR_ROW_SHA
+        if args.four_row_receipt
+        else None,
         "archived_prompt_output_pair_sha256": ARCHIVED_PAIRS_SHA,
         "archived_standard_manifest_sha256": [
             helpers.sha256_file(root / "manifest.json") for root in args.standard_run
         ],
         "context_tokens": CONTEXT,
+        "batch_rows": args.rows,
         "streams": WIDTH,
         "cap": CAP,
         "http_transport": "standard benchmark client, raw completions SSE, timed local CPU tokenization and HTTP streaming",
@@ -653,15 +752,20 @@ def run(args):
                 and report["host_before"]["gpu_utilization_percent"] <= 20,
                 "host_gpu_busy",
             )
-            worker = NativeWorker(binary, model)
+            worker = NativeWorker(binary, model, args.rows)
             try:
-                report["runtime"] = verify_ready(worker, tokenizer, prompts)
+                report["runtime"] = verify_ready(worker, tokenizer, prompts, args.rows)
                 report["host_ready"] = (
                     quiet_host.observe(own_worker=worker.process.pid)
                     | hardware_activity()
                 )
+                report["host_ready"]["metal_allocation_bytes_last_sample"] = next(
+                    reversed(worker.memory_samples), None
+                )
                 quiet_host.validate(report["host_ready"])
-                dispatcher = BurstDispatcher(worker, tokenizer, tokens, four_outputs)
+                dispatcher = BurstDispatcher(
+                    worker, tokenizer, tokens, archived_outputs, args.rows
+                )
                 receipts = BurstReceipts(output.with_suffix(""), dispatcher, quiet_host)
                 report["trials"] = receipts.trials
                 model_id = "qwen4-35b-a3b-oq4e-mtp"
@@ -685,7 +789,7 @@ def run(args):
                     serving.start()
                     log(
                         stage="ready",
-                        rows=4,
+                        rows=args.rows,
                         context=CONTEXT,
                         resident_playground=bool(quiet_host.previous),
                     )
@@ -702,6 +806,9 @@ def run(args):
                         serving.join(timeout=5)
             finally:
                 worker.close()
+                report["metal_allocation_bytes_sampled_peak"] = max(
+                    worker.memory_samples, default=None
+                )
             report["host_after"] = bench.host_snapshot()
             report["host_after"].update(quiet_host.observe())
             report["host_after"].update(hardware_activity())
@@ -729,7 +836,8 @@ def run(args):
             )
             report["status"] = (
                 "complete"
-                if all(r["all_exact"] for r in report["trials"])
+                if len(report["trials"]) == 4
+                and all(r["all_exact"] for r in report["trials"])
                 else "diagnostic"
             )
     except Exception as error:  # noqa: BLE001 - write a redacted receipt on failure
@@ -757,6 +865,8 @@ if __name__ == "__main__":
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--standard-run", type=Path, action="append", required=True)
     parser.add_argument("--four-slot-receipt", type=Path, required=True)
+    parser.add_argument("--four-row-receipt", type=Path)
+    parser.add_argument("--rows", type=int, choices=(4, 16), default=4)
     parser.add_argument("--lock", type=Path, required=True)
     parser.add_argument("--idle-resident-worker", type=Path)
     parser.add_argument("--output", type=Path, required=True)

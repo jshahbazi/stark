@@ -6,8 +6,6 @@ use stark_lily_core::engine::{BatchRow, LanguageModel};
 
 use super::{DecodeState, Draw, Error, LilyModel, Result, SamplingParams};
 
-const MAX_ROWS: usize = 4;
-
 pub struct Qwen4BatchRequest<'a> {
     pub tokens: &'a [u32],
     pub max_tokens: usize,
@@ -20,9 +18,8 @@ pub enum Qwen4BatchEvent {
     },
 }
 
-#[derive(Default)]
 pub struct Qwen4BatchStats {
-    pub batch_steps_by_rows: [usize; MAX_ROWS + 1],
+    pub batch_steps_by_rows: Vec<usize>,
     pub prefill_seconds: f64,
     pub decode_seconds: f64,
 }
@@ -45,15 +42,16 @@ impl Qwen4Batch<'_> {
         model: &'a mut LilyModel,
         eos: &'a [u32],
         context_tokens: usize,
+        batch_rows: usize,
     ) -> Result<Qwen4Batch<'a>> {
-        if model.model.max_batch_rows() != MAX_ROWS
-            || model.mtp_enabled
-            || model.is_fenced()
-            || !(2..=model.max_context).contains(&context_tokens)
-        {
+        if model.mtp_enabled || model.is_fenced() || !(2..=model.max_context).contains(&context_tokens) {
             return Err(Error::Unsupported("Qwen4 batch validation configuration"));
         }
-        let states = (0..MAX_ROWS)
+        model
+            .model
+            .set_qwen4_batch_capacity(batch_rows)
+            .map_err(|_| Error::Unsupported("Qwen4 batch validation capacity"))?;
+        let states = (0..batch_rows)
             .map(|_| model.model.new_state(&model.context, context_tokens))
             .collect::<std::result::Result<_, _>>()
             .map_err(|_| Error::Invalid("Qwen4 batch state allocation failed"))?;
@@ -71,7 +69,7 @@ impl Qwen4Batch<'_> {
         batch_rows: usize,
         mut emit: impl FnMut(usize, Qwen4BatchEvent) -> std::result::Result<(), E>,
     ) -> Result<std::result::Result<Qwen4BatchStats, E>> {
-        if !(1..=MAX_ROWS).contains(&batch_rows)
+        if !(1..=self.states.len()).contains(&batch_rows)
             || requests.is_empty()
             || requests.iter().any(|request| {
                 request.tokens.is_empty()
@@ -83,7 +81,11 @@ impl Qwen4Batch<'_> {
             return Err(Error::Invalid("Qwen4 batch validation request"));
         }
 
-        let mut stats = Qwen4BatchStats::default();
+        let mut stats = Qwen4BatchStats {
+            batch_steps_by_rows: vec![0; self.states.len() + 1],
+            prefill_seconds: 0.0,
+            decode_seconds: 0.0,
+        };
         let mut active = std::iter::repeat_with(|| None).take(batch_rows).collect::<Vec<_>>();
         let mut waiting = requests.iter().enumerate();
         let greedy = SamplingParams::greedy();
@@ -147,7 +149,10 @@ impl Qwen4Batch<'_> {
                 .model
                 .finish_rows(&self.model.scratch, step)
                 .map_err(|_| Error::Invalid("Qwen4 batch decode completion failed"))?;
-            if draws.len() != launched_rows || draws.iter().any(|&id| id as usize >= self.model.vocab_size) {
+            if launched_rows != rows.len()
+                || draws.len() != launched_rows
+                || draws.iter().any(|&id| id as usize >= self.model.vocab_size)
+            {
                 return Err(Error::Invalid("Qwen4 batch decode readout"));
             }
             stats.batch_steps_by_rows[launched_rows] += 1;

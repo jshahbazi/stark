@@ -13,7 +13,7 @@ struct Arguments {
     staging: Option<PathBuf>,
     prefix_cache: bool,
     validation_gemma_text_only: bool,
-    validation_qwen4_batch: bool,
+    validation_qwen4_batch: Option<usize>,
 }
 
 fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, &'static str> {
@@ -29,8 +29,9 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, &'st
         staging: None,
         prefix_cache: false,
         validation_gemma_text_only: false,
-        validation_qwen4_batch: false,
+        validation_qwen4_batch: None,
     };
+    let mut wide_qwen4_batch = false;
     while let Some(flag) = args.next() {
         if flag == OsStr::new("--vision-staging-root") && parsed.staging.is_none() {
             let root = args.next().filter(|root| !root.is_empty()).ok_or("invalid_arguments")?;
@@ -44,14 +45,29 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, &'st
             parsed.validation_gemma_text_only = true;
         } else if cfg!(all(feature = "metal", target_os = "macos"))
             && flag == OsStr::new("--validation-qwen4-batch")
-            && !parsed.validation_qwen4_batch
+            && parsed.validation_qwen4_batch.is_none()
         {
-            parsed.validation_qwen4_batch = true;
+            parsed.validation_qwen4_batch = Some(4);
+        } else if cfg!(all(feature = "metal", target_os = "macos"))
+            && flag == OsStr::new("--validation-qwen4-batch-rows")
+            && !wide_qwen4_batch
+        {
+            if args.next().as_deref() != Some(OsStr::new("16")) {
+                return Err("invalid_arguments");
+            }
+            wide_qwen4_batch = true;
         } else {
             return Err("invalid_arguments");
         }
     }
-    if parsed.validation_qwen4_batch
+    if wide_qwen4_batch {
+        if parsed.validation_qwen4_batch.is_some() {
+            parsed.validation_qwen4_batch = Some(16);
+        } else {
+            return Err("invalid_arguments");
+        }
+    }
+    if parsed.validation_qwen4_batch.is_some()
         && (parsed.staging.is_some() || parsed.prefix_cache || parsed.validation_gemma_text_only)
     {
         return Err("invalid_arguments");
@@ -248,11 +264,11 @@ pub fn main() {
             // write FD is transferred exclusively to the sampler.
             _gpu_memory_sampler = unsafe { stark_engine::backends::metal::memory_usage::start_from_environment() };
             #[cfg(target_os = "macos")]
-            if validation_qwen4_batch {
+            if let Some(batch_rows) = validation_qwen4_batch {
                 if !lanes.channels.is_empty() || cancellation.is_some() {
                     return Err("invalid_arguments");
                 }
-                return crate::qwen4_batch_validation::run(&path, _request_budget, &mut output);
+                return crate::qwen4_batch_validation::run(&path, batch_rows, _request_budget, &mut output);
             }
             #[cfg(not(target_os = "macos"))]
             let _ = validation_qwen4_batch;
@@ -408,6 +424,33 @@ mod tests {
             assert!(validation.unwrap().validation_gemma_text_only);
         } else {
             assert_eq!(validation, Err("invalid_arguments"));
+        }
+    }
+
+    #[test]
+    fn qwen4_wide_batch_requires_the_explicit_validation_mode() {
+        let parse_validation = |flags: &[&str]| {
+            arguments(["--model-path", "/model"].into_iter().chain(flags.iter().copied()).map(OsString::from))
+                .map(|parsed| parsed.validation_qwen4_batch)
+        };
+        let four = parse_validation(&["--validation-qwen4-batch"]);
+        let sixteen = parse_validation(&["--validation-qwen4-batch", "--validation-qwen4-batch-rows", "16"]);
+        assert_eq!(sixteen, parse_validation(&["--validation-qwen4-batch-rows", "16", "--validation-qwen4-batch"]));
+        if cfg!(all(feature = "metal", target_os = "macos")) {
+            assert_eq!(four, Ok(Some(4)));
+            assert_eq!(sixteen, Ok(Some(16)));
+        } else {
+            assert_eq!(four, Err("invalid_arguments"));
+            assert_eq!(sixteen, Err("invalid_arguments"));
+        }
+        for flags in [
+            &["--validation-qwen4-batch-rows", "16"][..],
+            &["--validation-qwen4-batch", "--validation-qwen4-batch-rows", "17"],
+            &["--validation-qwen4-batch", "--validation-qwen4-batch-rows"],
+            &["--validation-qwen4-batch", "--validation-qwen4-batch-rows", "16", "--prefix-cache"],
+            &["--validation-qwen4-batch", "--validation-qwen4-batch-rows", "16", "--validation-qwen4-batch-rows", "16"],
+        ] {
+            assert_eq!(parse_validation(flags), Err("invalid_arguments"));
         }
     }
 }

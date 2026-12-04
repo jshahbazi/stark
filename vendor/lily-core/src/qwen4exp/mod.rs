@@ -24,5 +24,8 @@ pub use positions::{ImageSpan, Positions, positions_for_prompt};
 /// The released Qwen4 verifier processes one pending token and four drafts.
 pub(crate) const QWEN4_HOST_VERIFY_ROWS: usize = 5;
 
+/// Maximum independent rows in the opt-in Qwen4 decode validation.
+pub(crate) const QWEN4_BATCH_VALIDATION_ROWS: usize = 16;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ExpertCacheStats;

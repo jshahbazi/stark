@@ -6,7 +6,7 @@ use std::{
     path::Path,
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use stark_engine::engine::hybrid::{Model, Qwen4BatchEvent, Qwen4BatchRequest};
@@ -34,12 +34,12 @@ struct Tokenize {
 #[serde(deny_unknown_fields)]
 struct Burst {
     requests: Vec<Request>,
-    #[serde(default = "max_rows")]
-    batch_rows: usize,
+    #[serde(default, deserialize_with = "deserialize_batch_rows")]
+    batch_rows: Option<usize>,
 }
 
-const fn max_rows() -> usize {
-    4
+fn deserialize_batch_rows<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<usize>, D::Error> {
+    usize::deserialize(deserializer).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -52,6 +52,7 @@ struct Request {
 
 pub(crate) fn run(
     path: &Path,
+    max_rows: usize,
     budget: stark_resource_budget::Budget,
     output: &mut impl Write,
 ) -> Result<(), &'static str> {
@@ -60,14 +61,18 @@ pub(crate) fn run(
     let mut model = Model::load_with_image_support(path, true).map_err(|_| "qwen4_batch_model_load_failed")?;
     let (vision_profile, _) = model.image_family_profile().ok_or("qwen4_batch_vision_required")?;
     let identity = model.image_artifact_identity().ok_or("qwen4_batch_vision_required")?;
+    if !model.supports_mtp() {
+        return Err("qwen4_batch_mtp_weights_required");
+    }
     let eos = model.eos_token_ids().to_vec();
     let tokenizer = model.tokenizer().clone();
     let ready = json!({
-        "ready": true, "mode": "qwen4-batch-validation-v1", "batch_rows": max_rows(), "context_tokens": CONTEXT_TOKENS,
+        "ready": true, "mode": "qwen4-batch-validation-v1", "batch_rows": max_rows, "context_tokens": CONTEXT_TOKENS,
         "vision_profile": vision_profile, "image_artifact_sha256": identity.artifact_sha256,
-        "eos_token_ids": eos, "mtp_drafts": 0, "prefix_cache": false,
+        "eos_token_ids": eos, "mtp_weights_resident": true, "mtp_drafts": 0, "prefix_cache": false,
     });
-    let mut batch = model.qwen4_batch_validation(CONTEXT_TOKENS).map_err(|_| "qwen4_batch_setup_failed")?;
+    let mut batch =
+        model.qwen4_batch_validation_with_rows(CONTEXT_TOKENS, max_rows).map_err(|_| "qwen4_batch_setup_failed")?;
     write_reply(output, &ready)?;
     let mut input = StandardInput::reader();
     loop {
@@ -118,7 +123,7 @@ pub(crate) fn run(
         let mut decoded = vec![String::new(); requests.len()];
         let mut generated = vec![Vec::new(); requests.len()];
         let stats = batch
-            .run(&inputs, batch_rows, |index, event| -> Result<(), &'static str> {
+            .run(&inputs, batch_rows.unwrap_or(max_rows), |index, event| -> Result<(), &'static str> {
                 let id = requests[index].id;
                 let raw = &mut decoded[index];
                 let ids = &mut generated[index];
