@@ -2,9 +2,9 @@
 schema = "stark-benchmark-profile-v1"
 key = "qwen4-35b-a3b"
 title = "Qwen4-35B-A3B MLX oQ4e MTP"
-# oQ4e-MTP passed the natural-text quality gate. Matched server rendering
-# and drafting qualification for the reference arm remain open.
-status = "draft"
+# Both arms use the same oQ4e-MTP source pack. Each runs its text drafting default.
+status = "complete"
+reference_arm = "mlxvlm-oq4e-mtp"
 
 [source]
 repo = "Qwen/Qwen4-35B-A3B"
@@ -37,6 +37,22 @@ match = "mlx-oq4e-mtp"
 path = "models/qwen4-35b-a3b-oq4e-mtp"
 repo = "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
 revision = "1818a053e7a73515b84be7661dd628c4db7e375f"
+
+[[reference]]
+engine = "mlx-vlm"
+label = "MLX-VLM"
+arm_prefix = "mlxvlm"
+binary = "runtime/qwen4-reference-env/bin/mlx_vlm.server"
+version = "0.8.2 (bb224121e7f5a88ba727635a2f1ae7a4a9b0ccb1)"
+
+[reference.artifacts.oq4e-mtp]
+description = "Original MLX oQ4e checkpoint with compatible official tokenizer files"
+quantization = "oQ4e MLX affine 4/6/8-bit"
+match = "mlx-oq4e-mtp"
+path = "runtime/qwen4-mlx-vlm-http-reference/model"
+repo = "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
+revision = "1818a053e7a73515b84be7661dd628c4db7e375f"
+record = "docs/benchmarks/2026-12-04-qwen4-quick-server.md"
 
 [quality]
 reference_artifact = "oq4e-mtp"
