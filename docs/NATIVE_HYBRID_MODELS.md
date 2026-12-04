@@ -1,7 +1,7 @@
 # Native hybrid generation models
 
 Stark has a separate native Rust/Metal forward path for `glm5_next`,
-`qwen4_exp` and `flint`. It reads their prepared quantized GGUF or MLX
+`qwen4_exp`, `qwen4_moe` and `flint`. It reads their prepared quantized GGUF or MLX
 Safetensors storage. Lily-format Qwen3.8 text models also have a typed Uzu
 artifact conversion and loader, described below; the pinned artifact's
 readout and sampled-generation controls are recorded in the Uzu-format study.
@@ -12,6 +12,11 @@ optional reference validators.
 Ripple-65B Preview uses a separate custom `ricursive` native text path. Its
 preparation, precision policy and artifact-specific qualification are described
 in [Ripple setup and limits](RIPPLE.md).
+
+For the released Qwen4-35B-A3B, select **Qwen4-35B-A3B oQ4e MTP** in Model
+Catalog. The prepared weights retain the vision tower and the native draft
+head. See the [Qwen4 artifact record](model-experiments/2026-12-03-qwen4-35b-a3b.md)
+for the import command, model-bound checks and outstanding qualification gates.
 
 Inkling 2 Mini uses a separate native Rust/Metal path. Choose **Inkling 2 Mini**
 in Model Catalog to prepare Stark's 8-bit dense artifact, derived from the pinned

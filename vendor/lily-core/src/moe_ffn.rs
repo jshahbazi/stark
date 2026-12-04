@@ -18,6 +18,10 @@ use crate::weights::{LinearWeights, MoeWeights};
 #[path = "moe_decode_exact_tests.rs"]
 mod decode_exact_tests;
 
+#[cfg(test)]
+#[path = "qwen4_router_oracle.rs"]
+mod qwen4_router_oracle;
+
 /// The FFN shape a model hands the shared graph.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MoeDims {
@@ -28,6 +32,8 @@ pub(crate) struct MoeDims {
     pub norm_topk_prob: bool,
     /// Strictly admitted external MLX checkpoint operation-rounding policy.
     pub official_mlx_rounding: bool,
+    /// BF16 probability boundaries and ordering of the released Qwen4 source router.
+    pub qwen4_source_router: bool,
 }
 
 /// Projects `a` `[m, K]` through an already-stacked weight group as one
@@ -386,6 +392,9 @@ pub(crate) fn router_select_rows(
     indices: &Tensor,
     scores: &Tensor,
 ) -> Result<()> {
+    if dims.qwen4_source_router {
+        return moe::qwen4_router(ctx, pass, logits, indices, scores);
+    }
     if dims.official_mlx_rounding {
         return moe::official_moe_router(
             ctx,
@@ -423,6 +432,9 @@ pub(crate) fn router_select_decode(
     indices: &Tensor,
     scores: &Tensor,
 ) -> Result<()> {
+    if dims.qwen4_source_router {
+        return moe::qwen4_router(ctx, pass, logits, indices, scores);
+    }
     if dims.official_mlx_rounding {
         return moe::official_moe_router(
             ctx,
@@ -800,14 +812,24 @@ pub(crate) fn prefill_moe_decode_exact_with_injection(
         &ms.decode_shared_gate,
         &shared_gu,
     ])?;
-    moe::moe_router_topk_decode_rows(
-        ctx,
-        pass,
-        &ms.decode_router_logits,
-        &ms.indices,
-        &ms.scores,
-        dims.norm_topk_prob,
-    )?;
+    if dims.qwen4_source_router {
+        moe::qwen4_router(
+            ctx,
+            pass,
+            &ms.decode_router_logits,
+            &ms.indices,
+            &ms.scores,
+        )?;
+    } else {
+        moe::moe_router_topk_decode_rows(
+            ctx,
+            pass,
+            &ms.decode_router_logits,
+            &ms.indices,
+            &ms.scores,
+            dims.norm_topk_prob,
+        )?;
+    }
     silu_mul_rows_bf16(ctx, pass, &shared_gu, io.mlp_act)?;
     pass.level_barrier(&[&ms.indices, &ms.scores, io.mlp_act])?;
     let slots = match &w.slot_of {

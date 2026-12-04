@@ -585,7 +585,13 @@ impl LilyModel {
     ) -> Option<usize> {
         let capacity =
             planned_context_capacity(self.scratch_capacity, context_tokens as usize, self.max_context).ok()?;
-        self.model.additional_request_memory_bytes(&self.context, capacity, input_tokens as usize, &self.scratch)
+        self.model.additional_request_memory_bytes(
+            &self.context,
+            capacity,
+            input_tokens as usize,
+            self.scratch_capacity,
+            &self.scratch,
+        )
     }
 
     pub(crate) fn image_request_memory_bytes(
@@ -837,9 +843,10 @@ impl LilyModel {
         if self.is_fenced() {
             return Err(Error::Invalid("mixed precision context requires reload"));
         }
-        self.scratch.release_prefill_and_verify();
         let minimum = self.max_context.min(AUXILIARY_INITIAL_CONTEXT);
-        if self.scratch_capacity > minimum {
+        let replacing_scratch = self.scratch_capacity > minimum;
+        self.scratch.release_auxiliary_workspace(replacing_scratch);
+        if replacing_scratch {
             let state = self
                 .model
                 .new_state(&self.context, minimum)

@@ -298,6 +298,46 @@ const MAX_K: usize = 16;
 /// above `MAX_K` only for the prediction log's wider selection.
 pub const ROUTER_MAX_K: usize = 32;
 
+/// The released Qwen4 router keeps BF16 projection/softmax/normalization
+/// boundaries and the stable sort order of the upstream Metal partition.
+pub(crate) fn qwen4_router(
+    ctx: &MetalContext,
+    pass: &ComputePass<'_>,
+    logits: &Tensor,
+    indices: &Tensor,
+    scores: &Tensor,
+) -> Result<()> {
+    let shape = logits.shape();
+    let rows = logits.numel() / 256;
+    ensure!(
+        shape.last() == Some(&256) && rows > 0,
+        "Qwen4 router requires 256 experts"
+    );
+    ensure!(
+        matches!(logits.dtype(), DType::BF16 | DType::F32)
+            && indices.dtype() == DType::U32
+            && scores.dtype() == DType::F32
+            && indices.numel() == rows * 8
+            && scores.numel() == rows * 8,
+        "Qwen4 router tensor geometry"
+    );
+    let kernel = match logits.dtype() {
+        DType::BF16 => "qwen4_router_bf16",
+        _ => "qwen4_router_f32",
+    };
+    let pipeline = ctx.pipeline(
+        kernel,
+        include_str!("metal/qwen4_router.metal"),
+        MslVersion::V3_1,
+    )?;
+    pass.dispatch_at(
+        &pipeline,
+        &[logits.binding(), indices.binding(), scores.binding()],
+        &[],
+        Grid::Threadgroups { groups: (rows, 1, 1), threadgroup: (64, 1, 1) },
+    )
+}
+
 /// Optional single-token HC write following the decode MoE projection.
 /// The projection's BF16 branch value is retained before the F32 write gate.
 #[derive(Clone, Copy)]

@@ -1,6 +1,6 @@
 # Model change and experiment ledger
 
-- [20261203-QWEN4-01 through -04 · Qwen4-35B-A3B oQ4e-MTP](2026-12-03-qwen4-35b-a3b.md) records the release architecture, quantization choices, lossless repacking, model-bound feature checks, natural-text agreement and worker performance.
+- [20261203-QWEN4-01 through -05 · Qwen4-35B-A3B oQ4e-MTP](2026-12-03-qwen4-35b-a3b.md) records the release architecture, quantization choices, lossless repacking, model-bound feature checks, natural-text agreement, worker performance and numerical isolation.
 
 [Look up research and speed changes by model](../MODEL_RESEARCH.md), including benchmark comparisons and branch-only attempts. The [source index](source-index.md) groups individual reports by family and topic.
 

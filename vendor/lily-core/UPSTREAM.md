@@ -50,8 +50,10 @@ selected K/V format, loaded draft-head presence, cache growth alignment,
 decode/prefill scratch geometry and prefix-snapshot payloads for host admission.
 The incremental admission path subtracts resident state and scratch, charges
 new context-cache growth at its overlap peak, replacement decode scratch,
-prefill scratch growth, and up to two request snapshots. It does not change
-tensor construction, kernels, precision or cache execution.
+prefill scratch growth, and up to two request snapshots. It tracks the logical
+scratch reservation separately from the physical KV allocation step. Auxiliary
+lanes keep MTP verification buffers in their bootstrap scratch and retire
+grown scratch after each request. [Short-turn validation](../../docs/model-experiments/2026-12-03-qwen4-35b-a3b.md#20261203-qwen4-02--native-execution-and-qualification)
 
 Stark adds an ignored in-module retained-vision source replay in
 `src/qwen4exp/vision_reference_tests.rs`. It uses the existing private tower
@@ -649,4 +651,4 @@ control and end-to-end output hashes) is recorded in the attempt records.
 
 ### Released Qwen4-35B-A3B
 
-Stark extends the existing Qwen4Exp graph for the released 40-layer MoE geometry and prepared oQ4e weights. The local changes cover config validation, BF16 router dispatch and the vision patch layout. The release config, source quantization, reference implementation revisions and validation are recorded in [20261203-QWEN4-01 and -02](../../docs/model-experiments/2026-12-03-qwen4-35b-a3b.md).
+Stark extends the existing Qwen4Exp graph for the released 40-layer MoE geometry and prepared oQ4e weights. The local changes cover config validation, BF16 router dispatch and the vision patch layout. Release-specific arithmetic follows the published MLX-VLM residual mixing and GDN convolution rounding, with a local Metal implementation of the MLX BF16 router's softmax, ordered selection and normalization. The release config, source weights, reference revisions, alternative arithmetic and validation are recorded in [20261203-QWEN4-01 through -05](../../docs/model-experiments/2026-12-03-qwen4-35b-a3b.md).

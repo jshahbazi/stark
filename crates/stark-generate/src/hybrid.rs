@@ -1745,6 +1745,50 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires the prepared Qwen4 artifact and an exclusive Metal run"]
+    fn private_qwen4_short_auxiliary_requests_preserve_mtp_scratch() {
+        let path = std::env::var_os("STARK_TEST_MODEL_PATH").expect("private Qwen4 artifact path");
+        let mut primary = HybridBackend::load_vision(Path::new(&path), None).unwrap();
+        assert_eq!(primary.image_family_profile(), Some(("qwen4-retained-bf16-vision-v1", 1)));
+        let ids = primary.tokenize("Explain why harbor pilots check tide charts.", false).unwrap();
+        let mut options = GenerationOptions {
+            context_tokens: 256,
+            max_new_tokens: 16,
+            seed: 0,
+            sampling: Sampling::Greedy {},
+            thinking_budget_tokens: None,
+            mtp_drafts: 0,
+            mtp_scheduling: MtpScheduling::default(),
+            eos_token_ids: Vec::new(),
+            extra_stop_token_ids: Vec::new(),
+            stop: Vec::new(),
+            request_id: 1,
+            cache_scope: None,
+        };
+        assert!(ids.len() + options.max_new_tokens as usize <= options.context_tokens as usize);
+        let control = primary.generate(&ids, &options, None, None).unwrap();
+        assert_eq!(control.sampled_tokens, 16);
+
+        let (lane, _) = primary.take_additional_slots(1).pop().expect("auxiliary lane");
+        let mut auxiliary = lane.into_backend(None).unwrap();
+        let mut rounds = [0; 3];
+        for (index, drafts) in [0, 2, 2].into_iter().enumerate() {
+            options.mtp_drafts = drafts;
+            options.request_id += 1;
+            let output = auxiliary.generate(&ids, &options, None, None).expect("short auxiliary generation");
+            assert!(output.generated_token_ids == control.generated_token_ids, "auxiliary output changed");
+            assert_eq!(output.finish_reason, control.finish_reason);
+            assert_eq!(output.sampled_tokens, control.sampled_tokens);
+            let metadata = auxiliary.last_mtp.as_ref().expect("MTP metadata");
+            assert_eq!(metadata["enabled"].as_bool(), Some(drafts > 0));
+            rounds[index] = metadata["stats"]["rounds"].as_u64().expect("MTP round counter");
+            assert_eq!(rounds[index] > 0, drafts > 0);
+        }
+        println!("short_auxiliary_cases=3 matching_tokens_per_case=16 mtp_rounds={rounds:?}");
+    }
+
     #[test]
     fn prefill_progress_reports_content_free_activity_at_bounded_intervals() {
         let mut last = Duration::ZERO;

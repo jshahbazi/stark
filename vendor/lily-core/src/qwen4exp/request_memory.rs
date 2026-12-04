@@ -310,6 +310,7 @@ impl Qwen4ExpModel {
         context: &MetalContext,
         capacity: usize,
         input_tokens: usize,
+        resident_scratch_capacity: usize,
         scratch: &Scratch,
     ) -> Option<usize> {
         let target_capacity = round_capacity(capacity).ok()?;
@@ -321,19 +322,15 @@ impl Qwen4ExpModel {
         let format = self.kv_format;
         let (current_rows, resident_prefill_capacity) =
             scratch.resident_prefill_geometry(self.config.indexer.compress_ratio);
-        let resident_capacity = round_capacity(
-            scratch.resident_context_capacity(self.config.indexer.compress_ratio),
-        )
-        .ok()?;
         let bytes = additional_request_memory(
             &self.config,
             format,
             mtp,
             self.prefill_chunk,
-            target_capacity,
+            capacity,
             input_tokens as usize,
             ResidentAllocations {
-                context_capacity: resident_capacity,
+                scratch_capacity: resident_scratch_capacity,
                 prefill_rows: current_rows,
                 prefill_capacity: resident_prefill_capacity,
             },
@@ -377,7 +374,7 @@ fn vision_request_inventory(c: &crate::qwen4exp::config::VisionConfig, patches: 
 
 #[derive(Clone, Copy)]
 struct ResidentAllocations {
-    context_capacity: usize,
+    scratch_capacity: usize,
     prefill_rows: usize,
     prefill_capacity: usize,
 }
@@ -391,8 +388,11 @@ fn additional_request_memory(
     input_tokens: usize,
     resident: ResidentAllocations,
 ) -> Option<usize> {
+    // Decode scratch uses the logical reservation. KV and prefill use the
+    // rounded physical capacity, so scratch can be replaced without KV growth.
+    let replacing_scratch = capacity > resident.scratch_capacity;
     let capacity = round_capacity(capacity).ok()?;
-    let resident_capacity = round_capacity(resident.context_capacity).ok()?;
+    let resident_capacity = round_capacity(resident.scratch_capacity).ok()?;
     let rows = input_tokens
         .max(if mtp { MAX_DRAFTS + 1 } else { 1 })
         .min(prefill_chunk)
@@ -401,10 +401,9 @@ fn additional_request_memory(
     let old_rows = resident.prefill_rows.min(prefill_chunk);
     let old_prefill_capacity = resident.prefill_capacity.max(resident_capacity);
     let target_prefill_capacity = capacity.max(old_prefill_capacity);
-    let target_rows =
-        if capacity > resident_capacity { rows } else { rows.max(old_rows) };
+    let target_rows = if replacing_scratch { rows } else { rows.max(old_rows) };
     let target_scratch = scratch(c, format, target_prefill_capacity, target_rows, mtp)?;
-    let scratch_bytes = if capacity > resident_capacity {
+    let scratch_bytes = if replacing_scratch {
         // Decode scratch is rebuilt before state growth. The old owner remains
         // live while the complete replacement is constructed.
         target_scratch.bytes
@@ -706,7 +705,7 @@ mod tests {
             16384,
             4,
             ResidentAllocations {
-                context_capacity: 16384,
+                scratch_capacity: 16384,
                 prefill_rows: 2048,
                 prefill_capacity: 16384,
             },
@@ -726,7 +725,7 @@ mod tests {
             16384,
             1,
             ResidentAllocations {
-                context_capacity: 16384,
+                scratch_capacity: 16384,
                 prefill_rows: 2048,
                 prefill_capacity: 16384,
             },
@@ -776,7 +775,7 @@ mod tests {
             16384,
             4,
             ResidentAllocations {
-                context_capacity: 16384,
+                scratch_capacity: 16384,
                 prefill_rows: 1024,
                 prefill_capacity: 16384,
             },
@@ -790,7 +789,7 @@ mod tests {
             32768,
             4,
             ResidentAllocations {
-                context_capacity: 16384,
+                scratch_capacity: 16384,
                 prefill_rows: 1024,
                 prefill_capacity: 16384,
             },
@@ -798,5 +797,33 @@ mod tests {
         .unwrap();
         assert!(growth > retained);
         assert!(growth >= cache_bytes(&cfg, KvFormat::Q8, false, 32768).unwrap());
+    }
+
+    #[test]
+    fn auxiliary_scratch_replacement_is_charged_within_one_kv_allocation_step() {
+        let cfg = geometry();
+        let bootstrap = 256;
+        let kv_capacity = round_capacity(bootstrap).unwrap();
+        assert_eq!(round_capacity(2 * bootstrap).unwrap(), kv_capacity);
+        for format in [KvFormat::Q8, KvFormat::Bf16] {
+            let estimate = |capacity| {
+                additional_request_memory(
+                    &cfg,
+                    format,
+                    true,
+                    4096,
+                    capacity,
+                    4,
+                    ResidentAllocations {
+                        scratch_capacity: bootstrap,
+                        prefill_rows: 0,
+                        prefill_capacity: 0,
+                    },
+                )
+                .unwrap()
+            };
+            let replacement = scratch(&cfg, format, kv_capacity, 0, true).unwrap().bytes;
+            assert_eq!(estimate(2 * bootstrap) - estimate(bootstrap), replacement as usize);
+        }
     }
 }

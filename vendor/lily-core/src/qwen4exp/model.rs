@@ -338,6 +338,7 @@ fn moe_dims(cfg: &Qwen4ExpConfig) -> MoeDims {
         hidden: cfg.hidden_size,
         norm_topk_prob: cfg.norm_topk_prob,
         official_mlx_rounding: cfg.official_mlx_rounding(),
+        qwen4_source_router: cfg.qwen4_moe(),
     }
 }
 
@@ -1091,11 +1092,6 @@ pub struct Scratch {
 }
 
 impl Scratch {
-    /// Context capacity represented by decode scratch's QSA score buffer.
-    pub fn resident_context_capacity(&self, compress_ratio: usize) -> usize {
-        self.qsa.scores.shape()[1].saturating_mul(compress_ratio)
-    }
-
     /// Actual persistent prefill allocation geometry, independent of whether
     /// its most recent construction or use completed successfully.
     pub fn resident_prefill_geometry(&self, compress_ratio: usize) -> (usize, usize) {
@@ -1104,10 +1100,12 @@ impl Scratch {
         })
     }
 
-    /// Called after an auxiliary request has finished all GPU work.
-    pub fn release_prefill_and_verify(&mut self) {
+    /// Keep verification buffers if this scratch will serve another request.
+    pub fn release_auxiliary_workspace(&mut self, replacing_scratch: bool) {
         self.prefill = None;
-        self.spec = None;
+        if replacing_scratch {
+            self.spec = None;
+        }
     }
 
     /// The arrival probe event (`LILY_PROBE_ARRIVAL`), for benchmarks.
@@ -2919,6 +2917,7 @@ impl Qwen4ExpModel {
                         &self.weights.final_mixer,
                         &ps.hyper,
                         ps,
+                        &s.dequant,
                     )?;
                 } else {
                     self.hc_read_batched(
@@ -3071,7 +3070,7 @@ impl Qwen4ExpModel {
             pass.profile_stage(crate::metal::stage_profile::Phase::Hc)?;
         }
         if capture.is_some_and(|c| c.exact) {
-            self.hc_read_verify_exact(ctx, pass, &layer.attn_hc, hyper, ps)?;
+            self.hc_read_verify_exact(ctx, pass, &layer.attn_hc, hyper, ps, &s.dequant)?;
         } else {
             self.hc_read_batched(ctx, pass, &layer.attn_hc, hyper, s, ps)?;
         }
@@ -3132,14 +3131,14 @@ impl Qwen4ExpModel {
             &ps.hc.inj,
             h,
             g,
-            self.config.official_mlx_rounding(),
+            self.hc_round_injection(),
             self.hc_primitive_sigmoid(&layer.attn_hc, hc_policy_rows),
             self.hc_injection_kind(&layer.attn_hc, hc_policy_rows),
         )?;
         pass.level_barrier(&[hyper])?;
 
         if capture.is_some_and(|c| c.exact) {
-            self.hc_read_verify_exact(ctx, pass, &layer.mlp_hc, hyper, ps)?;
+            self.hc_read_verify_exact(ctx, pass, &layer.mlp_hc, hyper, ps, &s.dequant)?;
         } else {
             self.hc_read_batched(ctx, pass, &layer.mlp_hc, hyper, s, ps)?;
         }
@@ -3165,7 +3164,7 @@ impl Qwen4ExpModel {
                 &io,
                 &ps.moe,
                 &s.moe,
-                (!cfg.official_mlx_rounding()).then_some(
+                (!self.hc_round_injection()).then_some(
                     crate::kernels::moe::HcInjection {
                         hyper,
                         logits: &ps.hc.inj,
@@ -3192,7 +3191,7 @@ impl Qwen4ExpModel {
                 &ps.hc.inj,
                 h,
                 g,
-                self.config.official_mlx_rounding(),
+                self.hc_round_injection(),
                 self.hc_primitive_sigmoid(&layer.mlp_hc, hc_policy_rows),
                 self.hc_injection_kind(&layer.mlp_hc, hc_policy_rows),
             )?;
@@ -3217,7 +3216,7 @@ impl Qwen4ExpModel {
         s: &Scratch,
         ps: &PrefillScratch,
     ) -> Result<()> {
-        self.hc_read_rows(ctx, pass, hc, hyper, &ps.hc, ps.m, &s.dequant)
+        self.hc_read_rows(ctx, pass, hc, hyper, &ps.hc, ps.m, &s.dequant, false)
     }
 
     /// One descriptor/row predicate governs both the read and its subsequent
@@ -3261,7 +3260,7 @@ impl Qwen4ExpModel {
     /// Follow the sigmoid used by the pinned MLX serving branch, rather than
     /// inferring its narrow fused eligibility solely from the number of rows.
     pub(super) fn hc_primitive_sigmoid(&self, hc: &HcWeights, rows: usize) -> bool {
-        self.config.official_mlx_rounding()
+        self.config.qwen4_moe() || (self.config.official_mlx_rounding()
             && !official_narrow_sigmoid_supported(
                 &hc.norm,
                 &hc.down,
@@ -3270,7 +3269,11 @@ impl Qwen4ExpModel {
                 self.config.hidden_size,
                 self.config.hc_count,
                 rows,
-            )
+            ))
+    }
+
+    pub(super) fn hc_round_injection(&self) -> bool {
+        self.config.official_mlx_rounding() || self.config.qwen4_moe()
     }
 
     fn hc_read_verify_exact(
@@ -3280,7 +3283,11 @@ impl Qwen4ExpModel {
         hc: &HcWeights,
         hyper: &Tensor,
         ps: &PrefillScratch,
+        dequant: &Tensor,
     ) -> Result<()> {
+        if self.config.qwen4_moe() {
+            return self.hc_read_rows(ctx, pass, hc, hyper, &ps.hc, ps.m, dequant, true);
+        }
         let (h, g) = (self.config.hidden_size, self.config.hc_count);
         let out = &ps.hc;
         if self.config.official_mlx_rounding() {
@@ -3344,8 +3351,10 @@ impl Qwen4ExpModel {
         out: &HcScratch,
         m: usize,
         dequant: &Tensor,
+        decode_exact: bool,
     ) -> Result<()> {
         let cfg = &self.config;
+        let qwen4_moe = cfg.qwen4_moe();
         let (h, g) = (cfg.hidden_size, cfg.hc_count);
         if self.hc_full_read_selected(hc, m) {
             let prepared = hc.official_read.as_ref().expect("selected descriptor");
@@ -3361,6 +3370,7 @@ impl Qwen4ExpModel {
         // before either projection. The original fused path retains them
         // in F32; keep it for Lily until a compatible fusion is qualified.
         if !cfg.official_mlx_rounding()
+            && !qwen4_moe
             && m <= HC_FUSED_MAX_ROWS
             && fused_read_supported(&hc.down, &hc.up, hc.inject.as_ref(), h, g)
         {
@@ -3433,9 +3443,16 @@ impl Qwen4ExpModel {
             official_hc_up_mix_q8(ctx, pass, &hc.up, &out.act, &out.hn, &out.mixed)?;
             return pass.level_barrier(&[&out.mixed]);
         }
-        project_mat(ctx, pass, &out.hn, &hc.down, &out.down, dequant)?;
+        let project = |input, weights, output| {
+            if decode_exact {
+                project_mat_decode_exact(ctx, pass, input, weights, output)
+            } else {
+                project_mat(ctx, pass, input, weights, output, dequant)
+            }
+        };
+        project(&out.hn, &hc.down, &out.down)?;
         if let Some(inject) = &hc.inject {
-            project_mat(ctx, pass, &out.hn, inject, &out.inj, dequant)?;
+            project(&out.hn, inject, &out.inj)?;
         }
         pass.level_barrier(&[&out.down, &out.inj])?;
         silu_scaled_bf16(
@@ -3444,11 +3461,11 @@ impl Qwen4ExpModel {
             &out.down,
             &out.act,
             inv_g,
-            self.config.official_mlx_rounding(),
+            self.config.official_mlx_rounding() || qwen4_moe,
             primitive_sigmoid,
         )?;
         pass.level_barrier(&[&out.act])?;
-        project_mat(ctx, pass, &out.act, &hc.up, &out.up, dequant)?;
+        project(&out.act, &hc.up, &out.up)?;
         pass.level_barrier(&[&out.up])?;
         hc_mix_bf16(
             ctx,
@@ -3458,7 +3475,7 @@ impl Qwen4ExpModel {
             &out.mixed,
             h,
             g,
-            self.config.official_mlx_rounding(),
+            self.config.official_mlx_rounding() || qwen4_moe,
             primitive_sigmoid,
             // Pinned hc_prefill.zig supports one-sequence chunks through
             // 8192 + TAIL_MERGE_MAX(512) - 1, and requires dense inject.
@@ -3686,8 +3703,10 @@ impl Qwen4ExpModel {
                 true,
             );
         }
+        let round_conv = self.gdn_round_conv();
         let fused_capture = capture.filter(|c| {
             c.exact
+                && !round_conv
                 && w.in_proj.bits == 4
                 && cfg.linear_conv_kernel_dim == 4
                 && w.in_proj.out_features().is_multiple_of(2)
@@ -3782,7 +3801,7 @@ impl Qwen4ExpModel {
                     &ps.qkv,
                     &w.conv_w,
                     qkv_conv,
-                    self.config.official_mlx_rounding(),
+                    round_conv,
                 )?;
             }
             pass.level_barrier(&[qkv_conv, &conv_windows[1 - conv_slot]])?;
@@ -4549,7 +4568,7 @@ impl Qwen4ExpModel {
             &ps.hc.inj,
             h,
             g,
-            self.config.official_mlx_rounding(),
+            self.hc_round_injection(),
             self.hc_primitive_sigmoid(&mtp.layer.attn_hc, ps.m),
             self.hc_injection_kind(&mtp.layer.attn_hc, ps.m),
         )?;
@@ -4580,7 +4599,7 @@ impl Qwen4ExpModel {
             &ps.hc.inj,
             h,
             g,
-            self.config.official_mlx_rounding(),
+            self.hc_round_injection(),
             self.hc_primitive_sigmoid(&mtp.layer.mlp_hc, ps.m),
             self.hc_injection_kind(&mtp.layer.mlp_hc, ps.m),
         )?;
@@ -4941,7 +4960,7 @@ impl Qwen4ExpModel {
                     &s.hc.inj,
                     h,
                     g,
-                    self.config.official_mlx_rounding(),
+                    self.hc_round_injection(),
                     self.hc_primitive_sigmoid(&layer.attn_hc, 1),
                     self.hc_injection_kind(&layer.attn_hc, 1),
                 )?;
@@ -4985,7 +5004,7 @@ impl Qwen4ExpModel {
             // The official write rounds its branch product before adding
             // the residual; the existing fused MoE write keeps it in F32.
             let fuse_injection = !crate::ablate::on(crate::ablate::Group::Inject)
-                && !cfg.official_mlx_rounding();
+                && !self.hc_round_injection();
             self.trace_stage(ctx, pass, layer_index, "moe_input", &s.hc.mixed, 1)?;
             pass.profile_stage(crate::metal::stage_profile::Phase::Moe)?;
             let injected = decode_moe(
@@ -5046,7 +5065,7 @@ impl Qwen4ExpModel {
                             &s.hc.inj,
                             h,
                             g,
-                            self.config.official_mlx_rounding(),
+                            self.hc_round_injection(),
                             self.hc_primitive_sigmoid(&layer.mlp_hc, 1),
                             self.hc_injection_kind(&layer.mlp_hc, 1),
                         )?;
@@ -5154,11 +5173,14 @@ impl Qwen4ExpModel {
         if crate::ablate::on(crate::ablate::Group::Hc) {
             return Ok(());
         }
-        if self.config.official_mlx_rounding() {
+        if self.config.official_mlx_rounding() || self.config.qwen4_moe() {
             // Materialize the reference's two BF16 normalization stages;
             // do not enter the unrounded cached HC projection path.
             let hyper = s.hyper.view(0, &[1, self.config.hc_width()])?;
-            return self.hc_read_rows(ctx, pass, hc, &hyper, &s.hc, 1, &s.dequant);
+            return self.hc_read_rows(
+                ctx, pass, hc, &hyper, &s.hc, 1, &s.dequant,
+                self.config.qwen4_moe(),
+            );
         }
         self.hc_read_one(ctx, pass, hc, &s.hyper, &s.hc)
     }
@@ -5292,6 +5314,10 @@ impl Qwen4ExpModel {
         pass.level_barrier(&[&s.hyper, &pst.conv_windows[conv_slot]])
     }
 
+    pub(super) fn gdn_round_conv(&self) -> bool {
+        self.config.official_mlx_rounding() || self.config.qwen4_moe()
+    }
+
     fn gdn_decode_branch(
         &self,
         ctx: &MetalContext,
@@ -5303,7 +5329,8 @@ impl Qwen4ExpModel {
         conv_window: &Tensor,
         layer_index: usize,
     ) -> Result<()> {
-        let fused_conv = !self.config.official_mlx_rounding()
+        let round_conv = self.gdn_round_conv();
+        let fused_conv = !round_conv
             && !crate::ablate::on(crate::ablate::Group::GdnProj)
             && !crate::ablate::on(crate::ablate::Group::GdnStep)
             && w.in_proj.bits == 4
@@ -5352,7 +5379,7 @@ impl Qwen4ExpModel {
                 &s.qkv,
                 &w.conv_w,
                 &s.qkv_conv,
-                self.config.official_mlx_rounding(),
+                round_conv,
                 gdn_layout,
             )?;
             pass.level_barrier(&[&s.qkv_conv, conv_window])?;

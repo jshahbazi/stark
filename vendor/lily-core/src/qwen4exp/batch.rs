@@ -552,7 +552,7 @@ impl Qwen4ExpModel {
                 &ps.hc.inj,
                 h,
                 g,
-                self.config.official_mlx_rounding(),
+                self.hc_round_injection(),
                 self.hc_primitive_sigmoid(&layer.attn_hc, ps.m),
                 self.hc_injection_kind(&layer.attn_hc, ps.m),
             )?;
@@ -584,7 +584,7 @@ impl Qwen4ExpModel {
                 &ps.hc.inj,
                 h,
                 g,
-                self.config.official_mlx_rounding(),
+                self.hc_round_injection(),
                 self.hc_primitive_sigmoid(&layer.mlp_hc, ps.m),
                 self.hc_injection_kind(&layer.mlp_hc, ps.m),
             )?;
@@ -770,7 +770,7 @@ impl Qwen4ExpModel {
                 &ps.qkv.view(r * c, &[c])?,
                 &w.conv_w,
                 &ps.qkv_conv.view(r * c, &[c])?,
-                cfg.official_mlx_rounding(),
+                self.gdn_round_conv(),
                 *layout,
             )?;
         }

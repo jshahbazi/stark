@@ -62,6 +62,7 @@ fn decode_exact_moe_rows_match_ordinary_bytes() -> Result<()> {
     for renorm in [true, false] {
         let dims = MoeDims {
             official_mlx_rounding: false,
+            qwen4_source_router: false,
             hidden: h,
             moe_intermediate: inter,
             num_experts: e,
@@ -174,6 +175,7 @@ fn official_decode_exact_moe_rows_match_ordinary_bytes() -> Result<()> {
     };
     let dims = MoeDims {
         official_mlx_rounding: true,
+        qwen4_source_router: false,
         hidden: h,
         moe_intermediate: inter,
         num_experts: e,

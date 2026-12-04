@@ -11,7 +11,7 @@ import json
 import os
 import subprocess
 import tempfile
-from importlib.metadata import version
+from importlib.metadata import distribution, version
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,6 +23,26 @@ from stark_convert.qwen4_oq4e import SHARDS, SOURCE_METADATA, prepared_identity
 from tokenizers import Tokenizer
 
 LENGTHS = tuple(range(10, 161, 10))
+REFERENCE_REVISION = "bb224121e7f5a88ba727635a2f1ae7a4a9b0ccb1"
+REFERENCE_PYTHON_SHA256 = (
+    "b54cd03f675656c701b3b3d4afecfd1659806a46512702cf4167127cf864e7e6"
+)
+
+
+def reference_identity():
+    root = Path(distribution("mlx-vlm").locate_file("mlx_vlm"))
+    digest = hashlib.sha256()
+    for source in sorted(root.rglob("*.py")):
+        digest.update(source.relative_to(root).as_posix().encode() + b"\0")
+        digest.update(hashlib.sha256(source.read_bytes()).digest())
+    if digest.hexdigest() != REFERENCE_PYTHON_SHA256:
+        raise ValueError("reference_source_identity")
+    return {
+        "revision": REFERENCE_REVISION,
+        "python_sources_sha256": digest.hexdigest(),
+        "mlx_vlm_version": version("mlx-vlm"),
+        "mlx_version": version("mlx"),
+    }
 
 
 def log_softmax(values):
@@ -50,6 +70,7 @@ def reference_rows(model, tokens, reference_mode):
 
 
 def evaluate(args):
+    reference_source = reference_identity()
     if prepared_identity(args.model, verify_payload=True) is None or any(
         sha(args.source / name) != digest
         for name, digest in {**SHARDS, **SOURCE_METADATA}.items()
@@ -121,17 +142,30 @@ def evaluate(args):
                 divergences.extend((np.exp(rp) * (rp - cp)).sum(axis=1))
                 abs_changes.extend(np.abs(cp[rows, actual] - rp[rows, actual]))
     strata = []
+    top1 = np.asarray(same_top)
+    confidence = np.asarray(confidences)
     for threshold in (0.5, 0.9):
-        mask = np.array(confidences) >= threshold
+        mask = confidence >= threshold
         strata.append(
             {
                 "reference_top1_probability_min": threshold,
                 "rows": int(mask.sum()),
-                "agreement": float(np.mean(np.array(same_top)[mask]))
-                if mask.any()
-                else 0.0,
+                "agreement": float(np.mean(top1[mask])) if mask.any() else 0.0,
             }
         )
+    # Each prefix contributes its last prefill prediction, then four cached steps.
+    # Keep operation-specific diagnostics alongside the pooled benchmark metrics.
+    prefill = np.arange(len(top1)) % 5 == 0
+    phases = {}
+    for name, mask in (("last_prefill", prefill), ("cached_decode", ~prefill)):
+        confident = mask & (confidence >= 0.5)
+        phases[name] = {
+            "rows": int(mask.sum()),
+            "matching_top1": int(top1[mask].sum()),
+            "confident_rows": int(confident.sum()),
+            "matching_confident": int(top1[confident].sum()),
+            "mean_kl": float(np.mean(np.asarray(divergences)[mask])),
+        }
     return {
         "schema": "stark-benchmark-quality-v1",
         "corpus": {
@@ -143,8 +177,7 @@ def evaluate(args):
         "reference": {
             "path": "mlx-vlm",
             "schedule": args.reference_mode,
-            "mlx_vlm_version": version("mlx-vlm"),
-            "mlx_version": version("mlx"),
+            **reference_source,
         },
         "candidate": {
             "path": "image-loaded-serial",
@@ -152,6 +185,7 @@ def evaluate(args):
             "config_sha256": sha(args.model / "config.json"),
             "index_sha256": sha(args.model / "model.safetensors.index.json"),
         },
+        "phases": phases,
         "metrics": {
             "next_token_accuracy": {
                 "reference": float(np.mean(reference_hits)),
