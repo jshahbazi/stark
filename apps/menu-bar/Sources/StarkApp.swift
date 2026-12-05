@@ -1607,6 +1607,40 @@ struct GenerationSlotMetrics: Identifiable {
     var id: Int { slot }
 }
 
+private struct GenerationDecodeWindow {
+    static let seconds: TimeInterval = 5
+    private static let bucketSeconds: TimeInterval = 0.25
+    private static let windowBuckets = Int(seconds / bucketSeconds)
+
+    private struct Bucket {
+        var index = -1
+        var tokens = 0.0
+    }
+
+    // Keep the completed window and the bucket currently accumulating samples.
+    private var buckets = Array(repeating: Bucket(), count: windowBuckets + 1)
+    private var hasProgress = false
+
+    mutating func record(_ decodedTokens: Int, at uptime: TimeInterval) {
+        hasProgress = true
+        guard decodedTokens > 0 else { return }
+        let index = Int(uptime / Self.bucketSeconds)
+        let position = index % buckets.count
+        if buckets[position].index != index { buckets[position] = Bucket(index: index) }
+        buckets[position].tokens += Double(decodedTokens)
+    }
+
+    func rate(at uptime: TimeInterval) -> Double? {
+        guard hasProgress else { return nil }
+        let end = Int(uptime / Self.bucketSeconds)
+        let start = end - Self.windowBuckets
+        let tokens = buckets.reduce(0.0) { total, bucket in
+            start <= bucket.index && bucket.index < end ? total + bucket.tokens : total
+        }
+        return tokens / Self.seconds
+    }
+}
+
 final class EngineController: ObservableObject {
     static let universalSearchFamilyID = "search"
     @Published var models: [InstalledModel] = []
@@ -1618,6 +1652,7 @@ final class EngineController: ObservableObject {
             if loadedID != oldValue {
                 lastRequestMetrics = nil
                 activeGenerationSlots.removeAll()
+                generationDecodeWindow = GenerationDecodeWindow()
                 supportsMTP = false; mtpEnabled = false
                 supportsThinkingBudget = false; defaultThinkingBudgetTokens = nil; options.thinkingBudgetTokens = nil
                 pendingOptions = nil; pendingOptionsModelID = nil
@@ -1634,6 +1669,7 @@ final class EngineController: ObservableObject {
             }
             if ["idle", "error", "stopping", "loading"].contains(state) {
                 decisionModel = false; decisionCalibrated = false; lastRequestMetrics = nil
+                generationDecodeWindow = GenerationDecodeWindow()
             }
             if ["idle", "error", "stopping", "loading"].contains(state) { pendingOptions = nil; pendingOptionsModelID = nil }
             if state != "generating" {
@@ -1691,6 +1727,7 @@ final class EngineController: ObservableObject {
     @Published private(set) var reusedInputTokens: Int?
     @Published private var playgroundGenerationProgress: GenerationTimingProgress?
     @Published private(set) var activeGenerationSlots: [GenerationSlotMetrics] = []
+    private var generationDecodeWindow = GenerationDecodeWindow()
     @Published private(set) var gpuMemoryBytes: Int64?
     @Published var inputTokens = 0
     @Published var outputTokens = 0
@@ -1855,6 +1892,7 @@ final class EngineController: ObservableObject {
             || (loadedMode == .chat && !loadedID.isEmpty && state == "generating" && pendingMessageID == nil)
     }
     var usesGenerationSlotTable: Bool { activeGenerationSlots.count > 1 }
+    func totalDecodeRate(at uptime: TimeInterval) -> Double? { generationDecodeWindow.rate(at: uptime) }
     var generationProgress: GenerationTimingProgress? {
         if let slot = activeGenerationSlots.first { return slot.progress }
         return playgroundGenerationProgress
@@ -2066,7 +2104,8 @@ final class EngineController: ObservableObject {
                 return
             }
             guard let value = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
-            DispatchQueue.main.async { [weak self] in self?.apply(value) }
+            let receivedUptime = ProcessInfo.processInfo.systemUptime
+            DispatchQueue.main.async { [weak self] in self?.apply(value, receivedUptime: receivedUptime) }
         }
         guard pending.count <= workerWireLimit() else {
             pending.removeAll()
@@ -2075,7 +2114,7 @@ final class EngineController: ObservableObject {
         }
     }
 
-    private func apply(_ event: [String: Any]) {
+    private func apply(_ event: [String: Any], receivedUptime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         switch event["event"] as? String {
         case "connection":
             apiBaseURL = event["base_url"] as? String ?? ""
@@ -2322,8 +2361,13 @@ final class EngineController: ObservableObject {
                   !loadedID.isEmpty, event["model"] as? String == loadedID,
                   let progress = GenerationTimingProgress(event) else { return }
             if event["source"] as? String == "api" {
-                guard let index = activeGenerationSlots.firstIndex(where: { $0.requestID == id }),
-                      progress.follows(activeGenerationSlots[index].progress) else { return }
+                guard let index = activeGenerationSlots.firstIndex(where: { $0.requestID == id }) else { return }
+                let previous = activeGenerationSlots[index].progress
+                guard progress.follows(previous) else { return }
+                // The first sampled token belongs to prefill, as in the per-request decode rate.
+                let decoded = max(0, progress.sampledTokens - 1)
+                let previousDecoded = max(0, (previous?.sampledTokens ?? 0) - 1)
+                generationDecodeWindow.record(decoded - previousDecoded, at: receivedUptime)
                 activeGenerationSlots[index].progress = progress
             } else {
                 guard event["source"] == nil, hasPlaygroundGeneration, let expected = pendingMessageID,
@@ -3382,6 +3426,7 @@ final class EngineController: ObservableObject {
         messages.removeAll(); pendingMessageID = nil
         finishReason = ""; replyHasNoAnswer = false; inputSpeed = nil; outputSpeed = nil
         playgroundGenerationProgress = nil; activeGenerationSlots.removeAll()
+        generationDecodeWindow = GenerationDecodeWindow()
         firstTokenSeconds = nil; generationSeconds = nil; reusedInputTokens = nil
         inputTokens = 0; outputTokens = 0
         draftImage = nil; conversationImage = nil; imageProgress = ""
@@ -3490,16 +3535,23 @@ struct ModelMetricsView: View {
 
     private var generationSlotTable: some View {
         TimelineView(.animation(minimumInterval: 0.5)) { timeline in
-            if engine.activeGenerationSlots.count > 6 {
-                ScrollView { generationSlotGrid(at: timeline.date) }.frame(height: 260)
-            } else {
-                generationSlotGrid(at: timeline.date)
+            let decodeRate = engine.totalDecodeRate(at: ProcessInfo.processInfo.systemUptime)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 16) {
+                    metric("Active slots", engine.activeGenerationSlots.count.formatted())
+                    metric("Total decode", decodeRate?.formatted(.number.precision(.fractionLength(1))), unit: "tok/s")
+                }
+                if engine.activeGenerationSlots.count > 6 {
+                    ScrollView { generationSlotGrid(at: timeline.date) }.frame(height: 260)
+                } else {
+                    generationSlotGrid(at: timeline.date)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Active generation slots")
-        .help("Each row shows an active request. Input uses time to first token, including setup. Output measures subsequent sampled tokens. Time shows elapsed time and an estimate when available.")
+        .help("Total decode counts tokens sampled after the first across all slots over the last five seconds. Each row shows an active request. Input uses time to first token, including setup. Output measures subsequent sampled tokens. Time shows elapsed time and an estimate when available.")
     }
 
     private func generationSlotGrid(at now: Date) -> some View {

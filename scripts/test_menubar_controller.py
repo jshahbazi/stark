@@ -682,6 +682,36 @@ extension EngineController {
             engine.apply(["event": "status", "state": "loading", "message": "Loading model…"])
             return engine.activeGenerationSlots.isEmpty && !engine.usesGenerationSlotTable &&
                 engine.activeGenerationSlots.allSatisfy({ $0.progress == nil })
+        case "generation-total-decode-rate":
+            let first = String(repeating: "a", count: 32), second = String(repeating: "b", count: 32)
+            engine.apply(["event": "status", "state": "generating"], receivedUptime: 14.0)
+            engine.apply(generationSlot(first, slot: 1, active: true), receivedUptime: 14.25)
+            guard engine.totalDecodeRate(at: 14.25) == nil else { return false }
+            engine.apply(apiProgress(first), receivedUptime: 14.5)
+            engine.apply(apiProgress(first, sampled: 1, elapsed: 0.5), receivedUptime: 14.75)
+            guard engine.totalDecodeRate(at: 15.0) == 0 else { return false }
+            engine.apply(apiProgress(first, sampled: 4, elapsed: 0.75), receivedUptime: 15.0)
+            engine.apply(apiProgress(first, sampled: 4, elapsed: 0.75), receivedUptime: 16.2) // duplicate
+            engine.apply(apiProgress(first, sampled: 2, elapsed: 1.10), receivedUptime: 16.4) // regression
+            engine.apply(generationSlot(second, slot: 2, active: true), receivedUptime: 16.5)
+            engine.apply(apiProgress(second, sampled: 1, elapsed: 0.5), receivedUptime: 17.0)
+            engine.apply(apiProgress(second, sampled: 3, elapsed: 1.50), receivedUptime: 18.0)
+            engine.apply(generationSlot(first, slot: 1, active: false), receivedUptime: 18.75)
+            engine.apply(apiProgress(first, sampled: 10, elapsed: 4.0), receivedUptime: 19.0)
+            engine.apply(apiProgress(second, sampled: 8, elapsed: 3.5), receivedUptime: 20.0)
+            // Deltas are 3 + 2 sampled tokens over five seconds; first tokens are excluded.
+            guard engine.totalDecodeRate(at: 20.0) == 1,
+                  engine.totalDecodeRate(at: 20.25) == 1.4 else { return false }
+            // Completion removes the row. Its recent deltas stay in the common window.
+            engine.apply(generationSlot(second, slot: 2, active: false), receivedUptime: 20.3)
+            guard engine.activeGenerationSlots.isEmpty, engine.totalDecodeRate(at: 20.5) == 1.4 else { return false }
+            let replacement = String(repeating: "c", count: 32)
+            engine.apply(generationSlot(replacement, slot: 1, active: true), receivedUptime: 20.5)
+            engine.apply(apiProgress(replacement, sampled: 1, elapsed: 0.5), receivedUptime: 21.0)
+            engine.apply(apiProgress(replacement, sampled: 3, elapsed: 0.75), receivedUptime: 21.25)
+            guard engine.totalDecodeRate(at: 25.25) == 0.4, engine.totalDecodeRate(at: 26.5) == 0 else { return false }
+            engine.apply(["event": "status", "state": "loading"], receivedUptime: 26.5)
+            return engine.totalDecodeRate(at: 26.5) == nil
         case "generation-readout":
             // Fixed rows show dashes, then the running request, then the finished one.
             engine.mode = .chat; engine.loadedMode = .chat
@@ -3455,6 +3485,9 @@ class ControllerLifecycleTests(unittest.TestCase):
 
     def test_multi_slot_progress_table_handles_mixed_lifecycles_and_reset(self):
         self.exercise("generation-slots-metrics")
+
+    def test_total_decode_rate_uses_sampled_deltas_and_resets(self):
+        self.exercise("generation-total-decode-rate")
 
     def test_playground_request_error_restores_draft_and_ignores_stale_ids(self):
         self.exercise("playground-request-error")

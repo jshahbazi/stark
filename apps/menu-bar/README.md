@@ -8,7 +8,7 @@ displayed or logged. Cancelling an installation discards its pending failure.
 
 A native macOS menu bar application for installing, running and chatting with converted models. Stark starts in the menu bar without restoring windows. Reopening the app shows its main menu when no window is visible; **Connections** and **Open Playground** open only through their named controls. Click the cat icon and **Manage Models** to run or stop a saved model. **Open Playground** opens a window with a **Chat** mode and a **Decision** mode. The Advanced menu and Playground show request metrics for the selected model and mode.
 
-When connected apps use more than one generation slot, the metrics switch to a table with one row per active slot. The columns show input and output rates, time to first token, prompt tokens including any reused tokens, and elapsed time with an estimate when available. The regular readout returns when one or zero slots are active.
+When connected apps use more than one generation slot, the metrics switch to a table with one row per active slot. The summary shows the active slot count and total decode tokens per second. Total decode counts tokens reported after each request’s first token over the same five-second window, including recent work from slots that finished within that window. The columns show input and output rates, time to first token, prompt tokens including any reused tokens, and elapsed time with an estimate when available. The regular readout returns when one or zero slots are active.
 
 The status dot is red when idle or in error, orange during work, and green when ready.
 
