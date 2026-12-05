@@ -393,7 +393,7 @@ private struct PiConnectionView: View {
 }
 
 enum QuickReconnectClient: String, Identifiable {
-    case openWork = "OpenWork", openCode = "OpenCode Desktop", pi = "Pi"
+    case openWork = "OpenWork", openCode = "OpenCode", pi = "Pi"
     var id: String { rawValue }
     func canReconnect(apiAvailable: Bool, piReady: Bool, busy: Bool, awaitingApproval: Bool) -> Bool {
         guard apiAvailable, !busy else { return false }
@@ -480,8 +480,9 @@ struct QuickReconnectView: View {
                 if configured.count > 1 {
                     Menu("Reconnect") {
                         ForEach(configured) { client in
-                            Button(reconnectTitle(client)) { reconnect(client) }
+                            Button(client.rawValue) { reconnect(client) }
                                 .disabled(!canReconnect(client))
+                                .help(reconnectHelp(client))
                         }
                     }
                     .disabled(!configured.contains(where: canReconnect))
@@ -491,7 +492,7 @@ struct QuickReconnectView: View {
                     Button("Reconnect") { if let client { reconnect(client) } }
                         .disabled(client.map(canReconnect) != true)
                         .accessibilityLabel(client.map { "Reconnect \($0.rawValue)" } ?? "Reconnect")
-                        .help(client.map { "Reconnect " + reconnectTitle($0) } ?? "Connect an app in Connections first.")
+                        .help(client.map(reconnectHelp) ?? "Connect an app in Connections first.")
                 }
             }
             QuickReconnectDetailsView(
@@ -507,11 +508,11 @@ struct QuickReconnectView: View {
         .onChange(of: openCode.pendingEngine != nil) { changed() }
     }
 
-    private func reconnectTitle(_ client: QuickReconnectClient) -> String {
+    private func reconnectHelp(_ client: QuickReconnectClient) -> String {
         if client == .openCode, let model = engine.openCodeReconnectModel {
-            return "\(client.rawValue) and start \(model.displayName)"
+            return "Reconnect OpenCode and start \(model.displayName)"
         }
-        return client.rawValue
+        return "Reconnect \(client.rawValue)"
     }
 
     private func reconnect(_ client: QuickReconnectClient) {
