@@ -31,7 +31,24 @@ served both inference requests in each run.
 
 The live checks used isolated Codex homes and a disposable adapter credential.
 The initial CLI request exposed client metadata and a namespace containing
-ordinary function definitions. The adapter now consumes the metadata as a local
-transport hint and preserves the namespace and call identity across translation.
+ordinary function definitions. The adapter validates and discards the client
+metadata before forwarding inference and preserves the namespace and call
+identity across translation.
 The native desktop picker interaction, managed Stark Connections setup, broad
 model qualification and performance measurement remain open.
+
+## Follow-up check
+
+The adapter launcher served the running Stark model with command-backed Codex
+authentication in disposable client homes. The CLI selected Stark through the
+documented profile and completed a file edit and read-back in a disposable
+workspace. The desktop-bundled app server discovered the model and completed the
+same edit and read-back, then read the file again in a second turn in the same
+chat. Each reply matched its fixture. The native desktop picker remains
+unverified because Computer Use could not access the app.
+
+The launcher initially treated a temporary Stark discovery HTTP 429 as a model
+configuration failure. It now passes through a retryable busy response, and a
+launcher regression test verifies recovery after readiness without a restart.
+The full integration suite passed 88 checks.
+[Adapter fix](https://github.com/jshahbazi/stark-agent-clients/commit/c1cc2b338e39b4b1cf2c32c215b35551a347cd13)
