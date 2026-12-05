@@ -38,7 +38,7 @@ use crate::{
     cancel::CancelSignal,
     generation::{
         ContextCapacity, ContextPlanningRequest, GeneratedTokens, GenerationBackend, GenerationOptions,
-        ImageArtifactIdentity, PreparedImageMetadata, ProgressCallback, Sampling, TextCallback, admit_request_memory,
+        ImageArtifactIdentity, PreparedImageMetadata, ProgressCallback, Sampling, TextCallback,
         collect_tokens_controlled, native_result_after_cleanup,
     },
     prefix_cache::{self, PrefixEntry},
@@ -76,22 +76,33 @@ fn admit_memory_bytes_with_reclaim(
     request_bytes: Option<usize>,
     reclaim: impl FnOnce() -> Result<usize, &'static str>,
 ) -> Result<(), &'static str> {
-    let bytes = request_bytes.ok_or("resource_budget_exceeded")?;
-    if admit_memory_bytes(Some(bytes)).is_ok() {
+    let bytes = request_bytes.ok_or("inference_memory_estimate_unavailable")?;
+    if bytes <= current_memory_budget() {
         return Ok(());
     }
     reclaim()?;
     // Only the observed headroom after owners have actually retired is used.
-    admit_memory_bytes(Some(bytes))
-}
-
-fn admit_memory_bytes(request_bytes: Option<usize>) -> Result<(), &'static str> {
-    let available = stark_resource_budget::available_memory_bytes().unwrap_or(0);
-    admit_request_memory(request_bytes, available)
+    admit_live_memory(Some(bytes))
 }
 
 fn current_memory_budget() -> usize {
     stark_resource_budget::inference_memory_budget(stark_resource_budget::available_memory_bytes().unwrap_or(0))
+}
+
+pub(crate) fn admit_live_memory(request_bytes: Option<usize>) -> Result<(), &'static str> {
+    let bytes = request_bytes.ok_or("inference_memory_estimate_unavailable")?;
+    if bytes > current_memory_budget() {
+        return Err("inference_memory_limit");
+    }
+    Ok(())
+}
+
+pub(crate) fn live_memory_rejection(peers_reserved_memory: bool) -> &'static str {
+    if peers_reserved_memory {
+        "inference_memory_busy"
+    } else {
+        "inference_memory_limit"
+    }
 }
 
 #[derive(Default)]
@@ -105,12 +116,29 @@ impl SharedSlots {
     pub(crate) fn available_budget(
         &self,
         budget: usize,
-    ) -> Result<usize, &'static str> {
-        self.memory.lock().map(|memory| memory.available(budget)).map_err(|_| "native_generation_failed")
+    ) -> Result<(usize, bool), &'static str> {
+        self.memory
+            .lock()
+            .map(|memory| (memory.available(budget), memory.active_bytes > 0))
+            .map_err(|_| "native_generation_failed")
     }
 
     pub(crate) fn auxiliary_activity(&self) -> (usize, u64) {
         (self.active_auxiliaries.load(Ordering::Acquire), self.auxiliary_epoch.load(Ordering::Acquire))
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn reserve_for_test(
+        self: &Arc<Self>,
+        bytes: usize,
+    ) -> RequestMemory {
+        let mut memory = self.memory.lock().unwrap();
+        assert_eq!(memory.active_bytes, 0);
+        memory.active_bytes = bytes;
+        RequestMemory {
+            shared: Some(self.clone()),
+            bytes,
+        }
     }
 }
 
@@ -127,6 +155,18 @@ impl SlotMemory {
         // Free pages do not reflect a peer's promised but unmapped sparse KV
         // rows. Preserve its full allowance through the end of its GPU work.
         live_budget.saturating_sub(self.active_bytes)
+    }
+
+    fn admit(
+        &mut self,
+        bytes: usize,
+        live_budget: usize,
+    ) -> Result<(), &'static str> {
+        if bytes > self.available(live_budget) {
+            return Err(live_memory_rejection(self.active_bytes > 0));
+        }
+        self.active_bytes += bytes;
+        Ok(())
     }
 }
 
@@ -151,17 +191,14 @@ impl RequestMemory {
         let Some(shared) = &self.shared else {
             return admit_memory_bytes_with_reclaim(request_bytes, reclaim);
         };
-        let bytes = request_bytes.ok_or("resource_budget_exceeded")?;
+        let bytes = request_bytes.ok_or("inference_memory_estimate_unavailable")?;
         let mut memory = shared.memory.lock().map_err(|_| "native_generation_failed")?;
         let mut budget = current_memory_budget();
         if bytes > memory.available(budget) && memory.active_bytes == 0 {
             reclaim()?;
             budget = current_memory_budget();
         }
-        if bytes > memory.available(budget) {
-            return Err("resource_budget_exceeded");
-        }
-        memory.active_bytes += bytes;
+        memory.admit(bytes, budget)?;
         self.bytes += bytes;
         Ok(())
     }
@@ -492,8 +529,8 @@ impl NativeBackend {
     fn slot_memory_budget(
         &self,
         budget: usize,
-    ) -> Result<usize, &'static str> {
-        self.shared_slots.as_ref().map_or(Ok(budget), |shared| shared.available_budget(budget))
+    ) -> Result<(usize, bool), &'static str> {
+        self.shared_slots.as_ref().map_or(Ok((budget, false)), |shared| shared.available_budget(budget))
     }
 
     fn prefix_epoch_changed(&self) -> bool {
@@ -747,7 +784,7 @@ impl NativeBackend {
         #[cfg(feature = "gemma4-assistant-staging")]
         let gemma4_assistant = match &model {
             NativeModel::Gemma4Vision(model) if path.join("assistant").exists() => {
-                admit_memory_bytes(Some(320 * 1024 * 1024))?;
+                admit_live_memory(Some(320 * 1024 * 1024)).map_err(|_| "resource_budget_exceeded")?;
                 Some(Arc::new(
                     model.load_assistant_component(&path.join("assistant")).map_err(|_| "assistant_load_failed")?,
                 ))
@@ -888,7 +925,7 @@ impl GenerationBackend for NativeBackend {
         if !matches!(self.model, NativeModel::Text(_)) {
             return Ok(None);
         }
-        let mut budget = self.slot_memory_budget(memory_budget_bytes)?;
+        let (mut budget, mut peers_reserved_memory) = self.slot_memory_budget(memory_budget_bytes)?;
         let warm = self.warm_planning_candidate(request);
         // A cache is only creditable after checking the actual IDs, scope,
         // context and selected MTP path. An inapplicable owner is released
@@ -896,7 +933,7 @@ impl GenerationBackend for NativeBackend {
         if self.prefix_cache_retained() && warm.is_none() {
             self.clear_prefix_cache();
             self.reclaim_text_cache()?;
-            budget = self.slot_memory_budget(current_memory_budget())?;
+            (budget, peers_reserved_memory) = self.slot_memory_budget(current_memory_budget())?;
         }
         let mut best = self.choose_context_plan(request, budget);
         // Below the caller's maximum, reclaim free scratch pages (including
@@ -905,7 +942,7 @@ impl GenerationBackend for NativeBackend {
         // warm allowance never flushes useful allocator cache pages.
         if best.is_none_or(|capacity| capacity < request.maximum) {
             self.reclaim_text_cache()?;
-            budget = self.slot_memory_budget(current_memory_budget())?;
+            (budget, peers_reserved_memory) = self.slot_memory_budget(current_memory_budget())?;
             best = self.choose_context_plan(request, budget);
         }
         // Warm capacities are isolated points: a matching retained state may
@@ -925,7 +962,14 @@ impl GenerationBackend for NativeBackend {
             self.clear_prefix_cache();
             self.reclaim_text_cache()?;
             // Speculative release bytes are never used for final admission.
-            best = self.choose_context_plan(request, self.slot_memory_budget(current_memory_budget())?);
+            (budget, peers_reserved_memory) = self.slot_memory_budget(current_memory_budget())?;
+            best = self.choose_context_plan(request, budget);
+        }
+        if best.is_none() {
+            if self.choose_context_plan(request, usize::MAX).is_none() {
+                return Err("inference_memory_estimate_unavailable");
+            }
+            return Err(live_memory_rejection(peers_reserved_memory));
         }
         Ok(best)
     }
@@ -2073,12 +2117,20 @@ mod dense_mtp_stats_tests {
             shared: Some(shared.clone()),
             bytes: 4,
         };
-        assert_eq!(shared.memory.lock().unwrap().available(20), 8);
-        assert_eq!(shared.memory.lock().unwrap().available(10), 0);
+        assert_eq!(shared.available_budget(20), Ok((8, true)));
+        assert_eq!(shared.available_budget(10), Ok((0, true)));
+        assert_eq!(shared.memory.lock().unwrap().admit(6, 10), Err("inference_memory_busy"));
         drop(first);
-        assert_eq!(shared.memory.lock().unwrap().available(10), 6);
+        assert_eq!(shared.available_budget(10), Ok((6, true)));
+        shared.memory.lock().unwrap().admit(6, 10).unwrap();
+        let retried = RequestMemory {
+            shared: Some(shared.clone()),
+            bytes: 6,
+        };
         drop(second);
-        assert_eq!(shared.memory.lock().unwrap().available(10), 10);
+        drop(retried);
+        assert_eq!(shared.available_budget(10), Ok((10, false)));
+        assert_eq!(shared.memory.lock().unwrap().admit(11, 10), Err("inference_memory_limit"));
     }
 
     #[test]
@@ -2089,7 +2141,7 @@ mod dense_mtp_stats_tests {
                 calls.set(calls.get() + 1);
                 Ok(0)
             }),
-            Err("resource_budget_exceeded")
+            Err("inference_memory_estimate_unavailable")
         );
         assert_eq!(calls.get(), 0);
         assert_eq!(
@@ -2109,7 +2161,7 @@ mod dense_mtp_stats_tests {
                 calls.set(calls.get() + 1);
                 Ok(0)
             }),
-            Err("resource_budget_exceeded")
+            Err("inference_memory_limit")
         );
         assert_eq!(calls.get(), 1);
     }

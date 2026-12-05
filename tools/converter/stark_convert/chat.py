@@ -123,6 +123,35 @@ class ChatBatchUnavailable(ChatError):
 class ChatRequestTooLarge(ChatError):
     """A request rejected for exceeding the worker's resource budget."""
 
+    def __init__(self, message, *, code="request_too_large"):
+        super().__init__(message)
+        self.code = code
+
+
+class ChatMemoryBusy(ChatRequestTooLarge):
+    """A terminal admission rejection that may clear after other requests finish."""
+
+    def __init__(self):
+        super().__init__(
+            "Active requests are holding the inference memory needed for this request.", code="inference_memory_busy"
+        )
+
+
+_TEXT_ADMISSION_OPERATIONS = {"generate", "plan_generation", "tokenize"}
+_TEXT_ADMISSION_ERRORS = {
+    "inference_memory_limit": (
+        "The request exceeds available inference memory. Shorten the input or request less output."
+    ),
+    "inference_memory_estimate_unavailable": (
+        "Stark could not size the request's inference buffers within backend limits."
+    ),
+    "inference_slot_memory_limit": "The request exceeds the memory budget of its generation slot.",
+    "input_content_limit": "The input exceeds Stark's rendered text byte limit.",
+    "input_token_storage_limit": "The input exceeds Stark's token storage limit.",
+    "output_token_storage_limit": "The requested or generated output exceeds Stark's output token storage limit.",
+    "output_content_limit": "The generated output exceeds Stark's output byte limit.",
+}
+
 
 class ChatBudgetUnavailable(ChatError):
     """An older worker cannot yet plan automatic memory-bounded execution."""
@@ -213,7 +242,9 @@ class _ChatTemplate(IsolatedTemplate):
         except TemplateCancelled:
             raise ChatCancelled("Request cancelled.") from None
         except TemplateSizeLimit:
-            raise ChatRequestTooLarge("Conversation exceeds the template request limit; use /reset.") from None
+            raise ChatRequestTooLarge(
+                "The conversation exceeds Stark's chat template size limit.", code="rendered_request_too_large"
+            ) from None
         except SystemRoleError as error:
             raise ChatError(_SYSTEM_ROLE_MESSAGES[error.reason]) from None
         except TemplateRuntimeError:
@@ -237,7 +268,9 @@ class Qwen4ChatTemplate:
         try:
             result = qwen4_chat.encode_prompt(self._tokenizer, **arguments)
         except TemplateSizeLimit:
-            raise ChatRequestTooLarge("Conversation exceeds the template request limit; use /reset.") from None
+            raise ChatRequestTooLarge(
+                "The conversation exceeds Stark's chat template size limit.", code="rendered_request_too_large"
+            ) from None
         except Exception:
             raise ChatError("The Qwen4 chat encoder could not encode these messages.") from None
         if cancelled is not None and cancelled.is_set():
@@ -511,6 +544,8 @@ class Worker:
         self.prefix_chunk_tokens = None
         self.prefix_subchunk_tokens = None
         self.generation_budget_inputs = False
+        self.admission_details = False
+        self.use_admission_details = False
         self._ready_seen = False
 
     def __init__(self, executable, model, timeout, gpu_memory_callback=None, *, enable_generation_lanes=False):
@@ -750,6 +785,7 @@ class Worker:
                     self.max_new_tokens = maximum_output
                 self.generation_budget = reply.get("generation_budget") == "memory-context-v1"
                 self.generation_budget_inputs = reply.get("generation_budget_inputs") == "token-ids-v1"
+                self.admission_details = reply.get("admission_details") is True
                 self.mtp = mtp_capabilities(reply)
                 self.prefix_cache = prefix_cache_enabled(reply)
                 prefix_settings = reply["prefix_cache"] if self.prefix_cache else {}
@@ -869,6 +905,7 @@ class Worker:
         lane.context_limit = capacity
         lane.streaming = ready.get("streaming") == "text-delta-v1"
         lane.stop_sequences = ready.get("stop_sequences") is True
+        lane.use_admission_details = self.use_admission_details
         if any(
             ready.get(key) != primary.get(key)
             for key in (
@@ -878,6 +915,7 @@ class Worker:
                 "sampling_modes",
                 "generation_budget",
                 "generation_budget_inputs",
+                "admission_details",
                 "thinking_budget_supported",
             )
         ):
@@ -908,7 +946,15 @@ class Worker:
 
         if cancelled is not None and cancelled.is_set():
             raise ChatCancelled("Request cancelled.")
-        cancellable_operation = payload.get("operation") in {"generate", "prepare_image", "generate_image", "decide"}
+        operation = payload.get("operation")
+        admission_details = (
+            getattr(self, "use_admission_details", False)
+            and getattr(self, "admission_details", False)
+            and operation in _TEXT_ADMISSION_OPERATIONS
+        )
+        if admission_details:
+            payload = {**payload, "admission_details": True}
+        cancellable_operation = operation in {"generate", "prepare_image", "generate_image", "decide"}
         request_id = 0 if cancellable_operation else None
         if cancellable_operation and getattr(self, "cancellation", False):
             self.request_sequence += 1
@@ -916,7 +962,9 @@ class Worker:
             payload = {**payload, "request_id": request_id}
         data = json.dumps(payload, ensure_ascii=False).encode() + b"\n"
         if len(data) > min(WIRE_BYTES, getattr(self, "max_request_bytes", WIRE_BYTES)):
-            raise ChatRequestTooLarge("Conversation exceeds the worker request limit; use /reset.")
+            raise ChatRequestTooLarge(
+                "The request exceeds the worker's encoded frame byte limit.", code="worker_frame_too_large"
+            )
         if getattr(self, "_image_deadline", None) is not None:
             self._write_image_frame(data)
         else:
@@ -935,14 +983,31 @@ class Worker:
                 self.cancel(request_id)
             reply = self.read(control, request_id) if control is not None else self.read()
             if "event" not in reply:
-                if isinstance(reply.get("error"), str) and reply["error"] in _FATAL_WORKER_ERRORS:
+                error = reply.get("error")
+                if isinstance(error, str) and error in _FATAL_WORKER_ERRORS:
                     raise ChatError("Native worker failed; restart the model.")
-                if reply.get("error") in {"request_too_large", "resource_budget_exceeded"}:
+                if error == "request_too_large":
+                    raise ChatRequestTooLarge(
+                        "The request exceeds the worker's encoded frame byte limit.", code="worker_frame_too_large"
+                    )
+                if error == "resource_budget_exceeded":
+                    if admission_details and reply.get("budget_reason") == "request_structure_limit":
+                        raise ChatRequestTooLarge(
+                            "The encoded worker request exceeds Stark's JSON structure limit.",
+                            code="request_structure_limit",
+                        )
                     raise ChatRequestTooLarge("The worker rejected this request for exceeding its resource budget.")
-                if reply.get("error") == "batch_generation_failed" and payload.get("operation") == "generate":
+                if error == "batch_generation_failed" and operation == "generate":
                     raise ChatBatchUnavailable("Shared decode stopped. Retry this request on the available lanes.")
-                if (control is not None and control.is_set()) or reply.get("error") == "generation_cancelled":
+                if (control is not None and control.is_set()) or error == "generation_cancelled":
                     raise ChatCancelled("Request cancelled.")
+                if admission_details and isinstance(error, str):
+                    if error == "inference_memory_busy":
+                        if chunks:
+                            raise ChatError("Invalid worker stream; restart the model.")
+                        raise ChatMemoryBusy()
+                    if error in _TEXT_ADMISSION_ERRORS:
+                        raise ChatRequestTooLarge(_TEXT_ADMISSION_ERRORS[error], code=error)
                 if on_delta is not None and "error" not in reply and reply.get("text") != "".join(chunks):
                     raise ChatError("Invalid worker stream; restart the model.")
                 return reply

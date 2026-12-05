@@ -39,7 +39,7 @@ impl NativeBackend {
                 model.reclaim_decoder_cached_memory().map_err(|_| "native_generation_failed")
             })?;
         } else {
-            admit_memory_bytes(request_bytes)?;
+            admit_live_memory(request_bytes)?;
         }
         let started = Instant::now();
         let control_error = Cell::new(None);
