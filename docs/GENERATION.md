@@ -329,6 +329,7 @@ context limit, EOS IDs and MTP support vary by loaded model:
 | `mode` | Protocol tag for this contract |
 | `operations` | Accepted `operation` values |
 | `generation_budget` | `memory-context-v1` when the loaded text backend supports native memory planning |
+| `admission_details` | `true` when text operations can opt in to [specific resource errors](#error-codes) |
 | `thinking_budget_supported` | `true` when the loaded Inkling backend accepts `thinking_budget_tokens` on `generate` and `generate_image` |
 | `state_policy` | `fresh-per-request`: no state survives between requests. `consecutive-prefix-v1` when [prefix reuse](#prefix-reuse) is enabled |
 | `prefix_cache` | Present only when the worker was started with `--prefix-cache`: `supported`, `enabled`, `chunk_tokens` (the reuse grid, a multiple of 1,024: 1,024 for converted models and native GLM-5.3, 4,096 for native mixed-precision Qwen3.8, 2,048 for Lily with active midpoint snapshots and for Inkling 2 Mini with its packed source prefill loaded), `tail_tokens` (the prompt tokens a request always prefills after a boundary, so its own boundary is the largest `chunk_tokens` multiple at or below its input length less the tail: 1, except 4 for Inkling 2 Mini with its packed source prefill and 2 without it), `idle_seconds` (600) and the reuse `key`. When enabled, `operations` also lists `reset_cache`. An active Lily midpoint path also includes `physical_chunk_tokens` and `midpoint_restore_min_suffix_tokens` |
@@ -826,6 +827,18 @@ Drops the retained prefix. The reply is `{"cache_reset":true}`. Available only w
 ### Error codes
 
 Errors are replies of the form `{"error":CODE}`. Codes are fixed strings; see [error classes](WORKER_PROTOCOLS.md#error-classes) for the behaviour of each class.
+
+If readiness advertises `admission_details: true`, a host can set `admission_details: true` on `tokenize`, `plan_generation` and `generate`. This enables the following recoverable codes in place of `resource_budget_exceeded`.
+
+| Code | Cause |
+| --- | --- |
+| `inference_memory_busy` | The request cannot reserve memory while other requests hold reservations. This error arrives before any text delta. Retry after a peer releases its reservation. |
+| `inference_memory_limit` | The request cannot fit in the current inference-memory budget while no peer holds a reservation. |
+| `inference_memory_estimate_unavailable` | The backend cannot size the requested inference buffers. |
+| `inference_slot_memory_limit` | The request exceeds its lane's fixed memory allowance. |
+| `input_content_limit`, `input_token_storage_limit`, `output_token_storage_limit`, `output_content_limit` | The rendered input, input token storage, output token storage or generated content crossed its resource limit. |
+
+The frame structure guard runs before the operation is parsed. A frame that exceeds its JSON structure limit carries `error: "resource_budget_exceeded"` and `budget_reason: "request_structure_limit"`.
 
 | Class | Codes |
 | --- | --- |

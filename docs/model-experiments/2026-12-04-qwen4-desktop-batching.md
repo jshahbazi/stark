@@ -72,6 +72,16 @@ The live budget fixture on this source and pack forced 7,715,493,120 bytes of st
 
 A preliminary public run failed before scoring because the new harness read the context ceiling from the wrong object. The completed runs above read readiness from the owning Desktop instance.
 
+### 20261204-QWEN4-DESKTOP-04 · Recover after a peer releases memory
+
+The later admission change was tested on the same prepared oQ4e-MTP artifact and M5 Max, using Rust 1.98.1 with `hy4` enabled. The prepared image marker matched the artifact fingerprint above. The native test binary SHA-256 was `edb53371e55b4c295f25e29c78e05887aa41a3127a7f757c648e8a18b231a8e7`.
+
+The native fixture fitted one lane under 7,715,493,120 bytes of startup headroom and reduced a 131,072-token request window to 32,768 under a 1,149,317,408-byte request budget. The oversized request returned `inference_slot_memory_limit`. A simulated peer reservation on the same loaded backend blocked the bounded request with `inference_memory_busy`. After the reservation was released, the same request matched all 16 serial control tokens, the finish reason and the sampled-token count.
+
+Independent, model-free Desktop tests verified queue reentry, waiting with a free slot, cancellation while queued, single delivery of streamed text, and the specific error when a retry still exceeds solo memory. Qualification covers the controlled admission and recovery paths. Concurrent long Qwen4 requests and a replay through OpenCode remain unmeasured.
+
+To repeat the native check, run `cargo +1.98.1 test --locked -p stark-generate --features hy4 --lib hybrid::tests::private_qwen4_live_budget_fits_smaller_context_and_serial_slot -- --exact --ignored --nocapture --test-threads=1` with `STARK_TEST_MODEL_PATH` pointing to the prepared artifact. Hold the shared GPU and model-scoring locks for the run.
+
 ### Reproduction
 
 Run [the Desktop qualifier](../../scripts/qualify_qwen4_desktop_batch.py) with the prepared `--model`, the native `--worker`, the shared GPU `--lock`, and the path of the `--idle-resident-worker`. Choose a new private `--output` under `runtime/` for each invocation. Generate the installed worker reference with `--control`, then supply that file to the candidate using `--control-receipt`. Use `--auto-only` to exercise automatic context and the cold long prompt. For the matched raw burst, use `--raw-only` and the two `--standard-run` directories and `--four-slot-receipt` identified in the [standard burst reproduction](../benchmarks/2026-12-04-qwen4-standard.md#reproducing-the-four-row-result). Both measured burst protocols use one warmup and three scored repetitions.

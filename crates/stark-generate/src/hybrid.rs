@@ -25,10 +25,10 @@ use crate::{
     generation::{
         ContextCapacity, ContextPlanningRequest, GeneratedTokens, GenerationBackend, GenerationOptions,
         GenerationProgress, ImageArtifactIdentity, MtpCapabilities, MtpScheduling, PreparedImageMetadata,
-        ProgressCallback, Sampling, TextBatchAdmission, TextCallback, admit_request_memory, collect_tokens_controlled,
+        ProgressCallback, Sampling, TextBatchAdmission, TextCallback, collect_tokens_controlled,
         native_result_after_cleanup,
     },
-    native::{AuxiliaryActivity, RequestMemory, SharedSlots},
+    native::{AuxiliaryActivity, RequestMemory, SharedSlots, admit_live_memory, live_memory_rejection},
     prefix_cache::{self, BoundaryEntry},
     text_stop::StopFilter,
 };
@@ -568,7 +568,7 @@ impl HybridBackend {
         if self.shared_slots.is_some() {
             reservation.admit(estimate, || Ok(0))?;
         } else {
-            admit_request_memory(estimate, stark_resource_budget::available_memory_bytes().unwrap_or(0))?;
+            admit_live_memory(estimate)?;
         }
         Ok(reservation)
     }
@@ -1129,43 +1129,55 @@ impl GenerationBackend for HybridBackend {
         };
         let memory_budget_bytes =
             self.slot_memory_budget.map_or(memory_budget_bytes, |share| share.min(memory_budget_bytes));
-        let memory_budget_bytes = self
+        let (budget, peers_reserved_memory) = self
             .shared_slots
             .as_ref()
-            .map_or(Ok(memory_budget_bytes), |shared| shared.available_budget(memory_budget_bytes))?;
-        let Some(input) = request.input_token_ids else {
-            return Ok(self.model.automatic_context_length(request.input_tokens, request.maximum, memory_budget_bytes));
+            .map_or(Ok((memory_budget_bytes, false)), |shared| shared.available_budget(memory_budget_bytes))?;
+        let fit_context = |budget| {
+            let Some(input) = request.input_token_ids else {
+                return self.model.automatic_context_length(request.input_tokens, request.maximum, budget);
+            };
+            let capture = self.prefix_boundary(input, request.options).is_some();
+            let greedy = greedy_host_workspace(&request.options.sampling, request.options.mtp_drafts);
+            let ordinary = self.model.automatic_context_length_for_request(
+                request.input_tokens,
+                request.maximum,
+                budget,
+                capture,
+                greedy,
+            );
+            // A matching retained boundary may avoid allocating a new snapshot at
+            // exactly its old context. That isolated cheaper point is not monotonic
+            // and must be checked outside the ordinary binary search.
+            let retained = self
+                .prefix_cache
+                .as_ref()
+                .map(BoundaryEntry::context_tokens)
+                .filter(|&context| context > request.input_tokens && context <= request.maximum)
+                .filter(|&context| {
+                    let mut options = request.options.clone();
+                    options.context_tokens = context;
+                    options.max_new_tokens = context - request.input_tokens;
+                    let reused = self.prefix_cache_plan(input, &options);
+                    reused > 0
+                        && self.prefix_boundary(input, &options).is_some_and(|boundary| boundary <= reused)
+                        && self
+                            .model
+                            .generation_memory_bytes_for_request(context, request.input_tokens, false, greedy)
+                            .is_some_and(|bytes| bytes <= budget)
+                });
+            ordinary.into_iter().chain(retained).max()
         };
-        let capture = self.prefix_boundary(input, request.options).is_some();
-        let greedy = greedy_host_workspace(&request.options.sampling, request.options.mtp_drafts);
-        let ordinary = self.model.automatic_context_length_for_request(
-            request.input_tokens,
-            request.maximum,
-            memory_budget_bytes,
-            capture,
-            greedy,
-        );
-        // A matching retained boundary may avoid allocating a new snapshot at
-        // exactly its old context. That isolated cheaper point is not monotonic
-        // and must be checked outside the ordinary binary search.
-        let retained = self
-            .prefix_cache
-            .as_ref()
-            .map(BoundaryEntry::context_tokens)
-            .filter(|&context| context > request.input_tokens && context <= request.maximum)
-            .filter(|&context| {
-                let mut options = request.options.clone();
-                options.context_tokens = context;
-                options.max_new_tokens = context - request.input_tokens;
-                let reused = self.prefix_cache_plan(input, &options);
-                reused > 0
-                    && self.prefix_boundary(input, &options).is_some_and(|boundary| boundary <= reused)
-                    && self
-                        .model
-                        .generation_memory_bytes_for_request(context, request.input_tokens, false, greedy)
-                        .is_some_and(|bytes| bytes <= memory_budget_bytes)
-            });
-        Ok(ordinary.into_iter().chain(retained).max())
+        if let Some(capacity) = fit_context(budget) {
+            return Ok(Some(capacity));
+        }
+        if fit_context(usize::MAX).is_none() {
+            return Err("inference_memory_estimate_unavailable");
+        }
+        if self.slot_memory_budget.is_some_and(|share| fit_context(share).is_none()) {
+            return Err("inference_slot_memory_limit");
+        }
+        Err(live_memory_rejection(peers_reserved_memory))
     }
     fn eos_token_ids(&self) -> &[u32] {
         self.model.eos_token_ids()
@@ -1203,16 +1215,19 @@ impl GenerationBackend for HybridBackend {
         self.model.prepare_request_memory().map_err(|_| "native_generation_failed")?;
         let reused = self.prefix_cache_plan(input, options);
         let capture = self.prefix_boundary(input, options).is_some_and(|boundary| boundary > reused);
-        let estimate = self.model.generation_memory_bytes_for_request(
-            end,
-            input_tokens,
-            capture,
-            greedy_host_workspace(&options.sampling, options.mtp_drafts),
-        );
-        if self.slot_memory_budget.is_some_and(|share| estimate.is_none_or(|bytes| bytes > share)) {
-            return Err("resource_budget_exceeded");
+        let estimate = self
+            .model
+            .generation_memory_bytes_for_request(
+                end,
+                input_tokens,
+                capture,
+                greedy_host_workspace(&options.sampling, options.mtp_drafts),
+            )
+            .ok_or("inference_memory_estimate_unavailable")?;
+        if self.slot_memory_budget.is_some_and(|share| estimate > share) {
+            return Err("inference_slot_memory_limit");
         }
-        let _reservation = self.reserve_request_memory(estimate)?;
+        let _reservation = self.reserve_request_memory(Some(estimate))?;
         let _auxiliary_activity =
             self.shared_slots.as_ref().filter(|_| self.auxiliary).cloned().map(AuxiliaryActivity::begin);
         self.nucleus_sampler.clear();
@@ -1915,7 +1930,15 @@ mod tests {
             max_new_tokens: requested - input_tokens,
             ..options.clone()
         };
-        assert!(matches!(backend.generate(&ids, &oversized, None, None), Err("resource_budget_exceeded")));
+        assert!(matches!(backend.generate(&ids, &oversized, None, None), Err("inference_slot_memory_limit")));
+        backend.slot_memory_budget = None;
+        let shared = Arc::new(SharedSlots::default());
+        backend.shared_slots = Some(shared.clone());
+        // Exhaust the available reservation without allocating extra GPU
+        // state. Dropping the reservation makes the unchanged request fit.
+        let peer = shared.reserve_for_test(usize::MAX);
+        assert!(matches!(backend.generate(&ids, &options, None, None), Err("inference_memory_busy")));
+        drop(peer);
         let fallback = backend.generate(&ids, &options, None, None).unwrap();
         assert!(control.generated_token_ids == fallback.generated_token_ids, "serial fallback output changed");
         assert_eq!(control.finish_reason, fallback.finish_reason);
@@ -1923,7 +1946,8 @@ mod tests {
         println!(
             "startup_budget_bytes={startup_budget} cold_slot_bytes={cold_slot} serial_slots=1 \
              request_budget_bytes={request_budget} requested_context={requested} fitted_context={fitted} \
-             explicit_over_budget_error=resource_budget_exceeded matching_tokens={}",
+             explicit_over_budget_error=inference_slot_memory_limit \
+             retryable_error=inference_memory_busy matching_tokens={}",
             fallback.generated_token_ids.len()
         );
     }

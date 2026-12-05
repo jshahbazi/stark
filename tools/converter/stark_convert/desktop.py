@@ -47,6 +47,7 @@ from .chat import (
     ChatCancelled,
     ChatError,
     ChatImageError,
+    ChatMemoryBusy,
     ChatRequestTooLarge,
     Qwen4ChatTemplate,
     Worker,
@@ -574,6 +575,7 @@ class Desktop:
         self.api_queue = []
         self.api_queue_limit = 8
         self.api_queue_timeout = 600
+        self.api_release_count = 0
         self.api_context = self.context_limit
         self.api_maximum = self.output_limit
         self.api_vocab = 0
@@ -2837,6 +2839,7 @@ class Desktop:
                 )
                 self.worker = worker
                 if mode == "chat":
+                    worker.use_admission_details = True
                     worker.image_check_dir = self.data_dir / "image-checks"
                     worker.image_check_progress = lambda: self.status("loading", "Loading model…", epoch)
             ready = worker.read()
@@ -3980,14 +3983,23 @@ class Desktop:
             None,
         )
 
-    def reserve_api_request(self, epoch, identifier, cancelled, *, text=False, maximum=0):
+    def reserve_api_request(
+        self, epoch, identifier, cancelled, *, text=False, maximum=0, deadline=None, after_release=None
+    ):
         """Claim a compatible lane in FIFO order while holding self.lock."""
-        if len(self.api_queue) >= self.api_queue_limit:
+        # A memory retry already owns an admitted connection. Keep its FIFO
+        # place even if the waiting room for new requests is full.
+        if after_release is None and len(self.api_queue) >= self.api_queue_limit:
             raise APIError(429, "Stark's request queue is full. Retry shortly.", "queue_full")
+        if deadline is None:
+            deadline = time.monotonic() + self.api_queue_timeout
         ticket = object()
         self.api_queue.append(ticket)
-        deadline = time.monotonic() + self.api_queue_timeout
-        was_queued = self.available_api_worker(text=text, maximum=maximum) is None or self.api_queue[0] is not ticket
+        was_queued = (
+            after_release is not None
+            or self.available_api_worker(text=text, maximum=maximum) is None
+            or self.api_queue[0] is not ticket
+        )
         cancelled.waiting_for_worker = was_queued
         try:
             while True:
@@ -3997,7 +4009,12 @@ class Desktop:
                     raise APIError(503, "Model changed or stopped while this request waited.", "model_changed")
                 remaining = deadline - time.monotonic()
                 worker = self.available_api_worker(text=text, maximum=maximum)
-                if worker is not None and self.api_queue[0] is ticket and (remaining > 0 or not was_queued):
+                if (
+                    worker is not None
+                    and self.api_queue[0] is ticket
+                    and (after_release is None or self.api_release_count > after_release)
+                    and (remaining > 0 or not was_queued)
+                ):
                     break
                 if remaining <= 0:
                     raise APIError(429, "Request queue wait expired. Retry shortly.", "queue_timeout")
@@ -4017,17 +4034,21 @@ class Desktop:
             self.prefix_reset_pending = True
         return worker
 
-    def release_api_request(self):
+    def release_api_request(self, *, retrying=False):
         """Release the caller's lane while holding self.lock."""
         current = threading.current_thread()
         self.api_batch_jobs.pop(current, None)
-        if self.api_primary_job is current:
+        primary = self.api_primary_job is current
+        if primary:
             if self.job is current:
                 self.job = None
             self.api_primary_job = None
             self.api_primary_text = False
-        if self.api_auxiliary_jobs.pop(current, None) is not None:
+        auxiliary = self.api_auxiliary_jobs.pop(current, None) is not None
+        if auxiliary:
             self.prefix_reset_pending = True
+        if (primary or auxiliary) and not retrying:
+            self.api_release_count += 1
         self.api_condition.notify_all()
 
     def api_complete(self, payload, on_delta=None, cancelled=None):
@@ -4110,25 +4131,16 @@ class Desktop:
                 stop=request["stop"],
                 mtp_drafts=drafts,
             )
-            lane = self.reserve_api_request(
-                epoch, identifier, cancelled, text=request["image"] is None, maximum=maximum or self.api_maximum
-            )
-            if (
+            text = request["image"] is None
+            lane_maximum = maximum or self.api_maximum
+            batch_peer = (
                 getattr(worker, "qwen4_batch_peer_hint", False)
-                and request["image"] is None
+                and text
                 and request["sampling"]["mode"] == "greedy"
-                and (maximum or self.api_maximum) > 1
+                and lane_maximum > 1
                 and (drafts == 0 or request["mtp"] is None and drafts == capability["default_drafts"])
-            ):
-                self.api_batch_jobs[threading.current_thread()] = cancelled
-            principal = getattr(cancelled, "cache_principal", None)
-            cache_scope = self.api_cache_scope(principal)
-            # OpenCode sizes explicit output from a client-side prompt estimate.
-            # Fit that ceiling to the rendered token count for verified OpenCode grants.
-            fit_output_to_context = (
-                cache_scope is not None and isinstance(principal[1], str) and principal[1].startswith("opencode.")
             )
-            self.status("generating", "Generating for an app…", epoch)
+            principal = getattr(cancelled, "cache_principal", None)
         # A random per-request identifier lets the app fence progress without
         # receiving client identities, credentials or request content.
         progress_id = uuid.uuid4().hex
@@ -4148,29 +4160,80 @@ class Desktop:
                 if tool_stream is not None and reasoning_delivery is not None
                 else None
             )
-            reply = self.infer(
-                candidate,
-                maximum,
-                on_delta=tool_stream.feed if tool_stream is not None else on_delta,
-                on_reasoning=tool_reasoning_stream.feed if tool_reasoning_stream is not None else reasoning_delivery,
-                context=self.api_context,
-                sampling=request["sampling"],
-                seed=request["seed"],
-                thinking=request["thinking"],
-                reasoning_effort=request["reasoning_effort"],
-                stop=request["stop"],
-                cancelled=cancelled,
-                epoch=epoch,
-                image=request["image"],
-                mtp=enabled_mtp,
-                tools=rendered_tools,
-                on_progress=on_progress,
-                estimate_key=estimate_key,
-                cache_scope=cache_scope,
-                fit_output_to_context=fit_output_to_context,
-                adaptive_batch_mtp=request["mtp"] is None,
-                lane=lane,
-            )
+            deliver_text = tool_stream.feed if tool_stream is not None else on_delta
+            deliver_reasoning = tool_reasoning_stream.feed if tool_reasoning_stream is not None else reasoning_delivery
+            after_release = None
+            deadline = time.monotonic() + self.api_queue_timeout
+            while True:
+                with self.lock:
+                    lane = self.reserve_api_request(
+                        epoch,
+                        identifier,
+                        cancelled,
+                        text=text,
+                        maximum=lane_maximum,
+                        deadline=deadline,
+                        after_release=after_release,
+                    )
+                    release_count = self.api_release_count
+                    if batch_peer:
+                        self.api_batch_jobs[threading.current_thread()] = cancelled
+                    cache_scope = self.api_cache_scope(principal)
+                    # Fit OpenCode's client-side estimate to the rendered token count.
+                    fit_output_to_context = (
+                        cache_scope is not None
+                        and isinstance(principal[1], str)
+                        and principal[1].startswith("opencode.")
+                    )
+                    self.status("generating", "Generating for an app…", epoch)
+                try:
+                    reply = self.infer(
+                        candidate,
+                        maximum,
+                        on_delta=deliver_text,
+                        on_reasoning=deliver_reasoning,
+                        context=self.api_context,
+                        sampling=request["sampling"],
+                        seed=request["seed"],
+                        thinking=request["thinking"],
+                        reasoning_effort=request["reasoning_effort"],
+                        stop=request["stop"],
+                        cancelled=cancelled,
+                        epoch=epoch,
+                        image=request["image"],
+                        mtp=enabled_mtp,
+                        tools=rendered_tools,
+                        on_progress=on_progress,
+                        estimate_key=estimate_key,
+                        cache_scope=cache_scope,
+                        fit_output_to_context=fit_output_to_context,
+                        adaptive_batch_mtp=request["mtp"] is None,
+                        lane=lane,
+                    )
+                    break
+                except ChatMemoryBusy:
+                    # The worker only sends this before any output. Release this
+                    # lane and wait for a peer to finish, including one that may
+                    # already have finished since this attempt was admitted.
+                    with self.lock:
+                        if epoch != self.epoch or self.worker is not worker or self.active_model != identifier:
+                            raise APIError(
+                                503, "Model changed or stopped during this request.", "model_changed"
+                            ) from None
+                        after_release = release_count
+                        self.release_api_request(retrying=True)
+                        if cancelled.is_set():
+                            raise ChatCancelled("Request cancelled.") from None
+                        if (
+                            self.api_release_count == after_release
+                            and self.api_primary_job is None
+                            and not self.api_auxiliary_jobs
+                        ):
+                            raise APIError(
+                                400,
+                                "The request could not reserve inference memory on an idle worker.",
+                                "inference_memory_limit",
+                            ) from None
             with self.lock:
                 if epoch != self.epoch or self.worker is not worker or self.active_model != identifier:
                     raise APIError(503, "Model changed or stopped during this request.", "model_changed")
@@ -4249,12 +4312,8 @@ class Desktop:
             raise APIError(
                 400, "The image request was rejected. Check its format and token budget.", error.code
             ) from None
-        except ChatRequestTooLarge:
-            raise APIError(
-                400,
-                "Request exceeds Stark's resource budget. Shorten the conversation or request less output.",
-                "request_too_large",
-            ) from None
+        except ChatRequestTooLarge as error:
+            raise APIError(400, str(error), error.code) from None
         except DesktopError:
             raise APIError(
                 400,

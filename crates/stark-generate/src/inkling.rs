@@ -129,7 +129,7 @@ impl ContextAllocation {
                 (context, live, workspace)
             })
             .find(|&(_, live, workspace)| budget > 0 && live + workspace <= budget)
-            .ok_or("resource_budget_exceeded")?;
+            .ok_or("inference_memory_limit")?;
         target.grow_context(context).map_err(|_| "native_generation_failed")?;
         self.context_tokens = context;
         self.live_cache_bytes = live;
@@ -510,7 +510,7 @@ impl InklingBackend {
                 use_draft,
                 current_context_memory_budget(&self.target),
             )
-            .ok_or("resource_budget_exceeded")?;
+            .ok_or("inference_memory_limit")?;
         let _activity = InferenceActivity::begin().map_err(|_| "inference_activity_unavailable")?;
         let started = Instant::now();
         require_active(&mut self.cancellation, options.request_id)?;
