@@ -28,7 +28,7 @@ Send a short chat request. Then ask OpenCode to explain one small source file an
 
 ## If the model is missing
 
-Check the running model in Stark and any pending approval in Connections, then choose **Open OpenCode Desktop** again. If the model still does not appear, quit OpenCode, run `opencode service stop` in a terminal, reopen Desktop and approve the new engine.
+After a restart, give OpenCode about ten seconds to rediscover the running model. If OpenCode started a new background engine, choose **Allow** in Stark’s main panel. You can also choose **Reconnect** in the same panel to refresh OpenCode Desktop. Choose **Open OpenCode Desktop** in Connections when you want to switch active sessions to the running Stark model. If the model still does not appear, quit OpenCode, run `opencode service stop` in a terminal, reopen Desktop and approve the new engine.
 
 Stopping the background service interrupts sessions using that engine. Save ongoing work first.
 

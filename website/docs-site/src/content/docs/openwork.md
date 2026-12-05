@@ -28,7 +28,7 @@ Chat success alone does not verify tool execution. OpenWork controls tools and f
 
 Confirm a model is running in Chat mode, then reopen OpenWork after connection setup if Stark requested it. Choose **Open OpenWork** again once the app is ready. If you previously created a manual provider named `stark`, remove only that provider entry before connecting; preserve other providers.
 
-After changing Stark's API port, choose **Manage → Reconnect** on the OpenWork row, then reopen OpenWork.
+After changing Stark's API port, choose **Reconnect** for OpenWork in Stark’s main panel, then reopen OpenWork.
 
 ## Disconnect and privacy
 

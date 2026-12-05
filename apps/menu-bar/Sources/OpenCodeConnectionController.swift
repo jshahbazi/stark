@@ -17,7 +17,7 @@ final class OpenCodeConnectionController: ObservableObject {
     @Published private(set) var message = "OpenCode is not connected."
     @Published private(set) var clientActive = false
     @Published private(set) var disconnectPending = false
-    /// A verified engine that asked for Stark and is not yet allowed or denied.
+    /// A verified Desktop engine awaiting the user's decision.
     @Published private(set) var pendingEngine: DesktopProcessIdentity?
 
     @Published private(set) var discoveryScope = UUID().uuidString
@@ -39,22 +39,45 @@ final class OpenCodeConnectionController: ObservableObject {
     }
 
     private func observeStatus(_ value: [String: Any], peer: DesktopProcessIdentity) {
+        recoveryID = nil
         if observedPeer != nil && (observedPeer != peer || observedSession != apiSession) {
             discoveryScope = UUID().uuidString
         }
         observedPeer = peer; observedSession = apiSession; observedAt = observationClock()
         observedModels.removeAll()
-        for model in value["models"] as? [[String: Any]] ?? [] {
-            if let id = model["id"] as? String, let context = model["context_length"] as? Int,
-               context > 0, model["context_capacity_known"] as? Bool == true,
-               let output = model["max_output_tokens"] as? Int, output > 0, output <= context,
+        let models = value["models"] as? [[String: Any]] ?? []
+        for model in models {
+            if let id = model["id"] as? String, let context = Self.publishableContext(model),
                model["tool_calling"] as? Bool == true {
                 observedModels[id] = context
             }
         }
-        if !observedModels.isEmpty, message == Self.engineStoppedMessage {
-            message = "OpenCode received Stark's running model. Select Stark in OpenCode's model picker."
+        if Self.modelStatusMessages.contains(message) {
+            message = Self.modelAvailabilityMessage(models)
         }
+    }
+
+    private static let noChatModelMessage = "Start a chat model in Stark to show it in OpenCode."
+    private static let unknownContextMessage = "This model has no declared context limit. Run a model with a known context limit to use it in OpenCode."
+    private static let connectedModelMessage = "A chat model is running in Stark. Check OpenCode’s model picker for Stark."
+    private static let invalidLimitsMessage = "The running model has no usable context or output limit for OpenCode."
+    private static let engineAllowedMessage = "OpenCode engine allowed."
+    private static let modelStatusMessages: Set<String> = [
+        reloadRequestedMessage, engineStoppedMessage, engineAllowedMessage, noChatModelMessage,
+        unknownContextMessage, invalidLimitsMessage, connectedModelMessage,
+    ]
+
+    private static func publishableContext(_ model: [String: Any]) -> Int? {
+        guard model["context_capacity_known"] as? Bool == true,
+              let context = model["context_length"] as? Int, context > 0,
+              let output = model["max_output_tokens"] as? Int, output > 0, output <= context else { return nil }
+        return context
+    }
+
+    private static func modelAvailabilityMessage(_ models: [[String: Any]]) -> String {
+        if models.isEmpty { return noChatModelMessage }
+        if models.contains(where: { publishableContext($0) != nil }) { return connectedModelMessage }
+        return models.contains { $0["context_capacity_known"] as? Bool == false } ? unknownContextMessage : invalidLimitsMessage
     }
 
     private let storage: OpenCodeEngineApprovalStore
@@ -71,12 +94,19 @@ final class OpenCodeConnectionController: ObservableObject {
     private var lastBaseURL = ""
     private var operation = UUID()
     private var openOperation: UUID?
+    private var recoveryID: UUID?
+    private let connectorDirectory: URL?
+    private let findEngine: ([DesktopApplicationIdentity.Candidate], URL?) -> OpenCodeEngine?
 
     init(service: String, storage: OpenCodeEngineApprovalStore? = nil,
          clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+         connectorDirectory: URL? = OpenCodeConnectionController.bundledConnectorDirectory,
+         findEngine: @escaping ([DesktopApplicationIdentity.Candidate], URL?) -> OpenCodeEngine? = OpenCodeConnectionController.verifiedEngine,
          send: @escaping ([String: Any]) -> Bool, snapshot: @escaping () -> [String: Any],
          brokerPath: @escaping () -> String?) {
         self.observationClock = clock
+        self.connectorDirectory = connectorDirectory
+        self.findEngine = findEngine
         self.storage = storage ?? OpenCodeEngineApprovalStore(service: service)
         self.capabilities = DesktopClientCapabilities(client: .openCode, limit: OpenCodeEngineApprovalStore.limit,
                                                       clock: clock, send: send)
@@ -87,16 +117,21 @@ final class OpenCodeConnectionController: ObservableObject {
     func receiveConnection(_ event: [String: Any]) {
         guard !closing, let session = event["api_session"] as? String, session.count == 32,
               event["base_url"] as? String != nil else { return }
-        if apiSession != session { discoveryScope = UUID().uuidString }
+        let sessionChanged = apiSession != session
+        if sessionChanged {
+            discoveryScope = UUID().uuidString
+            clientActive = false
+        }
         capabilities.update(session: session)
         let baseURL = event["base_url"] as? String ?? ""
         if !lastBaseURL.isEmpty, lastBaseURL != baseURL, approved {
             clientActive = false
-            message = "Stark's port changed. Choose Manage, then Reconnect to update OpenCode."
+            message = "Stark's port changed. Choose Reconnect to update OpenCode."
         }
         lastBaseURL = baseURL
         if brokerPath() == nil { message = "Stark could not start its private OpenCode connection. Reopen Stark and try again." }
         if !approvalLoaded { loadApproval() }
+        if sessionChanged { scheduleRecovery() }
     }
 
     func receiveAcknowledgement(_ event: [String: Any]) {
@@ -122,7 +157,10 @@ final class OpenCodeConnectionController: ObservableObject {
                 case .success(let value):
                     self.approved = value.enabled
                     self.engines = value.engines
-                    self.message = value.enabled ? "OpenCode is authorized. Select Stark in OpenCode." : "OpenCode is not connected."
+                    self.message = value.enabled
+                        ? Self.modelAvailabilityMessage(self.snapshot()["models"] as? [[String: Any]] ?? [])
+                        : "OpenCode is not connected."
+                    self.scheduleRecovery()
                 case .failure(let error):
                     // Only a corrupt item may be replaced; otherwise Connect reads the list again first.
                     if case .corrupt? = error as? APICredentialError {} else { self.approvalLoaded = false }
@@ -137,6 +175,67 @@ final class OpenCodeConnectionController: ObservableObject {
 
     private func isApproved(_ peer: DesktopProcessIdentity) -> Bool {
         approved && engines.contains(peer.instanceID)
+    }
+
+    /// A working connector asks for status every five seconds. Give it two
+    /// polls after a restart before asking the verified running engine to reload.
+    func scheduleRecovery(after delay: TimeInterval = 10) {
+        recoveryID = nil
+        guard approved, !busy, !opening, !closing, !disconnectPending, pendingEngine == nil,
+              !apiSession.isEmpty, connectorDirectory != nil, brokerPath() != nil else { return }
+        let id = UUID()
+        recoveryID = id
+        let expected = operation
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.recoveryID == id, self.operation == expected else { return }
+            let candidates = DesktopApplicationIdentity.candidates(.openCode)
+            let profile = DesktopConnectionTesting.profile
+            let findEngine = self.findEngine
+            self.queue.async { [weak self] in
+                let engine = findEngine(candidates, profile)
+                DispatchQueue.main.async {
+                    guard let self, self.recoveryID == id, self.operation == expected else { return }
+                    self.recoveryID = nil
+                    if let engine { self.restoreRunningEngine(engine) }
+                }
+            }
+        }
+    }
+
+    private static func verifiedEngine(_ candidates: [DesktopApplicationIdentity.Candidate], profile: URL?) -> OpenCodeEngine? {
+        guard let app = DesktopApplicationIdentity.running(.openCode, configurationRoot: profile,
+                                                           candidates: candidates) else { return nil }
+        return DesktopClientPeer.openCodeEngines(application: app).first
+    }
+
+    private func restoreRunningEngine(_ engine: OpenCodeEngine) {
+        guard approved, !busy, !opening, !closing, !disconnectPending, pendingEngine == nil,
+              engine.process.isCurrent, let connectorDirectory, let path = brokerPath(),
+              let base = snapshot()["api_base_url"] as? String, !base.isEmpty else { return }
+        guard isApproved(engine.process) else { notice(engine.process); return }
+        busy = true
+        let expected = operation
+        queue.async { [weak self] in
+            let result = Result {
+                guard engine.process.isCurrent, let directory = Self.canonicalDirectory(engine.configDirectory) else {
+                    throw OpenWorkConnectorInstallError.unsafePath
+                }
+                return try OpenWorkConnectorInstaller(configDirectory: directory, connectorDirectory: connectorDirectory,
+                                                      socketPath: path, apiBaseURL: base).install(refresh: true)
+            }
+            DispatchQueue.main.async {
+                guard let self, !self.closing, self.operation == expected else { return }
+                self.busy = false
+                switch result {
+                case .success:
+                    self.message = self.snapshot()["api_base_url"] as? String == base
+                        ? Self.reloadRequestedMessage : "Stark's port changed. Choose Reconnect to update OpenCode."
+                case .failure(let error):
+                    self.message = (error as? OpenWorkConnectorInstallError)?.message(DesktopClient.openCode.displayName)
+                        ?? "OpenCode could not reconnect. Choose Reconnect to try again."
+                }
+            }
+        }
     }
 
     private func status() -> [String: Any] {
@@ -169,8 +268,8 @@ final class OpenCodeConnectionController: ObservableObject {
             switch result {
             case .success(let token):
                 self.clientActive = true
-                self.message = "Connected to OpenCode."
                 var value = self.status()
+                self.message = Self.modelAvailabilityMessage(value["models"] as? [[String: Any]] ?? [])
                 self.observeStatus(value, peer: peer)
                 value["api_key"] = token
                 reply(.success(value))
@@ -189,7 +288,7 @@ final class OpenCodeConnectionController: ObservableObject {
         pendingEngine = peer
         discoveryScope = UUID().uuidString
         observedModels.removeAll()
-        message = "A new OpenCode engine is asking to use Stark. Allow it if you opened or restarted OpenCode."
+        message = "OpenCode has a new background engine. Allow it if you opened or restarted OpenCode."
     }
 
     func allow() {
@@ -214,7 +313,8 @@ final class OpenCodeConnectionController: ObservableObject {
                 case .success:
                     self.engines = next.engines
                     if self.pendingEngine == engine { self.pendingEngine = nil }
-                    self.message = "OpenCode engine allowed. Select Stark in OpenCode."
+                    self.message = Self.engineAllowedMessage
+                    self.scheduleRecovery()
                 case .failure(let error): self.message = Self.storageMessage(error)
                 }
             }
@@ -228,10 +328,10 @@ final class OpenCodeConnectionController: ObservableObject {
         opening = false
         if denied.count >= 16 { denied.removeAll() }
         denied.insert(engine.instanceID)
-        message = "OpenCode engine denied. Choose Manage, then Reconnect to allow the current engine."
+        message = "OpenCode engine denied. Choose Reconnect to allow the current engine."
     }
 
-    func connect() {
+    func connect(onConnected: (() -> Void)? = nil) {
         guard !busy, !opening, !closing, !disconnectPending, brokerPath() != nil, !apiSession.isEmpty,
               let base = snapshot()["api_base_url"] as? String, !base.isEmpty else {
             message = "Start Stark's local API with Retry API, then connect OpenCode."
@@ -250,7 +350,7 @@ final class OpenCodeConnectionController: ObservableObject {
         let identifier = operation
         let profile = DesktopConnectionTesting.profile
         if DesktopApplicationIdentity.running(.openCode, configurationRoot: profile) != nil {
-            install(baseURL: base, operation: identifier, attempt: 0)
+            install(baseURL: base, operation: identifier, attempt: 0, onConnected: onConnected)
             return
         }
         guard let url = DesktopConnectionTesting.application(.openCode)
@@ -269,7 +369,7 @@ final class OpenCodeConnectionController: ObservableObject {
             DispatchQueue.main.async {
                 guard let self, self.operation == identifier, !self.closing else { return }
                 guard error == nil else { self.busy = false; self.message = "Open OpenCode, then connect again."; return }
-                self.waitForApplication(baseURL: base, operation: identifier, attempt: 0)
+                self.waitForApplication(baseURL: base, operation: identifier, attempt: 0, onConnected: onConnected)
             }
         }
     }
@@ -424,18 +524,21 @@ final class OpenCodeConnectionController: ObservableObject {
         }
     }
 
-    private func waitForApplication(baseURL: String, operation: UUID, attempt: Int) {
+    private func waitForApplication(baseURL: String, operation: UUID, attempt: Int,
+                                    onConnected: (() -> Void)?) {
         guard self.operation == operation, !closing else { return }
         if DesktopApplicationIdentity.running(.openCode, configurationRoot: DesktopConnectionTesting.profile) != nil {
-            install(baseURL: baseURL, operation: operation, attempt: 0)
+            install(baseURL: baseURL, operation: operation, attempt: 0, onConnected: onConnected)
         } else if attempt < 40 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                self?.waitForApplication(baseURL: baseURL, operation: operation, attempt: attempt + 1)
+                self?.waitForApplication(baseURL: baseURL, operation: operation, attempt: attempt + 1,
+                                         onConnected: onConnected)
             }
         } else { busy = false; message = "Open OpenCode, then connect again." }
     }
 
-    private func install(baseURL: String, operation: UUID, attempt: Int) {
+    private func install(baseURL: String, operation: UUID, attempt: Int,
+                         onConnected: (() -> Void)?) {
         guard self.operation == operation, !closing, let connectorDirectory, let path = brokerPath() else { return }
         guard let application = DesktopApplicationIdentity.running(.openCode, configurationRoot: DesktopConnectionTesting.profile) else {
             busy = false; message = "Open OpenCode, then connect again."
@@ -446,15 +549,15 @@ final class OpenCodeConnectionController: ObservableObject {
         queue.async { [weak self] in
             let engine = DesktopClientPeer.openCodeEngines(application: application).first
             let directory = engine.flatMap { Self.canonicalDirectory($0.configDirectory) }
-            let result: Result<(Bool, OpenCodeEngineApprovals), Error>?
+            let result: Result<OpenCodeEngineApprovals, Error>?
             if let engine, let directory {
                 result = Result {
-                    let changed = try OpenWorkConnectorInstaller(configDirectory: directory, connectorDirectory: connectorDirectory,
-                                                                socketPath: path, apiBaseURL: baseURL).install()
+                    try OpenWorkConnectorInstaller(configDirectory: directory, connectorDirectory: connectorDirectory,
+                                                   socketPath: path, apiBaseURL: baseURL).install(refresh: true)
                     let next = OpenCodeEngineApprovals(
                         enabled: true, engines: OpenCodeEngineApprovalStore.approving(engine.process.instanceID, after: current))
                     try storage.save(next)
-                    return (changed, next)
+                    return next
                 }
             } else { result = nil }
             DispatchQueue.main.async {
@@ -462,31 +565,27 @@ final class OpenCodeConnectionController: ObservableObject {
                 if let result, let engine {
                     self.busy = false
                     switch result {
-                    case .success(let (changed, next)):
+                    case .success(let next):
                         // Keychain already holds this approval; keep memory in step with it.
                         self.engines = next.engines
                         self.approved = true
                         self.denied.remove(engine.process.instanceID)
                         if self.pendingEngine == engine.process { self.pendingEngine = nil }
                         guard self.snapshot()["api_base_url"] as? String == baseURL else {
-                            self.message = "Stark's port changed during connection. Choose Manage, then Reconnect to update OpenCode."
+                            self.message = "Stark's port changed during connection. Choose Reconnect to update OpenCode."
                             return
                         }
-                        self.message = changed
-                            ? "Stark was added to OpenCode. Select Stark in OpenCode's model picker."
-                            : "OpenCode is authorized. Select Stark in OpenCode."
-                        if let models = self.snapshot()["models"] as? [[String: Any]],
-                           models.contains(where: { $0["context_capacity_known"] as? Bool == false }) {
-                            self.message = "This model has no declared context limit. Run a model with a known context limit to use it in OpenCode."
-                        }
+                        self.message = Self.modelAvailabilityMessage(self.snapshot()["models"] as? [[String: Any]] ?? [])
                         self.watch(engine.process, reported: self.message, operation: operation)
+                        onConnected?()
                     case .failure(let error):
                         self.message = (error as? OpenWorkConnectorInstallError)?.message(DesktopClient.openCode.displayName)
                             ?? Self.storageMessage(error)
                     }
                 } else if attempt < 40 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                        self?.install(baseURL: baseURL, operation: operation, attempt: attempt + 1)
+                        self?.install(baseURL: baseURL, operation: operation, attempt: attempt + 1,
+                                      onConnected: onConnected)
                     }
                 } else {
                     self.busy = false
@@ -510,6 +609,7 @@ final class OpenCodeConnectionController: ObservableObject {
     }
 
     private static let engineStoppedMessage = "OpenCode's background engine stopped after connecting. Reopen OpenCode, then choose Allow when Stark asks about the new engine."
+    private static let reloadRequestedMessage = "Asked OpenCode to reload its Stark connection."
 
     func disconnect() {
         guard !busy, !opening, !closing else { return }
@@ -659,7 +759,7 @@ final class OpenCodeConnectionController: ObservableObject {
         return data
     }
 
-    private var connectorDirectory: URL? {
+    private static var bundledConnectorDirectory: URL? {
         guard let root = Bundle.main.resourceURL else { return nil }
         let directory = root.appendingPathComponent("OpenWorkConnector", isDirectory: true)
         return FileManager.default.fileExists(atPath: directory.appendingPathComponent("package.json").path) ? directory : nil

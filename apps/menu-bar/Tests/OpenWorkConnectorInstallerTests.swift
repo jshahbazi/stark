@@ -83,6 +83,8 @@ struct OpenWorkConnectorInstallerTests {
         case "create":
             try check(try fixture.installer.install())
             let before = try Data(contentsOf: fixture.file)
+            var beforeInfo = stat(), afterInfo = stat()
+            try check(lstat(fixture.file.path, &beforeInfo) == 0)
             let parsed = try JSONSerialization.jsonObject(with: before) as! [String: Any]
             let plugins = parsed["plugins"] as! [[String: Any]]
             try check(plugins.count == 1)
@@ -90,11 +92,61 @@ struct OpenWorkConnectorInstallerTests {
             try check((plugins[0]["options"] as! [String: String])["expectedBaseURL"] == fixture.apiBaseURL)
             try check(!(try fixture.installer.install()))
             try check(try Data(contentsOf: fixture.file) == before)
+            try check(lstat(fixture.file.path, &afterInfo) == 0 && beforeInfo.st_ino == afterInfo.st_ino)
             var info = stat()
             try check(lstat(fixture.file.path, &info) == 0 && info.st_mode & 0o777 == 0o600)
             try check(try fixture.installer.remove())
             try check(!(try fixture.installer.remove()))
             try check(!(try fixture.text()).contains(OpenWorkConnectorInstaller.ownershipMarker))
+            try check(try fixture.noTemporaryFiles())
+        case "refresh-current":
+            let source = """
+            // preserve this file verbatim
+            {"model":"other/provider-model","plugins":["other",],}
+            // preserve trailing comment
+            """
+            try fixture.write(source)
+            try check(try fixture.installer.install())
+            let before = try fixture.text()
+            var previous = before
+            for _ in 0..<2 {
+                try check(try fixture.installer.install(refresh: true))
+                let after = try fixture.text()
+                try check(after != previous && !after.contains("starkRefreshID"))
+                try check(after.contains("// preserve this file verbatim") && after.contains("// preserve trailing comment"))
+                try check(!(try fixture.installer.install()))
+                try check(try fixture.text() == after)
+                previous = after
+            }
+            try check(previous == before)
+            let legacyID = UUID().uuidString
+            let legacy = previous.replacingOccurrences(
+                of: #""starkConnector":"com.starkengine.openwork/v1""#,
+                with: #""starkRefreshID":"\#(legacyID)" /* preserve-before-comma */ ,"starkConnector":"com.starkengine.openwork/v1""#)
+            try check(legacy != previous)
+            try fixture.write(legacy)
+            try check(try fixture.installer.install())
+            let migrated = try fixture.text()
+            try check(!migrated.contains("starkRefreshID"))
+            try check(migrated.contains("/* preserve-before-comma */"))
+            try check(migrated.contains("// preserve this file verbatim") && migrated.contains("// preserve trailing comment"))
+            try check(try fixture.installer.install(refresh: true))
+            try check(!((try fixture.text()).contains("starkRefreshID")))
+            let trailingID = UUID().uuidString
+            let legacyLast = migrated.replacingOccurrences(
+                of: #""starkConnector":"com.starkengine.openwork/v1""#,
+                with: #""starkConnector":"com.starkengine.openwork/v1","starkRefreshID":"\#(trailingID)" /* preserve-after-value */"#)
+            try fixture.write(legacyLast)
+            try check(try fixture.installer.install())
+            let removedLast = try fixture.text()
+            try check(!removedLast.contains("starkRefreshID") && removedLast.contains("/* preserve-after-value */"))
+            let malformed = removedLast.replacingOccurrences(
+                of: #""starkConnector":"com.starkengine.openwork/v1""#,
+                with: #""starkRefreshID":true,"starkConnector":"com.starkengine.openwork/v1""#)
+            try fixture.write(malformed)
+            try rejected(.conflict) { _ = try fixture.installer.install(refresh: true) }
+            try fixture.write(migrated)
+            try check(try fixture.installer.remove())
             try check(try fixture.noTemporaryFiles())
         case "comments":
             let source = """

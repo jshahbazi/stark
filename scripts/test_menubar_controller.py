@@ -1688,6 +1688,24 @@ extension EngineController {
             return request["command"] as? String == "run" && request["model_id"] as? String == "text" &&
                 request["mode"] as? String == "chat" && engine.mode == .chat &&
                 UserDefaults.standard.string(forKey: "playgroundMode") == "chat"
+        case "opencode-reconnect-starts-idle-chat-model":
+            let chat = InstalledModel(id: "chat", name: "Chat", path: "/private/chat", apiID: "fixture/chat")
+            let decision = InstalledModel(id: "decision", name: "Decision", path: "/private/decision",
+                                          apiID: "fixture/decision", decisionOnly: true)
+            engine.models = [chat, decision]
+            engine.loadedID = ""; engine.loadedMode = nil
+            engine.selectedID = decision.id; engine.mode = .chat; engine.state = "idle"
+            guard engine.openCodeReconnectModel == nil else { return false }
+            engine.selectedID = chat.id; engine.mode = .decision
+            guard engine.openCodeReconnectModel == nil else { return false }
+            engine.mode = .chat
+            guard engine.openCodeReconnectModel == chat else { return false }
+            engine.startModel()
+            let request = command()
+            guard request["model_id"] as? String == chat.id, request["mode"] as? String == "chat",
+                  engine.openCodeReconnectModel == nil else { return false }
+            engine.loadedID = chat.id; engine.loadedMode = .chat; engine.state = "ready"
+            return engine.openCodeReconnectModel == nil
         case "vision-start-retry-after-failure":
             engine.models = [InstalledModel(id: "lily", name: "Lily", path: "/private/lily", apiID: "owner/lily",
                                             artifactMode: .visionLanguage)]
@@ -3825,6 +3843,9 @@ class ControllerLifecycleTests(unittest.TestCase):
 
     def test_switching_from_a_decision_model_starts_text_model_in_chat(self):
         self.exercise("text-row-switch-from-decision-model-defaults-chat")
+
+    def test_opencode_reconnect_starts_only_an_idle_chat_model(self):
+        self.exercise("opencode-reconnect-starts-idle-chat-model")
 
     def test_vision_start_and_retry_after_failure_use_chat(self):
         self.exercise("vision-start-retry-after-failure")

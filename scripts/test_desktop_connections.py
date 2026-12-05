@@ -34,6 +34,8 @@ SCENARIOS = (
     "broker-cleanup",
     "opencode-approval",
     "opencode-model-discovery",
+    "opencode-restart-lifecycle",
+    "opencode-recovery-watcher",
     "opencode-session-selection",
     "opencode-pending",
     "opencode-deny",

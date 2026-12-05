@@ -121,7 +121,7 @@ final class OpenWorkConnectionController: ObservableObject {
         let baseURL = event["base_url"] as? String ?? ""
         if !lastBaseURL.isEmpty, lastBaseURL != baseURL, approved {
             clientActive = false
-            message = "Stark's port changed. Choose Manage, then Reconnect, and reopen OpenWork."
+            message = "Stark's port changed. Choose Reconnect, then reopen OpenWork."
         }
         lastBaseURL = baseURL
         if brokerPath() == nil { message = "Stark could not start its private OpenWork connection. Reopen Stark and try again." }
@@ -284,7 +284,7 @@ final class OpenWorkConnectionController: ObservableObject {
         guard attempt < 60 else {
             opening = false
             openRequest = nil
-            message = "OpenWork could not see Stark’s running model. Keep a local workspace open, then choose Manage → Reconnect."
+            message = "OpenWork could not see Stark’s running model. Keep a local workspace open, then choose Reconnect."
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
@@ -371,7 +371,7 @@ final class OpenWorkConnectionController: ObservableObject {
                 if let result {
                     self.busy = false
                     guard self.snapshot()["api_base_url"] as? String == baseURL else {
-                        self.message = "Stark's port changed during connection. Connect again, or choose Manage then Reconnect if OpenWork already has access."
+                        self.message = "Stark's port changed during connection. Connect again, or choose Reconnect if OpenWork already has access."
                         return
                     }
                     switch result {

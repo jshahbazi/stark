@@ -96,6 +96,8 @@ struct DesktopConnectionsTests {
             case "broker-cleanup": try brokerCleanup()
             case "opencode-approval": try openCodeApproval()
             case "opencode-model-discovery": try openCodeModelDiscovery()
+            case "opencode-restart-lifecycle": try openCodeRestartLifecycle()
+            case "opencode-recovery-watcher": try openCodeRecoveryWatcher()
             case "opencode-session-selection": try openCodeSessionSelection()
             case "opencode-pending": try openCodePending()
             case "opencode-deny": try openCodeDeny()
@@ -741,6 +743,7 @@ struct DesktopConnectionsTests {
             controller.handle("status", peer: current) { _ in }
             try check(packets.value?.isEmpty == true && !controller.clientActive)
             try check(controller.hasDiscoveredModel(apiID: "fixture/model", contextTokens: 4096))
+            try check(controller.message == "A chat model is running in Stark. Check OpenCode’s model picker for Stark.")
             try check(!controller.hasDiscoveredModel(apiID: "fixture/model", contextTokens: 8192))
             try check(!controller.hasDiscoveredModel(apiID: "fixture/chat", contextTokens: 4096))
             try check(!controller.hasDiscoveredModel(apiID: "fixture/oversized-output", contextTokens: 4096))
@@ -763,6 +766,165 @@ struct DesktopConnectionsTests {
             try check(!controller.hasDiscoveredModel(apiID: "fixture/model", contextTokens: 4096))
             try check(controller.pendingEngine == current)
         }
+
+        try withOpenCode(mock, models: []) { controller, _ in
+            controller.handle("status", peer: current) { _ in }
+            try check(controller.message == "Start a chat model in Stark to show it in OpenCode.")
+        }
+
+        let unknownContext: [[String: Any]] = [[
+            "id": "fixture/unknown-context", "context_capacity_known": false,
+            "max_output_tokens": 4095, "tool_calling": true,
+        ]]
+        try withOpenCode(mock, models: unknownContext) { controller, _ in
+            controller.handle("status", peer: current) { _ in }
+            try check(controller.message == "This model has no declared context limit. Run a model with a known context limit to use it in OpenCode.")
+        }
+    }
+
+    private static func openCodeRestartLifecycle() throws {
+        let current = try peer()
+        let mock = openCodeStorage(enabled: true, engines: [current.instanceID])
+        let service = namespace()
+        let models = ResultBox<[[String: Any]]>()
+        models.set([])
+        let packets = ResultBox<[[String: Any]]>()
+        packets.set([])
+        func makeController() -> OpenCodeConnectionController {
+            OpenCodeConnectionController(service: service,
+                storage: OpenCodeEngineApprovalStore(service: service, storage: mock),
+                send: { packet in packets.set((packets.value ?? []) + [packet]); return true },
+                snapshot: { ["api_base_url": "http://127.0.0.1:8000/v1", "models": models.value ?? []] },
+                brokerPath: { "/private/tmp/stark-synthetic-broker/openwork.sock" })
+        }
+
+        let beforeRestart = makeController()
+        beforeRestart.receiveConnection(["api_session": firstSession, "base_url": "http://127.0.0.1:8000/v1"])
+        try wait { mock.reads > 0 && beforeRestart.approved }
+        beforeRestart.handle("status", peer: current) { _ in }
+        try check(beforeRestart.approved && !beforeRestart.clientActive && packets.value?.isEmpty == true)
+        beforeRestart.shutdown()
+        pump()
+
+        // A fresh controller models Stark relaunch. Saved approval survives; the
+        // new API session invalidates only volatile grants and model discovery.
+        let afterRestart = makeController()
+        defer { afterRestart.shutdown(); pump() }
+        afterRestart.receiveConnection(["api_session": nextSession, "base_url": "http://127.0.0.1:8000/v1"])
+        try wait { mock.reads > 1 && afterRestart.approved }
+        var absent: Result<[String: Any], DesktopConnectionError>?
+        afterRestart.handle("status", peer: current) { absent = $0 }
+        guard case .success(let absentValue) = absent else { throw CheckFailure() }
+        try check((absentValue["models"] as? [[String: Any]])?.isEmpty == true)
+        try check(afterRestart.approved && afterRestart.pendingEngine == nil)
+        try check(!afterRestart.hasDiscoveredModel(apiID: "fixture/model", contextTokens: 4096))
+        try check(afterRestart.message == "Start a chat model in Stark to show it in OpenCode.")
+
+        models.set([["id": "fixture/model", "context_length": 4096, "context_capacity_known": true,
+                     "max_output_tokens": 4095, "tool_calling": true]])
+        var present: Result<[String: Any], DesktopConnectionError>?
+        afterRestart.handle("status", peer: current) { present = $0 }
+        guard case .success(let presentValue) = present else { throw CheckFailure() }
+        try check((presentValue["models"] as? [[String: Any]])?.first?["id"] as? String == "fixture/model")
+        try check(afterRestart.hasDiscoveredModel(apiID: "fixture/model", contextTokens: 4096))
+        try check(afterRestart.message == "A chat model is running in Stark. Check OpenCode’s model picker for Stark.")
+        try check(afterRestart.approved && !afterRestart.clientActive && afterRestart.pendingEngine == nil)
+
+        var connection: Result<[String: Any], DesktopConnectionError>?
+        afterRestart.handle("connection", peer: current) { connection = $0 }
+        guard let packet = packets.value?.last,
+              packet["command"] as? String == "grant_api_client",
+              packet["api_session"] as? String == nextSession else { throw CheckFailure() }
+        afterRestart.receiveAcknowledgement(["event": "api_client", "request_id": packet["request_id"] as? String ?? "",
+                                             "ok": true, "api_session": nextSession])
+        try check(token(connection) == packet["api_key"] as? String && afterRestart.clientActive)
+        try check(mock.adds == 0 && mock.replacements == 0)
+        try check(try approvals(mock) == OpenCodeEngineApprovals(enabled: true, engines: [current.instanceID]))
+
+    }
+
+    private static func openCodeRecoveryWatcher() throws {
+        let current = try peer()
+        guard let temporary = realpath(FileManager.default.temporaryDirectory.path, nil) else { throw CheckFailure() }
+        let root = URL(fileURLWithPath: String(cString: temporary), isDirectory: true)
+            .appendingPathComponent("stark-opencode-recovery-\(UUID().uuidString)", isDirectory: true)
+        free(temporary)
+        let config = root.appendingPathComponent("config", isDirectory: true)
+        let connector = root.appendingPathComponent("connector", isDirectory: true)
+        try FileManager.default.createDirectory(at: config, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try FileManager.default.createDirectory(at: connector, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try Data("{\"type\":\"module\"}".utf8).write(to: connector.appendingPathComponent("package.json"))
+        try Data("export default {};\n".utf8).write(to: connector.appendingPathComponent("server.js"))
+        let apiURL = "http://127.0.0.1:8000/v1"
+        let socket = "/private/tmp/stark-synthetic-broker/openwork.sock"
+        let package = connector.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let staleSocket = "/private/tmp/stark-\(geteuid())-0000000000000001/openwork.sock"
+        let source = """
+        {"model":"stark/fixture/selected-model","theme":"dark","custom":{"keep":true},"plugins":[{"package":"\(package)","options":{"socketPath":"\(staleSocket)","starkConnector":"\(OpenWorkConnectorInstaller.ownershipMarker)","expectedBaseURL":"\(apiURL)"}}]}
+        """
+        let configFile = config.appendingPathComponent("opencode.jsonc")
+        try Data(source.utf8).write(to: configFile)
+        try check(chmod(configFile.path, 0o600) == 0)
+        let mock = openCodeStorage(enabled: true, engines: [current.instanceID])
+        let service = namespace()
+        let grants = ResultBox<[[String: Any]]>()
+        grants.set([])
+        let foundEngine = ResultBox<OpenCodeEngine?>()
+        foundEngine.set(OpenCodeEngine(process: current, configDirectory: config))
+        let controller = OpenCodeConnectionController(service: service,
+            storage: OpenCodeEngineApprovalStore(service: service, storage: mock),
+            connectorDirectory: connector,
+            findEngine: { _, _ in foundEngine.value ?? nil },
+            send: { packet in grants.set((grants.value ?? []) + [packet]); return true },
+            snapshot: { ["api_base_url": apiURL, "models": []] }, brokerPath: { socket })
+        defer { controller.shutdown(); pump(); try? FileManager.default.removeItem(at: root) }
+        controller.receiveConnection(["api_session": nextSession, "base_url": apiURL])
+        try wait { mock.reads > 0 && controller.approved }
+
+        // A healthy connector status cancels a queued recovery lookup.
+        controller.scheduleRecovery(after: 0.08)
+        controller.handle("status", peer: current) { _ in }
+        try check(try String(contentsOf: configFile, encoding: .utf8) == source)
+        pump(0.15)
+        try check(try String(contentsOf: configFile, encoding: .utf8) == source)
+
+        // With no healthy poll, recovery refreshes only Stark-owned connector
+        // metadata and preserves OpenCode's selected model and user settings.
+        controller.scheduleRecovery(after: 0.02)
+        try wait { controller.message == "Asked OpenCode to reload its Stark connection." }
+        let repaired = try String(contentsOf: configFile, encoding: .utf8)
+        try check(repaired.contains("stark/fixture/selected-model") && repaired.contains("\"theme\":\"dark\"")
+                  && repaired.contains("\"custom\":{\"keep\":true}"))
+        try check(repaired.contains("\"socketPath\":\"\(socket)\""))
+        try check(mock.adds == 0 && mock.replacements == 0 && (grants.value ?? []).isEmpty)
+
+        // A different process identity is surfaced for approval and never has
+        // its config rewritten by recovery.
+        let childPID = try child()
+        defer { reap(childPID) }
+        guard let childIdentity = DesktopProcessIdentity.read(childPID) else { throw CheckFailure() }
+        let childConfig = root.appendingPathComponent("new-engine-config", isDirectory: true)
+        try FileManager.default.createDirectory(at: childConfig, withIntermediateDirectories: true)
+        let childConfigFile = childConfig.appendingPathComponent("opencode.jsonc")
+        try Data(source.utf8).write(to: childConfigFile)
+        foundEngine.set(OpenCodeEngine(process: childIdentity, configDirectory: childConfig))
+        controller.scheduleRecovery(after: 0.02)
+        try wait { controller.pendingEngine == childIdentity }
+        try check(try String(contentsOf: childConfigFile, encoding: .utf8) == source)
+        try check(mock.adds == 0 && mock.replacements == 0 && (grants.value ?? []).isEmpty)
+        controller.deny()
+        controller.scheduleRecovery(after: 0.02)
+        pump(0.15)
+        try check(controller.pendingEngine == nil && controller.message.contains("denied"))
+        try check(try String(contentsOf: childConfigFile, encoding: .utf8) == source)
+        try check(mock.adds == 0 && mock.replacements == 0)
+
+        // Shutdown invalidates a delayed lookup before it can touch config.
+        foundEngine.set(OpenCodeEngine(process: current, configDirectory: config))
+        controller.scheduleRecovery(after: 0.08)
+        controller.shutdown()
+        pump(0.15)
+        try check(mock.adds == 0 && mock.replacements == 0)
     }
 
     private static func openCodeSessionSelection() throws {
@@ -844,7 +1006,7 @@ struct DesktopConnectionsTests {
             var status: Result<[String: Any], DesktopConnectionError>?
             controller.handle("status", peer: current) { status = $0 }
             try check(notConnected(status) && controller.pendingEngine == current)
-            try check(controller.message.contains("asking to use Stark"))
+            try check(controller.message.contains("background engine") && controller.message.contains("Allow it"))
             // A newer engine replaces the pending one; an older one does not.
             let newer = try child()
             guard let restarted = DesktopProcessIdentity.read(newer) else { reap(newer); throw CheckFailure() }

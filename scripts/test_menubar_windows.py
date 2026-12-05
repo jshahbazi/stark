@@ -407,6 +407,23 @@ func exercisePlaygroundModeLayout() -> Bool {
 }
 
 @MainActor
+func exerciseQuickReconnectDetailsLayout() -> Bool {
+    _ = NSApplication.shared
+    let details = QuickReconnectDetailsView(
+        pendingApproval: true,
+        actionBusy: false,
+        detail: "OpenCode Desktop: Stark could not verify the active connection. Retry after opening OpenCode and allowing its verified background engine in Stark.",
+        allow: {}, deny: {})
+    for width: CGFloat in [314, 460] {
+        let host = NSHostingView(rootView: details.frame(width: width, alignment: .leading))
+        host.layoutSubtreeIfNeeded()
+        let size = host.fittingSize
+        guard abs(size.width - width) < 1, size.height > 40, size.height < 180 else { return false }
+    }
+    return true
+}
+
+@MainActor
 func exerciseQwen4QuantizationLayout() -> Bool {
     _ = NSApplication.shared
     let suite = "stark.qwen4-quantization-window-test." + UUID().uuidString
@@ -824,6 +841,15 @@ struct WindowChecks {
         case "running-model-name": exit(exerciseRunningModelNameLayout() ? 0 : 1)
         case "qwen4-quantization-name": exit(exerciseQwen4QuantizationLayout() ? 0 : 1)
         case "playground-mode-layout": exit(exercisePlaygroundModeLayout() ? 0 : 1)
+        case "quick-reconnect-policy":
+            let ready = QuickReconnectClient.openWork.canReconnect(apiAvailable: true, piReady: false, busy: false, awaitingApproval: true)
+            let pendingOpenCode = QuickReconnectClient.openCode.canReconnect(apiAvailable: true, piReady: true, busy: false, awaitingApproval: true)
+            let resolvedOpenCode = QuickReconnectClient.openCode.canReconnect(apiAvailable: true, piReady: true, busy: false, awaitingApproval: false)
+            let unavailablePi = QuickReconnectClient.pi.canReconnect(apiAvailable: true, piReady: false, busy: false, awaitingApproval: false)
+            let busyPi = QuickReconnectClient.pi.canReconnect(apiAvailable: true, piReady: true, busy: true, awaitingApproval: false)
+            let noAPI = QuickReconnectClient.openWork.canReconnect(apiAvailable: false, piReady: true, busy: false, awaitingApproval: false)
+            exit(ready && !pendingOpenCode && resolvedOpenCode && !unavailablePi && !busyPi && !noAPI ? 0 : 1)
+        case "quick-reconnect-layout": exit(exerciseQuickReconnectDetailsLayout() ? 0 : 1)
         default: exit(2)
         }
     }
@@ -1067,6 +1093,12 @@ class WindowLifecycleTests(unittest.TestCase):
 
     def test_beginner_initial_window_shows_entire_task_form(self):
         self.run_check("setup-initial")
+
+    def test_quick_reconnect_policy(self):
+        self.run_check("quick-reconnect-policy")
+
+    def test_quick_reconnect_details_fit_panel_and_playground_widths(self):
+        self.run_check("quick-reconnect-layout")
 
     def test_beginner_chat_footer_keeps_bottom_padding_at_short_and_tall_sizes(self):
         self.run_check("chat-footer")

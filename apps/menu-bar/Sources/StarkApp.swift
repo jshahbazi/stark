@@ -1958,6 +1958,22 @@ final class EngineController: ObservableObject {
         if let stoppedModel, resuming { changeMode(stoppedModel.mode) }
         runModel(id: model.id, preservingMode: resuming)
     }
+
+    var openCodeReconnectModel: InstalledModel? {
+        guard canStartModel, let model = startableModel, !model.decisionOnly else { return nil }
+        let resumeMode = stoppedModel?.id == model.id ? stoppedModel?.mode : mode
+        guard resumeMode == .chat else { return nil }
+        return model
+    }
+
+    func connectOpenCode() {
+        let connection = desktopConnections.openCode
+        let target = connection.approved ? openCodeReconnectModel?.id : nil
+        connection.connect { [weak self] in
+            guard let self, let target, self.openCodeReconnectModel?.id == target else { return }
+            self.startModel()
+        }
+    }
     var gpuMemoryFraction: Double? {
         guard let bytes = gpuMemoryBytes, let budget = gpuMemoryBudgetBytes, budget > 0 else { return nil }
         return Double(bytes) / Double(budget)
@@ -2255,6 +2271,7 @@ final class EngineController: ObservableObject {
             applyMTPCapabilities(event)
             state = "ready"
             message = "Ready"
+            if readyMode == .chat { desktopConnections.openCode.scheduleRecovery() }
         case "runtime_ready":
             // External requests can change the native protocol while the
             // Playground keeps its selected mode and in-memory decision inputs.
@@ -3674,8 +3691,9 @@ struct MenuView: View {
             }.controlSize(.small)
             if interface.mode == .advanced { ModelMetricsView(engine: engine) }
             Divider()
-            Button(interface.mode == .beginner ? "Adjust Setup" : "Connect to...", action: connection)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            QuickReconnectView(engine: engine,
+                               connectTitle: interface.mode == .beginner ? "Adjust Setup" : "Connect to...",
+                               changed: metricsLayoutChanged, connectToApps: connection)
             AppUpdateView(updater: updater)
             HStack {
                 Button(interface.mode == .beginner ? "Open chat" : "Open Playground", action: console).buttonStyle(.link)
@@ -4824,9 +4842,10 @@ struct PlaygroundView: View {
             HStack {
                 Text("Stark").font(.title3.weight(.semibold))
                 Spacer()
-                Button("Connect to...", action: connection).disabled(engine.decisionModel)
                 PlaygroundModePicker(engine: engine)
             }
+            QuickReconnectView(engine: engine, connectTitle: "Connect to...", connectDisabled: engine.decisionModel,
+                               connectToApps: connection)
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 StatusLine(engine: engine)
                 GPUMemoryView(engine: engine)
@@ -5160,8 +5179,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard let self else { return }
             self.interface.resolveInitialMode(hasInstalledModels: !self.engine.models.isEmpty)
         }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(desktopAppLaunched(_:)),
+                                                          name: NSWorkspace.didLaunchApplicationNotification, object: nil)
         engine.start()
         updater.startAutomaticChecks()
+    }
+
+    @objc private func desktopAppLaunched(_ notification: Notification) {
+        if let application = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+           application.bundleIdentifier == DesktopClient.openCode.bundleID {
+            engine.desktopConnections.openCode.scheduleRecovery()
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -5452,6 +5480,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return .terminateNow
     }
     func applicationWillTerminate(_ notification: Notification) {
+        NSWorkspace.shared.notificationCenter.removeObserver(self, name: NSWorkspace.didLaunchApplicationNotification, object: nil)
         updater.prepareForTermination()
         engine.shutdown()
     }
