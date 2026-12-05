@@ -478,7 +478,8 @@ switching providers.
 Use a separate adapter credential. Codex desktop can retrieve it from a
 macOS Keychain item through Codex's command-backed auth. Connections creates
 that item if needed and starts the adapter as a user LaunchAgent. Setup
-selects the verified Stark provider for new desktop and CLI chats. The local
+registers the verified Stark provider and preserves the active model and
+provider. Codex's provider settings or CLI launch decide which catalog to use. The local
 profile keeps Stark's model-defined reasoning defaults and offers Codex shell
 tools. The adapter uses Stark's master-key scope for upstream inference.
 Per-client managed grants require a reviewed grant and client lifecycle.

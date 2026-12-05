@@ -77,12 +77,16 @@ logic in its owning repository, then update the snapshot and lock together.
 
 Run a tool-capable Chat model with a known context limit. Open **Advanced →
 Connect To… → Apps** and choose **Set Up Codex**, then **Open Codex**. Start a
-new local chat and select the Stark model. If a running Codex window still
-shows the previous provider, reopen Codex to load the updated settings.
+new local chat after selecting **Stark local** under **Settings → Model
+Providers** when Codex offers provider switching. Each provider has its own
+model catalog. Reopen Codex if it has older configuration loaded.
 
 Setup finds Codex in the installed ChatGPT desktop app, starts an authenticated
-loopback adapter in your macOS login session, and selects **Stark local** for new
-Codex chats. The desktop and CLI share this provider selection. The adapter reads
+loopback adapter in your macOS login session, and registers **Stark local** in
+the shared Codex configuration. Setup preserves the active model and provider.
+To select Stark for a single CLI launch, use
+codex -c 'model_provider="stark-local"' -m 'PUBLIC_MODEL_ID'` with the running
+Stark model's public ID. The adapter reads
 its separate credential and Stark's current API key through macOS Keychain.
 Settings store the credential command and endpoint only. The local profile
 supports text and Codex shell tools, and uses the loaded Stark model's reasoning

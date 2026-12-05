@@ -170,34 +170,17 @@ def parsed_config(data):
         raise SetupError("configuration_conflict") from error
 
 
-def active_config(before, model):
+def registered_config(before):
     prior = parsed_config(before)
     providers = prior.get("model_providers", {})
     require(isinstance(providers, dict) and "model_catalog_json" not in prior, "configuration_conflict")
-    require(PROVIDER not in providers or providers[PROVIDER] == PROVIDER_FIELDS, "configuration_conflict")
+    if PROVIDER in providers:
+        require(providers[PROVIDER] == PROVIDER_FIELDS, "configuration_conflict")
+        return before
     expected = copy.deepcopy(prior)
     expected.setdefault("model_providers", {})[PROVIDER] = PROVIDER_FIELDS
-    text = before.decode("utf-8")
-    newline = "\r\n" if "\r\n" in text else "\n"
-    new_keys = []
-    for key, value in (("model_provider", PROVIDER), ("model", model)):
-        expected[key] = value
-        assignment = json.dumps(value, ensure_ascii=False)
-        if key not in prior:
-            new_keys.append(f"{key} = {assignment}{newline}")
-        elif prior[key] != value:
-            # Preserve the existing assignment's spacing and inline comment.
-            # A semantic comparison below rejects ambiguous TOML layouts.
-            pattern = re.compile(
-                r"(?m)^([ \t]*(?:" + key + r'|"' + key + r'"|\'' + key + r"')[ \t]*=[ \t]*)"
-                r"""(?:"(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*')([ \t]*(?:#[^\r\n]*)?)(?=\r?$)"""
-            )
-            text, changed = pattern.subn(lambda match: match[1] + assignment + match[2], text, count=1)
-            require(changed == 1, "configuration_conflict")
-    text = "".join(new_keys) + text
-    if PROVIDER not in providers:
-        text += newline + provider_toml().replace("\n", newline)
-    after = text.encode("utf-8")
+    newline = "\r\n" if b"\r\n" in before else "\n"
+    after = before + (newline + provider_toml().replace("\n", newline)).encode("utf-8")
     require(len(after) <= FILE_LIMIT and parsed_config(after) == expected, "configuration_conflict")
     return after
 
@@ -363,7 +346,7 @@ def finish_setup(node, base_url, model, service, codex, stark, agents, source, u
     domain = f"gui/{uid}"
     target = domain + "/" + LABEL
     current = bounded_file(config, {uid}, "configuration_conflict", optional=True)
-    candidate = active_config(current or b"", model)
+    candidate = registered_config(current or b"")
     copies = {module: bounded_file(source / module, {0, uid}, "setup_failed") for module in MODULES}
     plist = launch_plist(launcher)
     old_plist = bounded_file(agent, {uid}, "adapter_conflict", optional=True)

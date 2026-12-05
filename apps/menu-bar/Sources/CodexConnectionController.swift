@@ -101,7 +101,7 @@ final class CodexConnectionController: ObservableObject {
             }
             if ok {
                 self.configured = requested
-                self.message = "Stark local is selected for new Codex chats. Reopen Codex if its model picker still shows the previous provider."
+                self.message = "Stark local is registered. If Codex offers provider switching, choose Stark local in Settings → Model Providers. Reopen Codex to refresh its settings if needed."
             } else {
                 self.message = Self.failureMessage(error)
             }

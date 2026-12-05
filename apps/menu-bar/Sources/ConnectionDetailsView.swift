@@ -350,7 +350,7 @@ private struct CodexConnectionView: View {
                 }.disabled(target == nil || !connection.available || connection.busy)
                 .accessibilityLabel("Set up Codex for the running Stark model")
             }
-            Text("Setup selects Stark as the provider for new Codex chats, including the CLI. The Stark profile supports shell tools for local coding.")
+            Text("Setup registers Stark as a separate provider and preserves your Codex defaults. The Stark profile supports shell tools for local coding.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if target == nil {
                 Text("Run a tool-capable model with a known context limit to set up Codex.")
