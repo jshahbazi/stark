@@ -52,3 +52,29 @@ configuration failure. It now passes through a retryable busy response, and a
 launcher regression test verifies recovery after readiness without a restart.
 The full integration suite passed 88 checks.
 [Adapter fix](https://github.com/jshahbazi/stark-agent-clients/commit/c1cc2b338e39b4b1cf2c32c215b35551a347cd13)
+
+## Connections setup
+
+Installed the signed local Stark development build 20261205045330617828 at
+[Stark 922c1a74d](https://github.com/jshahbazi/stark/commit/922c1a74d29b8074e57162a87c39d7e41e03d234),
+with the adapter snapshot at
+[stark-agent-clients 047970f](https://github.com/jshahbazi/stark-agent-clients/commit/047970fc5b9571fd70bc0b0dfbf720f9a413febf).
+The installed generation worker SHA-256 is
+1cfed54e060287e89d6ad2d86b110c05e5bba48fd7dc135e8d476f05935ca262.
+The previous signed app was retained as a verified backup. The running model
+was qwen4-35b-a3b-oq4e-mtp.
+
+The documented setup helper upgraded the existing adapter in place, verified
+its authenticated catalog, and selected Stark for new Codex chats. Comparing
+the live configuration to the private pre-setup backup confirmed the other
+Codex settings were preserved. The signed Stark app exposed **Set Up Codex**
+in **Connect To… → Apps**. Pressing it against the already registered provider
+reported success and exposed **Open Codex**.
+
+The installed desktop app server (0.174.0-alpha.17) returned the model as a
+picker-visible entry with the saved provider configuration. A disposable
+local chat streamed a reply after a successful shell-tool round trip. The
+native Codex picker remains a visual check because Computer Use blocks
+access to that app. The setup automation passed 11 Python checks. The locked
+adapter suite passed 89 JavaScript checks, and the native controller and
+packaging suite passed 91 checks.
