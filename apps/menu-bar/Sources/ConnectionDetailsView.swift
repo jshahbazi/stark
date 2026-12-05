@@ -172,6 +172,10 @@ struct ConnectionDetailsView: View {
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
             Label("No API key to paste. Your key stays in Stark’s Keychain.", systemImage: "key")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            CodexConnectionView(connection: engine.codexConnection, target: canConnect && canOpenManagedApp
+                ? CodexConnectionController.Target(baseURL: engine.apiBaseURL, modelID: connectionInfo.runningModelID)
+                : nil, keychainService: engine.apiKeychainService)
+                .onChange(of: engine.apiKey) { _, _ in engine.codexConnection.invalidateSetup() }
             PiConnectionView(connection: engine.piConnection, baseURL: engine.apiBaseURL,
                              modelID: connectionInfo.runningModelID, key: engine.apiKey,
                              toolsAvailable: engine.supportsTools && !modelID.isEmpty)
@@ -313,6 +317,54 @@ struct ConnectionDetailsView: View {
 
     private func copy(_ value: String, label: String, sensitive: Bool = false) {
         copied = ConnectionClipboard.write(value, sensitive: sensitive) ? label : ""
+    }
+}
+
+private struct CodexConnectionView: View {
+    @ObservedObject var connection: CodexConnectionController
+    let target: CodexConnectionController.Target?
+    let keychainService: String
+
+    private var canOpen: Bool {
+        target != nil && connection.configured == target && connection.available && !connection.busy
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Image(systemName: "chevron.left.forwardslash.chevron.right").font(.title3)
+                    .frame(width: 32, height: 32).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Codex").font(.headline)
+                    Text("Desktop and command line").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if connection.busy { ProgressView().controlSize(.small).accessibilityLabel("Setting up Codex") }
+                if canOpen {
+                    Button("Open Codex") {
+                        if let target { connection.open(for: target) }
+                    }.buttonStyle(.borderedProminent)
+                }
+                Button("Set Up Codex") {
+                    if let target { connection.setup(for: target, keychainService: keychainService) }
+                }.disabled(target == nil || !connection.available || connection.busy)
+                .accessibilityLabel("Set up Codex for the running Stark model")
+            }
+            Text("Setup selects Stark as the provider for new Codex chats, including the CLI. The Stark profile supports shell tools for local coding.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if target == nil {
+                Text("Run a tool-capable model with a known context limit to set up Codex.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if !connection.message.isEmpty {
+                Text(connection.message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(16)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
+        .onAppear { connection.refresh() }
+        .onChange(of: target, initial: true) { _, target in connection.updateTarget(target) }
     }
 }
 

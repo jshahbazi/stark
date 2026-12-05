@@ -79,7 +79,9 @@ class BundleConstructionTests(unittest.TestCase):
                 ):
                     distribution.verify_python_linkage(runtime, {})
 
-    def test_menu_builder_recipe_imports_and_stages_pi_without_a_private_checkout(self):
+    def test_menu_builder_recipe_stages_client_resources_without_a_private_checkout(
+        self,
+    ):
         with tempfile.TemporaryDirectory(prefix="stark-clean-recipe-") as temporary:
             root = Path(temporary) / "stark"
             for name in distribution.RECIPE_INPUTS:
@@ -89,10 +91,10 @@ class BundleConstructionTests(unittest.TestCase):
             resources = root / "apps/menu-bar/Resources"
             resources.mkdir(parents=True)
             actual = distribution.ROOT / "apps/menu-bar/Resources"
-            shutil.copy2(
-                actual / "PiClient.lock.json", resources / "PiClient.lock.json"
-            )
-            shutil.copytree(actual / "PiClient", resources / "PiClient")
+            for client in ("PiClient", "CodexClient"):
+                lock = f"{client}.lock.json"
+                shutil.copy2(actual / lock, resources / lock)
+                shutil.copytree(actual / client, resources / client)
             self.assertFalse((root.parent / "stark-agent-clients").exists())
             command = subprocess.run(
                 [
@@ -114,9 +116,10 @@ class BundleConstructionTests(unittest.TestCase):
                 "import sys; from pathlib import Path; "
                 "sys.path.insert(0, str(Path('scripts').resolve())); "
                 "from pi_client_resources import install_pi_client; "
+                "from codex_client_resources import install_codex_client; "
                 "output=Path('staged-resources'); output.mkdir(); "
-                "result=install_pi_client(output, source=None); "
-                "assert len(result['files_sha256']) == 8"
+                "assert len(install_pi_client(output, source=None)['files_sha256']) == 8; "
+                "assert len(install_codex_client(output)['files_sha256']) == 8"
             )
             staged = subprocess.run(
                 [sys.executable, "-B", "-s", "-E", "-c", script],
@@ -127,11 +130,12 @@ class BundleConstructionTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(
-                staged.returncode, 0, "clean_menu_builder_pi_staging_failed"
+                staged.returncode, 0, "clean_menu_builder_client_staging_failed"
             )
 
-    def test_pi_resource_stager_is_imported_and_recorded_in_distribution_recipe(self):
+    def test_client_resource_stagers_are_imported_and_in_distribution_recipe(self):
         self.assertIn("scripts/pi_client_resources.py", distribution.RECIPE_INPUTS)
+        self.assertIn("scripts/codex_client_resources.py", distribution.RECIPE_INPUTS)
         self.assertIn("apps/menu-bar", distribution.SOURCE_PATHS)
         builder_path = Path(__file__).with_name("build_menubar.py")
         tree = ast.parse(builder_path.read_text(encoding="utf-8"))
@@ -142,6 +146,7 @@ class BundleConstructionTests(unittest.TestCase):
             for alias in node.names
         }
         self.assertIn(("pi_client_resources", "install_pi_client"), imports)
+        self.assertIn(("codex_client_resources", "install_codex_client"), imports)
 
     def test_local_archives_require_a_development_suffix_without_tag_lookup(self):
         source = {"revision": "a" * 40, "dirty": True}

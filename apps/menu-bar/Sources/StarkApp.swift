@@ -1760,6 +1760,8 @@ final class EngineController: ObservableObject {
     private let apiCredentialQueue = DispatchQueue(label: "stark.api.credentials", qos: .userInitiated)
     private var apiCredentialOperation: UUID?
     lazy var piConnection = PiConnectionController()
+    lazy var codexConnection = CodexConnectionController()
+    var apiKeychainService: String { apiCredentials.service }
 
     lazy var desktopConnections = DesktopConnections(service: apiCredentials.service,
         send: { [weak self] value in self?.send(value) ?? false },

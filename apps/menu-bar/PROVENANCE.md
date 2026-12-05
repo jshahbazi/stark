@@ -26,6 +26,13 @@ repository; update the snapshot mechanically, without local edits. The app
 performs no package installation. The normal installed Pi executable
 supplies its own public provider API and is checked for version 1.5.2.
 
+The `codex_client` record pins the separate integration repository's Codex
+launcher, setup helper, adapter dependencies and license. The builder stages
+their exact bytes from `Resources/CodexClient` using `CodexClient.lock.json` and
+includes the delivered file hashes under `resources_sha256`. The packaged
+helper uses the embedded Python and the installed Codex client's Node runtime.
+The adapter has no npm dependencies.
+
 The original app's `application_version`, `build_number` and `build_channel` are
 recorded separately from the optional `distribution_version` archive identifier.
 Local builds have application version `0.0.0` and channel `development`; their

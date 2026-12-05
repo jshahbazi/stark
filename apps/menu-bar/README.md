@@ -73,6 +73,25 @@ checks a separate checkout against the same lock. Missing or changed resources
 stop the build before installation. No npm install runs in the app. Change client
 logic in its owning repository, then update the snapshot and lock together.
 
+## Codex in Connections
+
+Run a tool-capable Chat model with a known context limit. Open **Advanced →
+Connect To… → Apps** and choose **Set Up Codex**, then **Open Codex**. Start a
+new local chat and select the Stark model. If a running Codex window still
+shows the previous provider, reopen Codex to load the updated settings.
+
+Setup finds Codex in the installed ChatGPT desktop app, starts an authenticated
+loopback adapter in your macOS login session, and selects **Stark local** for new
+Codex chats. The desktop and CLI share this provider selection. The adapter reads
+its separate credential and Stark's current API key through macOS Keychain.
+Settings store the credential command and endpoint only. The local profile
+supports text and Codex shell tools, and uses the loaded Stark model's reasoning
+defaults. Switch providers in Codex to use connected apps and plugins. Run setup
+again after changing the served Stark model or port.
+
+Clean builds bundle the pinned adapter from the separate integration repository.
+[Adapter source and standalone setup](https://github.com/jshahbazi/stark-agent-clients/tree/codex/stark-responses#connect-codex-to-stark)
+
 ## Pi in Connections
 
 In **Advanced → Connect to... → Apps**, start a Chat model with tool support and

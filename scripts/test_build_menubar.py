@@ -1403,6 +1403,8 @@ print(String(data: try! JSONSerialization.data(withJSONObject: result), encoding
             compiled = subprocess.run(
                 [
                     "swiftc",
+                    "-module-cache-path",
+                    str(root / "ModuleCache"),
                     str(swift),
                     str(
                         builder.ROOT / "apps/menu-bar/Sources/BeginnerModelReport.swift"
@@ -1416,6 +1418,7 @@ print(String(data: try! JSONSerialization.data(withJSONObject: result), encoding
                             "Desktop*.swift",
                             "OpenWork*.swift",
                             "OpenCode*.swift",
+                            "CodexConnectionController.swift",
                             "PiConnectionController.swift",
                             "ConnectionClipboard.swift",
                         )

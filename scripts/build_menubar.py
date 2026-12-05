@@ -26,6 +26,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import sign_distribution as signing
+from codex_client_resources import CodexClientResourceError, install_codex_client
 from pi_client_resources import PiClientResourceError, install_pi_client
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -446,6 +447,8 @@ def source_identity() -> dict:
     ]
     paths += [
         ROOT / "scripts/build_menubar.py",
+        ROOT / "scripts/pi_client_resources.py",
+        ROOT / "scripts/codex_client_resources.py",
         ROOT / "tools/converter/stark_convert/desktop.py",
     ]
     files = {
@@ -1135,12 +1138,13 @@ def build(options: argparse.Namespace) -> Path:
             allow_development=getattr(options, "allow_development_connector", False),
         )
         try:
+            codex_client = install_codex_client(resources)
             pi_client = install_pi_client(
                 resources,
                 source=getattr(options, "pi_client_source", None),
                 lockfile=PI_CLIENT_LOCK,
             )
-        except PiClientResourceError as error:
+        except (CodexClientResourceError, PiClientResourceError) as error:
             raise BuildError(str(error)) from None
         for helper in ("update_app.py", "install_app.py"):
             shutil.copy2(ROOT / "scripts" / helper, resources / helper)
@@ -1293,6 +1297,11 @@ def build(options: argparse.Namespace) -> Path:
                 for key, value in pi_client.items()
                 if key != "resources_sha256"
             },
+            "codex_client": {
+                key: value
+                for key, value in codex_client.items()
+                if key != "resources_sha256"
+            },
             "resources_sha256": {
                 **{
                     name: sha256(resources / name)
@@ -1306,6 +1315,7 @@ def build(options: argparse.Namespace) -> Path:
                 },
                 **openwork_connector["resources_sha256"],
                 **pi_client["resources_sha256"],
+                **codex_client["resources_sha256"],
             },
             "executable_before_signing_sha256": sha256(executable),
             "validation": {
@@ -1325,6 +1335,8 @@ def build(options: argparse.Namespace) -> Path:
                 else "passed",
                 "pi_client_resources": "passed",
                 "pi_client_lock": "passed",
+                "codex_client_resources": "passed",
+                "codex_client_lock": "passed",
                 "model_loaded": False,
             },
             "signature": "local ad-hoc; no Developer ID signature or notarization",

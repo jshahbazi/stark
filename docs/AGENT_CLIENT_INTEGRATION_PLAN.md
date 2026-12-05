@@ -6,8 +6,10 @@ Status: guarded Pi 1.5.2 CLI RPC pilot has artifact-bound live evidence as of
 `0bdcf4b3b4cc316fd7fd4f4ec2f6bc3a18268420`; the original plan was reviewed
 against `a171326271f6c5eaf31f4ea49bc21905f7e7a813`. Client implementation lives in
 the separate [stark-agent-clients repository](https://github.com/jshahbazi/stark-agent-clients).
-The [manual Codex Responses adapter](https://github.com/jshahbazi/stark-agent-clients/tree/codex/stark-responses#connect-codex-to-stark)
-uses the existing Stark loopback API. The CLI and desktop-bundled app server
+The [Codex Responses adapter](https://github.com/jshahbazi/stark-agent-clients/tree/codex/stark-responses#connect-codex-to-stark)
+uses the existing Stark loopback API. Advanced Connections offers **Set Up
+Codex** and **Open Codex** for the local shell-tools profile.
+The CLI and desktop-bundled app server
 passed a live function round trip. See the
 [Codex pilot results](archive/runs/2026-12-04-codex-responses-pilot.md) for
 tested identities and remaining desktop checks. The Claude Messages adapter
@@ -474,9 +476,12 @@ picker shows the selected provider's catalog. Start a fresh local chat after
 switching providers.
 
 Use a separate adapter credential. Codex desktop can retrieve it from a
-manually created macOS Keychain item through Codex's command-backed auth.
-The manual adapter uses Stark's master-key scope for upstream inference.
-Managed Connections setup depends on a reviewed grant and client lifecycle.
+macOS Keychain item through Codex's command-backed auth. Connections creates
+that item if needed and starts the adapter as a user LaunchAgent. Setup
+selects the verified Stark provider for new desktop and CLI chats. The local
+profile keeps Stark's model-defined reasoning defaults and offers Codex shell
+tools. The adapter uses Stark's master-key scope for upstream inference.
+Per-client managed grants require a reviewed grant and client lifecycle.
 Codex Cloud cannot connect to the loopback listener on the user's Mac.
 
 ## Claude: experimental Messages adapter

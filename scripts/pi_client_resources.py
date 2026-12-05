@@ -1,4 +1,4 @@
-"""Stage the public, hash-pinned Pi client resources into Stark.app."""
+"""Stage the public, hash-pinned coding client resources into Stark.app."""
 
 from __future__ import annotations
 
@@ -8,7 +8,9 @@ import os
 import re
 import shutil
 import stat
+from collections.abc import Callable
 from pathlib import Path
+from typing import Never
 
 REPOSITORY = "https://github.com/jshahbazi/stark-agent-clients"
 FILES = (
@@ -34,8 +36,8 @@ class PiClientResourceError(Exception):
     """A fixed, content-free resource packaging error."""
 
 
-def _fail(code: str) -> None:
-    raise PiClientResourceError(code)
+def _fail(reason: str) -> Never:
+    raise PiClientResourceError(f"pi_client_{reason}")
 
 
 def _unique_object(pairs):
@@ -48,7 +50,13 @@ def _unique_object(pairs):
 
 
 def read_lock(path: Path = LOCK_PATH) -> dict:
-    """Read and validate the complete immutable public-resource pin."""
+    """Read and validate the complete immutable Pi resource pin."""
+    return _read_lock(path, FILES, _fail)
+
+
+def _read_lock(
+    path: Path, names: tuple[str, ...], fail: Callable[[str], Never]
+) -> dict:
     descriptor = -1
     try:
         descriptor = os.open(
@@ -99,7 +107,7 @@ def read_lock(path: Path = LOCK_PATH) -> dict:
             or not isinstance(lock["revision"], str)
             or not re.fullmatch(r"[0-9a-f]{40}", lock["revision"])
             or not isinstance(files, dict)
-            or set(files) != set(FILES)
+            or set(files) != set(names)
             or any(
                 not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
                 for digest in files.values()
@@ -108,13 +116,13 @@ def read_lock(path: Path = LOCK_PATH) -> dict:
             raise ValueError
         return {**lock, "lock_sha256": hashlib.sha256(data).hexdigest()}
     except (OSError, ValueError, TypeError, UnicodeError):
-        _fail("pi_client_lock_invalid")
+        fail("lock_invalid")
     finally:
         if descriptor >= 0:
             os.close(descriptor)
 
 
-def _open_source_root(source: Path) -> int:
+def _open_source_root(source: Path, fail: Callable[[str], Never]) -> int:
     try:
         absolute = source.expanduser().absolute()
         if ".." in absolute.parts or absolute.is_symlink():
@@ -128,15 +136,17 @@ def _open_source_root(source: Path) -> int:
             raise ValueError
         return descriptor
     except (OSError, ValueError):
-        _fail("pi_client_source_invalid")
+        fail("source_invalid")
 
 
-def _read_source_file(root_descriptor: int, name: str) -> bytes:
+def _read_source_file(
+    root_descriptor: int, name: str, fail: Callable[[str], Never]
+) -> bytes:
     descriptor = -1
     parent = -1
     try:
         parts = name.split("/")
-        if name not in FILES or any(part in ("", ".", "..") for part in parts):
+        if any(part in ("", ".", "..") for part in parts):
             raise ValueError
         parent = os.dup(root_descriptor)
         for component in parts[:-1]:
@@ -184,7 +194,7 @@ def _read_source_file(root_descriptor: int, name: str) -> bytes:
             raise ValueError
         return bytes(data)
     except (OSError, ValueError):
-        _fail("pi_client_source_invalid")
+        fail("source_invalid")
     finally:
         if descriptor >= 0:
             os.close(descriptor)
@@ -192,15 +202,16 @@ def _read_source_file(root_descriptor: int, name: str) -> bytes:
             os.close(parent)
 
 
-def _write_payload(resources: Path, payload: dict[str, bytes]) -> None:
-    target = resources / "PiClient"
+def _write_payload(
+    target: Path, payload: dict[str, bytes], fail: Callable[[str], Never]
+) -> None:
     if (
-        resources.is_symlink()
-        or not resources.is_dir()
+        target.parent.is_symlink()
+        or not target.parent.is_dir()
         or target.exists()
         or target.is_symlink()
     ):
-        _fail("pi_client_destination_invalid")
+        fail("destination_invalid")
     target_descriptor = -1
     target_identity = None
     try:
@@ -253,37 +264,61 @@ def _write_payload(resources: Path, payload: dict[str, bytes]) -> None:
                 shutil.rmtree(target)
         except OSError:
             pass
-        _fail("pi_client_copy_failed")
+        fail("copy_failed")
     finally:
         if target_descriptor >= 0:
             os.close(target_descriptor)
 
 
-def install_pi_client(
+def install_locked_client(
     resources: Path,
     *,
+    directory: str,
+    names: tuple[str, ...],
     source: Path | None,
-    lockfile: Path = LOCK_PATH,
+    lockfile: Path,
+    fail: Callable[[str], Never],
+    validate: Callable[[dict[str, bytes]], None] | None = None,
 ) -> dict:
     """Copy only the exact public file closure authorized by the lock."""
-    lock = read_lock(lockfile)
-    snapshot = source is None
-    if snapshot:
-        source = Path(lockfile).parent / "PiClient"
+    lock = _read_lock(lockfile, names, fail)
+    if source is None:
+        source = Path(lockfile).parent / directory
         if not source.exists() and not source.is_symlink():
-            _fail("pi_client_snapshot_missing")
-    root = _open_source_root(source)
+            fail("snapshot_missing")
+    root = _open_source_root(source, fail)
     try:
-        payload = {name: _read_source_file(root, name) for name in FILES}
+        payload = {name: _read_source_file(root, name, fail) for name in names}
     finally:
         os.close(root)
     if sum(map(len, payload.values())) > MAX_TOTAL_BYTES:
-        _fail("pi_client_source_invalid")
+        fail("source_invalid")
     try:
         for data in payload.values():
             if b"\0" in data:
                 raise ValueError
             data.decode("utf-8")
+    except ValueError:
+        fail("source_invalid" if validate is None else "package_invalid")
+    if validate is not None:
+        validate(payload)
+    hashes = {name: hashlib.sha256(data).hexdigest() for name, data in payload.items()}
+    if hashes != lock["files_sha256"]:
+        fail("hash_mismatch")
+    _write_payload(resources / directory, payload, fail)
+    return {
+        "repository": REPOSITORY,
+        "revision": lock["revision"],
+        "lock_sha256": lock["lock_sha256"],
+        "files_sha256": hashes,
+        "resources_sha256": {
+            f"{directory}/{name}": digest for name, digest in hashes.items()
+        },
+    }
+
+
+def _validate_pi_package(payload: dict[str, bytes]) -> None:
+    try:
         package = json.loads(payload["package.json"])
         if (
             not isinstance(package, dict)
@@ -293,17 +328,22 @@ def install_pi_client(
         ):
             raise ValueError
     except (ValueError, TypeError, UnicodeError):
-        _fail("pi_client_package_invalid")
-    hashes = {name: hashlib.sha256(data).hexdigest() for name, data in payload.items()}
-    if hashes != lock["files_sha256"]:
-        _fail("pi_client_hash_mismatch")
-    _write_payload(resources, payload)
-    return {
-        "repository": REPOSITORY,
-        "revision": lock["revision"],
-        "lock_sha256": lock["lock_sha256"],
-        "files_sha256": hashes,
-        "resources_sha256": {
-            f"PiClient/{name}": digest for name, digest in hashes.items()
-        },
-    }
+        _fail("package_invalid")
+
+
+def install_pi_client(
+    resources: Path,
+    *,
+    source: Path | None,
+    lockfile: Path = LOCK_PATH,
+) -> dict:
+    """Stage the immutable Pi source after checking its package metadata."""
+    return install_locked_client(
+        resources,
+        directory="PiClient",
+        names=FILES,
+        source=source,
+        lockfile=lockfile,
+        fail=_fail,
+        validate=_validate_pi_package,
+    )

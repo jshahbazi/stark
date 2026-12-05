@@ -1,0 +1,15 @@
+{
+  "files_sha256": {
+    "LICENSE": "7d199dae43eadc04df4e22e84c2a0fde05f25399e692351759d907ac2075ec31",
+    "src/codex-catalog.mjs": "3a109cdbe5c6a4e3baff88633085ebdb865b2f5641762ed54b51062087783223",
+    "src/codex-connect.py": "bbb5a363f84678c722125ee7765ecd19d228b8241e9afbc0d75edbaf7312c5f1",
+    "src/codex-responses.mjs": "a5c20371cf846796f45b8002a49e9748e97ea6c2e0118a4935616a9accf86872",
+    "src/codex-server.mjs": "a20eb04b80becf672ccebeee45004e0e2a012f9aef39b64702899a208b4922a3",
+    "src/codex.mjs": "2d72a7618b43e0a00f094115621818d9fa3e515f77a859838596bd037a8196e7",
+    "src/config.mjs": "8bff1eff3f1a3d971a83b33e8e300eec543e33be6f14a8e76cc7959595e418c7",
+    "src/guarded-fetch.mjs": "4e9880e4cb847deeff262d53093eb2afa267f77319a08f1088e3f55e82077802"
+  },
+  "repository": "https://github.com/jshahbazi/stark-agent-clients",
+  "revision": "047970fc5b9571fd70bc0b0dfbf720f9a413febf",
+  "schema_version": 1
+}
