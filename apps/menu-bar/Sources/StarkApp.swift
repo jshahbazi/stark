@@ -4632,24 +4632,43 @@ struct GPUMemoryView: View {
     }
 }
 
-private struct PlaygroundModePicker: View, Equatable {
-    let engine: EngineController
-    let mode: PlaygroundMode
-    let canUseChatMode: Bool
-    let canUseDecisionMode: Bool
-    let busy: Bool
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.engine === rhs.engine && lhs.mode == rhs.mode && lhs.canUseChatMode == rhs.canUseChatMode &&
-            lhs.canUseDecisionMode == rhs.canUseDecisionMode && lhs.busy == rhs.busy
-    }
+private struct PlaygroundModePicker: View {
+    @ObservedObject var engine: EngineController
 
     var body: some View {
-        Picker("Mode", selection: Binding(get: { mode }, set: engine.changeMode)) {
-            Text(PlaygroundMode.chat.title).tag(PlaygroundMode.chat).disabled(!canUseChatMode)
-            Text(PlaygroundMode.decision.title).tag(PlaygroundMode.decision).disabled(!canUseDecisionMode)
-        }.pickerStyle(.segmented).frame(width: 180).disabled(busy)
-            .accessibilityLabel("Chat or Decision mode")
+        HStack(spacing: 10) {
+            Text("Mode")
+                .fixedSize()
+                .accessibilityHidden(true)
+            HStack(spacing: 0) {
+                modeButton(.chat, available: engine.canUseChatMode)
+                modeButton(.decision, available: engine.canUseDecisionMode)
+            }
+            .padding(2)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Mode")
+        }
+        .fixedSize()
+    }
+
+    private func modeButton(_ option: PlaygroundMode, available: Bool) -> some View {
+        let selected = engine.mode == option
+        let enabled = available && !engine.busy
+        return Button {
+            engine.changeMode(option)
+        } label: {
+            Text(option.title)
+                .font(.body.weight(selected ? .semibold : .regular))
+                .foregroundStyle(selected ? Color.white : Color.primary)
+                .frame(width: 78, height: 24)
+                .background(selected ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(enabled ? 1 : 0.55)
+        .disabled(!enabled)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -4664,11 +4683,7 @@ struct PlaygroundView: View {
                 Text("Stark").font(.title3.weight(.semibold))
                 Spacer()
                 Button("Connect to...", action: connection).disabled(engine.decisionModel)
-                // Draft edits publish through the engine on every keystroke.
-                PlaygroundModePicker(engine: engine, mode: engine.mode,
-                                     canUseChatMode: engine.canUseChatMode,
-                                     canUseDecisionMode: engine.canUseDecisionMode, busy: engine.busy)
-                    .equatable()
+                PlaygroundModePicker(engine: engine)
             }
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 StatusLine(engine: engine)
