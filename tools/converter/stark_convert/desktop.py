@@ -4045,6 +4045,8 @@ class Desktop:
         and the app shows the model as stopped).
         """
         started = time.monotonic()
+        # A private request ID lets the app match progress to an occupied slot.
+        progress_id = uuid.uuid4().hex
         cancelled = cancelled or threading.Event()
         self.ensure_runtime(
             "chat", cancelled=cancelled, model_id=payload.get("model") if isinstance(payload, dict) else None
@@ -4129,9 +4131,14 @@ class Desktop:
                 cache_scope is not None and isinstance(principal[1], str) and principal[1].startswith("opencode.")
             )
             self.status("generating", "Generating for an app…", epoch)
-        # A random per-request identifier lets the app fence progress without
-        # receiving client identities, credentials or request content.
-        progress_id = uuid.uuid4().hex
+            slot = 1
+            if lane is not worker:
+                slot = next(
+                    (index for index, candidate in enumerate(worker.generation_lanes, start=2) if candidate is lane),
+                    None,
+                )
+            if slot is not None:
+                self.emit("generation_slot", epoch, id=progress_id, model=identifier, slot=slot, active=True)
 
         def on_progress(value):
             self.emit("generation_progress", epoch, source="api", id=progress_id, model=identifier, **value)
@@ -4274,6 +4281,8 @@ class Desktop:
         finally:
             with self.lock:
                 self.release_api_request()
+                if slot is not None:
+                    self.emit("generation_slot", epoch, id=progress_id, model=identifier, slot=slot, active=False)
                 if epoch == self.epoch and self.job is None and not self.api_auxiliary_jobs:
                     self.status(
                         "ready" if self.worker else "error", "Ready" if self.worker else "Model stopped", epoch

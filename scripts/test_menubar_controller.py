@@ -190,6 +190,9 @@ extension EngineController {
             if let reused { event["reused_input_tokens"] = reused }
             return event
         }
+        func generationSlot(_ id: String, slot: Int, active: Bool, model: String = "fixture-model") -> [String: Any] {
+            ["event": "generation_slot", "model": model, "id": id, "slot": slot, "active": active]
+        }
         func beginnerReport(_ installed: [String] = []) -> [String: Any] {
             let host: [String: Any] = ["physical_memory_bytes": Int64(16 * 1024 * 1024 * 1024),
                 "available_memory_bytes": Int64(8 * 1024 * 1024 * 1024),
@@ -578,12 +581,14 @@ extension EngineController {
             engine.apply(["event": "status", "state": "generating", "message": "Generating for an app…"])
             engine.apply(["event": "error", "request_id": retry, "message": "Wait for the current operation or choose Stop."])
             guard !engine.hasPlaygroundGeneration, engine.hasAPIGeneration, engine.draft == "synthetic retry" else { return false }
+            engine.apply(generationSlot(apiFirst, slot: 1, active: true))
             engine.apply(apiProgress(apiFirst))
             return engine.generationProgress != nil
         case "generation-progress-api-requests":
             engine.mode = .decision; engine.loadedMode = .chat
             engine.apply(["event": "status", "state": "generating", "message": "Generating for an app…"])
             guard engine.hasAPIGeneration, !engine.hasPlaygroundGeneration, engine.generationProgress == nil else { return false }
+            engine.apply(generationSlot(apiFirst, slot: 1, active: true))
             engine.apply(apiProgress(apiFirst))
             guard engine.generationProgress?.sampledTokens == 0, engine.generationProgress?.inputTokens == 900,
                   engine.generationProgress?.reusedInputTokens == nil,
@@ -617,6 +622,7 @@ extension EngineController {
             guard engine.generationProgress == nil else { return false }
             // The next serialized request starts fresh; its predecessor cannot reappear.
             engine.apply(["event": "status", "state": "generating", "message": "Generating for an app…"])
+            engine.apply(generationSlot(apiSecond, slot: 1, active: true))
             engine.apply(apiProgress(apiFirst, sampled: 6, elapsed: 1.1))
             guard engine.generationProgress == nil else { return false }
             engine.apply(apiProgress(apiSecond, reused: 512))
@@ -635,6 +641,47 @@ extension EngineController {
             engine.loadedID = "replacement-model"
             engine.apply(apiProgress(String(repeating: "c", count: 32)))
             return engine.generationProgress == nil
+        case "generation-slots-metrics":
+            engine.models = [InstalledModel(id: "fixture-model", name: "Fixture", path: "/private/fixture",
+                                            apiID: "fixture", decisionOnly: true)]
+            engine.selectedID = "fixture-model"; engine.loadedID = "fixture-model"
+            engine.state = "generating"; engine.mode = .decision; engine.loadedMode = .decision
+            let first = String(repeating: "a", count: 32), second = String(repeating: "b", count: 32)
+            engine.apply(generationSlot(first, slot: 3, active: true))
+            guard engine.activeGenerationSlots.map(\.slot) == [3], !engine.usesGenerationSlotTable else { return false }
+            engine.apply(generationSlot(second, slot: 1, active: true))
+            guard engine.activeGenerationSlots.map(\.slot) == [1, 3], engine.usesGenerationSlotTable,
+                  engine.activeGenerationSlots.first(where: { $0.slot == 1 })?.progress == nil,
+                  engine.activeGenerationSlots.first(where: { $0.slot == 3 })?.progress == nil else { return false }
+            engine.apply(apiProgress(first, sampled: 4, elapsed: 0.9))
+            guard engine.activeGenerationSlots.first(where: { $0.slot == 3 })?.progress?.sampledTokens == 4,
+                  engine.activeGenerationSlots.first(where: { $0.slot == 1 })?.progress == nil else { return false }
+            engine.apply(apiProgress(second, sampled: 2, elapsed: 0.7))
+            guard engine.activeGenerationSlots.first(where: { $0.slot == 1 })?.progress?.sampledTokens == 2,
+                  engine.generationProgress?.sampledTokens == 2 else { return false }
+            engine.apply(generationProgress(id: first, sampled: 6, elapsed: 1.1))
+            guard engine.activeGenerationSlots.first(where: { $0.slot == 3 })?.progress?.sampledTokens == 4 else { return false }
+            engine.apply(generationSlot(first, slot: 3, active: false))
+            guard engine.activeGenerationSlots.map(\.slot) == [1], !engine.usesGenerationSlotTable,
+                  engine.generationProgress?.sampledTokens == 2 else { return false }
+            let replacement = String(repeating: "c", count: 32)
+            engine.apply(generationSlot(second, slot: 1, active: false))
+            engine.apply(generationSlot(replacement, slot: 1, active: true))
+            engine.apply(apiProgress(second, sampled: 5, elapsed: 1.2))
+            engine.apply(generationSlot(second, slot: 1, active: false))
+            guard engine.activeGenerationSlots.first?.slot == 1,
+                  engine.activeGenerationSlots.first?.progress == nil else { return false }
+            engine.apply(apiProgress(replacement, sampled: 3, elapsed: 0.8))
+            guard engine.activeGenerationSlots.first?.progress?.sampledTokens == 3 else { return false }
+            engine.apply(generationSlot(replacement, slot: 1, active: false))
+            guard engine.activeGenerationSlots.isEmpty, !engine.usesGenerationSlotTable,
+                  engine.generationProgress == nil else { return false }
+            engine.apply(generationSlot(first, slot: 5, active: true))
+            engine.apply(apiProgress(first, sampled: 1, elapsed: 0.5))
+            guard engine.activeGenerationSlots.first?.progress?.sampledTokens == 1 else { return false }
+            engine.apply(["event": "status", "state": "loading", "message": "Loading model…"])
+            return engine.activeGenerationSlots.isEmpty && !engine.usesGenerationSlotTable &&
+                engine.activeGenerationSlots.allSatisfy({ $0.progress == nil })
         case "generation-readout":
             // Fixed rows show dashes, then the running request, then the finished one.
             engine.mode = .chat; engine.loadedMode = .chat
@@ -650,6 +697,7 @@ extension EngineController {
             engine.apply(["event": "status", "state": "generating", "message": "Generating for an app…"])
             guard engine.readoutIsLive, engine.readoutInputSpeed == nil, engine.readoutFirstToken == nil,
                   engine.readoutPrompt == nil, engine.readoutTime(at: Date()) == nil else { return false }
+            engine.apply(generationSlot(apiFirst, slot: 1, active: true))
             engine.apply(apiProgress(apiFirst, reused: 512))
             guard engine.readoutPrompt == "900 (512 reused)", engine.readoutInputSpeed == nil,
                   engine.readoutTime(at: Date())?.detail.hasSuffix(" of ~4.0 s") == true else { return false }
@@ -3404,6 +3452,9 @@ class ControllerLifecycleTests(unittest.TestCase):
 
     def test_api_progress_is_fenced_per_request_and_reports_prefix_reuse(self):
         self.exercise("generation-progress-api-requests")
+
+    def test_multi_slot_progress_table_handles_mixed_lifecycles_and_reset(self):
+        self.exercise("generation-slots-metrics")
 
     def test_playground_request_error_restores_draft_and_ignores_stale_ids(self):
         self.exercise("playground-request-error")
