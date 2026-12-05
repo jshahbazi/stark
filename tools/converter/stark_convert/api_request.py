@@ -153,6 +153,7 @@ def parse_chat_request(
     max_output: int,
     vocab_size: int,
     *,
+    clamp_output_limit: bool = False,
     allow_images: bool = False,
     allow_tools: bool = False,
     preserve_text_parts: bool = False,
@@ -194,10 +195,19 @@ def parse_chat_request(
     if aliases[0] is not None and aliases[1] is not None:
         raise _bad("Choose one output token limit.")
     maximum = next((x for x in aliases if x is not None), None)
-    if maximum is not None and (
-        not isinstance(maximum, int) or isinstance(maximum, bool) or maximum < 1 or maximum > max_output
-    ):
-        raise _bad("Output token limit is outside the loaded model limit.")
+    if maximum is not None:
+        if not isinstance(maximum, int) or isinstance(maximum, bool) or maximum < 1:
+            raise _bad("Output token limit is outside the loaded model limit.")
+        if maximum > max_output:
+            if (
+                clamp_output_limit
+                and maximum <= 0xFFFFFFFF
+                and type(max_output) is int
+                and 1 <= max_output <= 0xFFFFFFFF
+            ):
+                maximum = max_output
+            else:
+                raise _bad("Output token limit is outside the loaded model limit.")
     temperature = payload.get("temperature", 0)
     if temperature is None:
         temperature = 0

@@ -99,6 +99,31 @@ def test_stochastic_and_aliases():
     assert result["seed"] == 4 and result["stop"] == ["END"]
 
 
+def test_managed_output_clamp_is_opt_in_and_uses_the_advertised_limit():
+    payload = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 32000}
+    with pytest.raises(APIError):
+        parse_chat_request(payload, 512, 32000)
+    managed = parse_chat_request(payload, 512, 32000, clamp_output_limit=True)
+    assert managed["maximum"] == 512
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 1.5, "32000", 0x100000000])
+def test_managed_output_clamp_preserves_invalid_limit_rejection(value):
+    payload = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": value}
+    with pytest.raises(APIError):
+        parse_chat_request(payload, 512, 32000, clamp_output_limit=True)
+
+
+def test_managed_output_clamp_preserves_alias_conflict():
+    payload = {
+        "messages": [{"role": "user", "content": "hi"}],
+        "max_tokens": 32000,
+        "max_completion_tokens": 64,
+    }
+    with pytest.raises(APIError):
+        parse_chat_request(payload, 512, 32000, clamp_output_limit=True)
+
+
 @pytest.mark.parametrize(
     "payload",
     [
