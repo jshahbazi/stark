@@ -4,6 +4,7 @@ import json
 import socket
 import threading
 import uuid
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -114,6 +115,117 @@ def test_client_prefix_revoke_is_scoped_to_one_managed_client(server):
     assert request(server.api, CAP)[0] == 200
     assert revoke(server, all_clients=True, client_prefix="openwork.")["ok"] is True
     assert request(server.api, CAP)[0] == 401 and request(server.api, MASTER)[0] == 200
+
+
+def test_openworker_fixed_grant_renews_and_revokes_only_its_active_requests(desktop):
+    from stark_convert.local_api import LocalAPI
+
+    api = LocalAPI(lambda: [], lambda payload: payload, api_key=MASTER, port=0, cancellable=True)
+    api._server = object()
+    api._api_session = "d" * 32
+    desktop.api = api
+    retired_request, active_request, other_request = threading.Event(), threading.Event(), threading.Event()
+
+    ack = command(desktop, client_id="openworker.desktop")
+    assert ack["ok"] is True, ack
+    api._client_requests["openworker.desktop"] = {retired_request}
+    assert command(desktop, client_id="openworker.desktop", api_key=REPLACEMENT)["ok"] is True
+    api._client_requests["openworker.desktop"].add(active_request)
+    assert command(desktop, client_id="other-peer", api_key="e" * 64)["ok"] is True
+    api._client_requests["other-peer"] = {other_request}
+    assert revoke(desktop, client_id="openworker.desktop")["ok"] is True
+
+    assert retired_request.is_set() and active_request.is_set()
+    assert not other_request.is_set()
+    assert "openworker.desktop" not in api._clients
+    assert "other-peer" in api._clients
+
+
+@pytest.mark.parametrize("context", [8192, 262144])
+def test_openworker_default_output_is_bounded_and_fits_short_and_long_contexts(desktop, context):
+    from jinja2 import Environment
+
+    from stark_convert.local_api import APIError
+
+    class SyntheticWorker:
+        streaming = False
+        generation_lanes = ()
+        qwen4_batch_peer_hint = False
+        max_new_tokens = context
+        stop_sequences = ()
+        prefix_cache = False
+        mtp = None
+
+        def __init__(self):
+            self.generated = []
+
+        def close(self):
+            pass
+
+        def request(self, payload, *, cancelled=None, **_kwargs):
+            if payload["operation"] == "tokenize":
+                return {"token_count": 20, "token_ids": [2] * 20}
+            if payload["operation"] == "generate":
+                self.generated.append(payload)
+                return {
+                    "text": "synthetic answer",
+                    "input_tokens": 20,
+                    "output_tokens": 4,
+                    "sampled_tokens": 4,
+                    "finish_reason": "eos",
+                    "input_tokens_per_second": 100.0,
+                    "output_tokens_per_second": 50.0,
+                    "prefill_seconds": 0.2,
+                    "decode_seconds": 0.08,
+                }
+            raise AssertionError(payload["operation"])
+
+    identifier, public_id, session = "fixture-id", "synthetic-model", "d" * 32
+    worker = SyntheticWorker()
+    desktop.worker = worker
+    desktop.models = [{"id": identifier, "name": public_id, "path": "/synthetic", "source": "local:synthetic"}]
+    desktop.active_model = identifier
+    desktop.active_mode = "chat"
+    desktop.template = Environment().from_string(
+        "{% for message in messages %}{{ message.role }}:{{ message.content }};{% endfor %}"
+        "{% if add_generation_prompt %}assistant:{% endif %}"
+    )
+    desktop.codec = {}
+    desktop.context = desktop.context_limit = desktop.api_context = context
+    desktop.api_maximum = context - 1
+    desktop.context_capacity_known = True
+    desktop.output_limit = context - 1
+    desktop.api = SimpleNamespace(api_session=session, close=lambda: None)
+    cancelled = threading.Event()
+    cancelled.cache_principal = (session, "openworker.desktop")
+
+    requested = 32000 if context == 8192 else 300000
+    result = desktop.api_complete(
+        {
+            "model": public_id,
+            "messages": [{"role": "user", "content": "Synthetic OpenWorker context check"}],
+            "max_tokens": requested,
+        },
+        cancelled=cancelled,
+    )
+    assert result["choices"][0]["message"]["content"] == "synthetic answer"
+    assert worker.generated[-1]["context_tokens"] == context
+    assert worker.generated[-1]["max_new_tokens"] == context - 20
+
+    other = threading.Event()
+    other.cache_principal = (session, "openwork.123.456")
+    with pytest.raises(APIError) as rejected:
+        desktop.api_complete(
+            {
+                "model": public_id,
+                "messages": [{"role": "user", "content": "Synthetic other-client check"}],
+                "max_tokens": requested,
+            },
+            cancelled=other,
+        )
+    assert rejected.value.code == "invalid_request"
+    assert len(worker.generated) == 1
+    desktop.worker = None
 
 
 @pytest.mark.parametrize(

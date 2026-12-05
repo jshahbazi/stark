@@ -208,13 +208,13 @@ def test_explicit_revoke_cancels_requests_from_current_and_retired_tokens(api):
         raise APIError(499, "Request cancelled.", "request_cancelled")
 
     value._complete = complete
-    grant(value)
+    grant(value, client="openworker.desktop")
     results = []
     threads = []
     try:
         for index, key in enumerate([CAP, REPLACEMENT]):
             if index:
-                grant(value, REPLACEMENT)
+                grant(value, REPLACEMENT, client="openworker.desktop")
             thread = threading.Thread(
                 target=lambda token=key: results.append(
                     request(value, token, "POST", "/v1/chat/completions", {"stream": True})
@@ -224,7 +224,7 @@ def test_explicit_revoke_cancels_requests_from_current_and_retired_tokens(api):
             thread.start()
             with condition:
                 assert condition.wait_for(lambda expected=index + 1: len(entered) == expected, 3)
-        value.revoke_clients(value.api_session, "openwork-peer")
+        value.revoke_clients(value.api_session, "openworker.desktop")
         for thread in threads:
             thread.join(3)
             assert not thread.is_alive()

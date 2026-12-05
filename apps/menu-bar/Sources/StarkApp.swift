@@ -1812,6 +1812,9 @@ final class EngineController: ObservableObject {
     private let apiCredentialQueue = DispatchQueue(label: "stark.api.credentials", qos: .userInitiated)
     private var apiCredentialOperation: UUID?
     lazy var piConnection = PiConnectionController()
+    lazy var openWorkerConnection = OpenWorkerConnectionController(service: apiCredentials.service) {
+        [weak self] value in self?.send(value) ?? false
+    }
 
     lazy var desktopConnections = DesktopConnections(service: apiCredentials.service,
         send: { [weak self] value in self?.send(value) ?? false },
@@ -2065,6 +2068,7 @@ final class EngineController: ObservableObject {
                 self.message = "Stark stopped. Quit and reopen the app to restart."
                 self.loadedID = ""
                 self.apiBaseURL = ""
+                self.openWorkerConnection.receiveConnection([:])
                 self.apiKey = ""
                 self.apiMessage = "Stark stopped. Reopen the app to reconnect."
                 self.loadedMode = nil
@@ -2136,8 +2140,10 @@ final class EngineController: ObservableObject {
             apiBaseURL = event["base_url"] as? String ?? ""
             apiMessage = event["message"] as? String ?? "Local API is available on this Mac."
             desktopConnections.receiveConnection(event)
+            openWorkerConnection.receiveConnection(event)
         case "api_client":
             desktopConnections.receiveAcknowledgement(event)
+            openWorkerConnection.receiveAcknowledgement(event)
         case "models":
             models = (event["models"] as? [[String: Any]] ?? []).compactMap {
                 guard let id = $0["id"] as? String, let name = $0["name"] as? String,
@@ -3456,6 +3462,7 @@ final class EngineController: ObservableObject {
         shuttingDown = true
         stopObservingSystemSleep()
         desktopConnections.shutdown()
+        openWorkerConnection.shutdown()
 #if STARK_CONNECTION_VALIDATION
         ConnectionPrivacyAudit.finish()
 #endif

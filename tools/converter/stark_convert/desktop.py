@@ -463,6 +463,9 @@ def api_model_id(model):
     return source.removeprefix("huggingface:") if source.startswith("huggingface:") else model["name"]
 
 
+_OPENWORKER_API_CLIENT_ID = "openworker.desktop"
+
+
 class Desktop:
     """Backend for the menu bar app: model library, worker lifecycle and the loopback API.
 
@@ -4073,10 +4076,13 @@ class Desktop:
         with self.lock:
             if self.active_model is None or self.worker is None or self.active_mode != "chat":
                 raise APIError(503, "Model changed or stopped before this request started.", "model_changed")
+            principal = getattr(cancelled, "cache_principal", None)
+            client_id = principal[1] if isinstance(principal, tuple) and len(principal) == 2 else None
             request = parse_chat_request(
                 payload,
                 self.api_maximum,
                 self.api_vocab,
+                clamp_output_limit=client_id == _OPENWORKER_API_CLIENT_ID,
                 allow_images=bool(
                     self.context_capacity_known and self.worker and getattr(self.worker, "images", False)
                 ),
@@ -4140,8 +4146,6 @@ class Desktop:
                 and lane_maximum > 1
                 and (drafts == 0 or request["mtp"] is None and drafts == capability["default_drafts"])
             )
-            principal = getattr(cancelled, "cache_principal", None)
-
         slot = None
 
         def on_progress(value):
@@ -4190,7 +4194,7 @@ class Desktop:
                     fit_output_to_context = (
                         cache_scope is not None
                         and isinstance(principal[1], str)
-                        and principal[1].startswith("opencode.")
+                        and (principal[1].startswith("opencode.") or principal[1] == _OPENWORKER_API_CLIENT_ID)
                     )
                     self.status("generating", "Generating for an app…", epoch)
                     # Each admission gets a fresh progress ID, including after a memory retry.

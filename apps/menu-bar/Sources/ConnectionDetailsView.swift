@@ -172,6 +172,8 @@ struct ConnectionDetailsView: View {
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
             Label("No API key to paste. Your key stays in Stark’s Keychain.", systemImage: "key")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            OpenWorkerConnectionView(connection: engine.openWorkerConnection,
+                                     modelID: engine.supportsTools ? connectionInfo.runningModelID : "")
             PiConnectionView(connection: engine.piConnection, baseURL: engine.apiBaseURL,
                              modelID: connectionInfo.runningModelID, key: engine.apiKey,
                              toolsAvailable: engine.supportsTools && !modelID.isEmpty)
@@ -393,7 +395,7 @@ private struct PiConnectionView: View {
 }
 
 enum QuickReconnectClient: String, Identifiable {
-    case openWork = "OpenWork", openCode = "OpenCode", pi = "Pi"
+    case openWork = "OpenWork", openCode = "OpenCode", openWorker = "OpenWorker", pi = "Pi"
     var id: String { rawValue }
     func canReconnect(apiAvailable: Bool, piReady: Bool, busy: Bool, awaitingApproval: Bool) -> Bool {
         guard apiAvailable, !busy else { return false }
@@ -432,6 +434,7 @@ struct QuickReconnectView: View {
     @ObservedObject var engine: EngineController
     @ObservedObject private var openWork: OpenWorkConnectionController
     @ObservedObject private var openCode: OpenCodeConnectionController
+    @ObservedObject private var openWorker: OpenWorkerConnectionController
     @ObservedObject private var pi: PiConnectionController
     let connectTitle: String
     let connectDisabled: Bool
@@ -448,12 +451,14 @@ struct QuickReconnectView: View {
         self.connectToApps = connectToApps
         _openWork = ObservedObject(wrappedValue: engine.desktopConnections.openWork)
         _openCode = ObservedObject(wrappedValue: engine.desktopConnections.openCode)
+        _openWorker = ObservedObject(wrappedValue: engine.openWorkerConnection)
         _pi = ObservedObject(wrappedValue: engine.piConnection)
     }
     private var configured: [QuickReconnectClient] {
         var clients: [QuickReconnectClient] = []
         if openWork.approved { clients.append(.openWork) }
         if openCode.approved { clients.append(.openCode) }
+        if openWorker.approved { clients.append(.openWorker) }
         if pi.hasSavedProfile { clients.append(.pi) }
         return clients
     }
@@ -469,6 +474,7 @@ struct QuickReconnectView: View {
         switch client {
         case .openCode: return openCode.message
         case .openWork: return openWork.message
+        case .openWorker: return openWorker.message
         case .pi: return pi.message
         }
     }
@@ -520,6 +526,7 @@ struct QuickReconnectView: View {
         switch client {
         case .openWork: openWork.connect()
         case .openCode: engine.connectOpenCode()
+        case .openWorker: openWorker.connect(modelID: engine.supportsTools ? runningModelID : "")
         case .pi: pi.setup(baseURL: engine.apiBaseURL, modelID: runningModelID, key: engine.apiKey,
                              keychainService: APICredentialStore.applicationService)
         }
@@ -529,11 +536,13 @@ struct QuickReconnectView: View {
         switch client {
         case .openWork: openWork.busy || openWork.opening || openWork.beginnerPreparing
         case .openCode: openCode.busy || openCode.opening
+        case .openWorker: openWorker.busy
         case .pi: pi.busy
         }
     }
 
     private func canReconnect(_ client: QuickReconnectClient) -> Bool {
+        if client == .openWorker && (runningModelID.isEmpty || !engine.supportsTools) { return false }
         let piReady = pi.installed && !engine.apiKey.isEmpty && !runningModelID.isEmpty && engine.supportsTools
         return client.canReconnect(apiAvailable: !engine.apiBaseURL.isEmpty, piReady: piReady,
                                    busy: isBusy(client), awaitingApproval: openCode.pendingEngine != nil)
@@ -595,6 +604,38 @@ private struct ManagedAppConnectionRow: View {
                 Button("Disconnect", role: .destructive, action: disconnect).disabled(busy).accessibilityLabel("Disconnect \(name)")
             }
         }.padding(16).onChange(of: approved) { _, allowed in expanded = allowed }
+    }
+}
+
+private struct OpenWorkerConnectionView: View {
+    @ObservedObject var connection: OpenWorkerConnectionController
+    let modelID: String
+
+    private var statusMessage: String {
+        if connection.ready, !modelID.isEmpty, modelID != connection.configuredModel {
+            return "Quit OpenWorker and choose Reconnect to use " + modelID + "."
+        }
+        return connection.message.isEmpty
+            ? "Use OpenWorker with a separate Stark profile and a dedicated access key."
+            : connection.message
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ManagedAppConnectionRow(
+                name: "OpenWorker", symbol: "macwindow", approved: connection.approved,
+                busy: connection.busy, disconnectPending: connection.disconnectPending,
+                message: statusMessage,
+                detail: "Disconnect revokes this profile’s access and keeps its conversations.",
+                canOpen: connection.ready && !modelID.isEmpty && modelID == connection.configuredModel,
+                open: { connection.open(modelID: modelID) },
+                connect: { connection.connect(modelID: modelID) }, disconnect: connection.disconnect)
+            if !connection.approved && !connection.disconnectPending {
+                Link("Get OpenWorker", destination: OpenWorkerConnectionController.download)
+                    .font(.caption).padding(.horizontal, 16).padding(.bottom, 12)
+            }
+        }
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
     }
 }
 

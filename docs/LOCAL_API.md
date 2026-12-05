@@ -482,6 +482,16 @@ OpenCode Desktop's background engine listens on a fixed default port. Two OpenCo
 
 A desktop run with a signed test build and official OpenCode Desktop 2.2.5 qualified Connect, live configuration reload, chat, per-engine **Allow** and **Disconnect**. It did not cover tool calls, **Deny**, the production bundle identifier or a notarized build. See the [OpenCode desktop run](archive/runs/2026-11-02-opencode-desktop-live.md) and the [implementation record](archive/runs/2026-11-01-opencode-managed-client.md).
 
+## Managed OpenWorker connection
+
+Run a tool-capable chat model and choose **Connections → Apps → OpenWorker → Connect**. **Open OpenWorker** launches the signed macOS app with a dedicated state directory under `~/Library/Application Support/Stark/OpenWorker/`. In that profile, the built-in OpenAI provider uses Stark’s loopback Chat Completions endpoint. The default for new chats is `openai:<running-model-id>`. OpenWorker strips the first prefix before sending the request. [OpenWorker v0.3.1 provider router](https://github.com/andrewyng/openworker/blob/v0.3.1/coworker/providers/router.py)
+
+Stark generates a separate bearer for `openworker.desktop`. Its connection receipt lives in Keychain and OpenWorker stores the bearer in its owner-only `secrets.json`. Stark checks the saved key and endpoint, then renews a 120-second grant through its private control pipe. The bearer authorizes discovery and chat for anyone holding it during the lease. **Manage → Disconnect** cancels that client’s admitted requests, revokes the grant and removes the owned credential. Conversations stay in the dedicated profile.
+
+OpenWorker 0.3.1 requests up to 32,000 output tokens by default. For this client, Stark caps that request at the loaded model’s output limit and the space available after rendering the prompt. [OpenWorker 0.3.1 validation](archive/runs/2026-12-05-openworker-connection.md)
+
+OpenWorker runs one desktop instance. Quit it before switching between the Stark profile and an ordinary Finder launch. After changing models, quit OpenWorker, choose **Reconnect**, then **Open OpenWorker**. After changing Stark’s port, choose **Disconnect** and **Connect** to issue a fresh credential for the new address.
+
 ## Client compatibility
 
 Pi's manual setup foundation lives in the separate
