@@ -4141,12 +4141,19 @@ class Desktop:
                 and (drafts == 0 or request["mtp"] is None and drafts == capability["default_drafts"])
             )
             principal = getattr(cancelled, "cache_principal", None)
-        # A random per-request identifier lets the app fence progress without
-        # receiving client identities, credentials or request content.
-        progress_id = uuid.uuid4().hex
+
+        slot = None
 
         def on_progress(value):
             self.emit("generation_progress", epoch, source="api", id=progress_id, model=identifier, **value)
+
+        def release_slot(*, retrying=False):
+            """Release admission and the matching metrics row while holding the lock."""
+            nonlocal slot
+            self.release_api_request(retrying=retrying)
+            if slot is not None:
+                self.emit("generation_slot", epoch, id=progress_id, model=identifier, slot=slot, active=False)
+                slot = None
 
         try:
             tool_stream = (
@@ -4186,6 +4193,20 @@ class Desktop:
                         and principal[1].startswith("opencode.")
                     )
                     self.status("generating", "Generating for an app…", epoch)
+                    # Each admission gets a fresh progress ID, including after a memory retry.
+                    progress_id = uuid.uuid4().hex
+                    slot = 1
+                    if lane is not worker:
+                        slot = next(
+                            (
+                                index
+                                for index, candidate in enumerate(worker.generation_lanes, start=2)
+                                if candidate is lane
+                            ),
+                            None,
+                        )
+                    if slot is not None:
+                        self.emit("generation_slot", epoch, id=progress_id, model=identifier, slot=slot, active=True)
                 try:
                     reply = self.infer(
                         candidate,
@@ -4221,7 +4242,7 @@ class Desktop:
                                 503, "Model changed or stopped during this request.", "model_changed"
                             ) from None
                         after_release = release_count
-                        self.release_api_request(retrying=True)
+                        release_slot(retrying=True)
                         if cancelled.is_set():
                             raise ChatCancelled("Request cancelled.") from None
                         if (
@@ -4332,7 +4353,7 @@ class Desktop:
             raise APIError(503, "Generation failed. Run the model again in Stark.", "generation_failed") from None
         finally:
             with self.lock:
-                self.release_api_request()
+                release_slot()
                 if epoch == self.epoch and self.job is None and not self.api_auxiliary_jobs:
                     self.status(
                         "ready" if self.worker else "error", "Ready" if self.worker else "Model stopped", epoch

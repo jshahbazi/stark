@@ -576,6 +576,12 @@ def test_api_requests_publish_content_free_progress_to_the_app(desktop, model, m
     assert {event["id"] for event in progress[:3]} == {first} and {event["id"] for event in progress[3:]} == {second}
     assert progress[1]["ttft_seconds"] == 0.2
     assert not progress[0]["calibrated"] and progress[3]["calibrated"]
+    slots = [event for event in events(desktop) if event["event"] == "generation_slot"]
+    assert [(event["slot"], event["active"]) for event in slots] == [(1, True), (1, False)] * 2
+    assert [event["id"] for event in slots] == [first, first, second, second]
+    assert all(
+        event["model"] == identifier and set(event) == {"event", "model", "id", "slot", "active"} for event in slots
+    )
     assert lifecycle(desktop) == ["generating", *["generation_progress"] * 3, "metrics", "ready"] * 2
 
 
@@ -683,7 +689,9 @@ def test_busy_inference_waits_for_peer_to_finish(desktop, model, monkeypatch, ou
 
     running(desktop, model)
     primary = desktop.worker
-    auxiliary = SimpleNamespace(max_new_tokens=desktop.api_maximum)
+    auxiliary = SimpleNamespace(
+        context_limit=desktop.api_context, max_new_tokens=desktop.api_maximum, close=lambda: None
+    )
     peer_started = threading.Event()
     release_peer = threading.Event()
     waiting_for_peer = threading.Event()
@@ -712,8 +720,15 @@ def test_busy_inference_waits_for_peer_to_finish(desktop, model, monkeypatch, ou
         return {"text": "synthetic completion", "input_tokens": 3, "output_tokens": 2, "finish_reason": "eos"}
 
     monkeypatch.setattr(desktop.api_condition, "wait", observe_wait)
-    monkeypatch.setattr(desktop, "api_auxiliary_workers", lambda: (auxiliary,))
+    monkeypatch.setattr(primary, "generation_lanes", (auxiliary,))
     monkeypatch.setattr(desktop, "infer", infer)
+
+    def slot_activity():
+        return [
+            (event["slot"], event["active"], event["id"])
+            for event in events(desktop)
+            if event["event"] == "generation_slot"
+        ]
 
     def complete(text, on_delta=None, cancelled=None):
         return desktop.api_complete({"messages": [{"role": "user", "content": text}]}, on_delta, cancelled)
@@ -728,6 +743,10 @@ def test_busy_inference_waits_for_peer_to_finish(desktop, model, monkeypatch, ou
                 assert len(desktop.api_queue) == 1
                 assert not desktop.api_auxiliary_jobs
                 assert attempts == [auxiliary] and delivered == []
+                slots = slot_activity()
+                assert [(slot, active) for slot, active, _ in slots] == [(1, True), (2, True), (2, False)]
+                peer_id, attempt_id, release_id = (request_id for _, _, request_id in slots)
+                assert attempt_id == release_id and attempt_id != peer_id
             if outcome == "cancelled":
                 control.set()
                 with pytest.raises(APIError) as cancelled:
@@ -747,8 +766,14 @@ def test_busy_inference_waits_for_peer_to_finish(desktop, model, monkeypatch, ou
             response = completion.result(timeout=2)
             assert response["choices"][0]["message"]["content"] == "synthetic completion"
             assert delivered == ["synthetic completion"]
+    activity = slot_activity()
+    expected = [*slots, (1, False, peer_id)]
     if outcome != "cancelled":
         assert attempts == [auxiliary, primary]
+        retry_id = activity[-1][2]
+        assert retry_id not in {peer_id, attempt_id}
+        expected += [(1, True, retry_id), (1, False, retry_id)]
+    assert activity == expected
     assert desktop.worker is primary and primary.process.poll() is None
     assert desktop.job is None and desktop.api_queue == []
 
@@ -888,6 +913,10 @@ def test_api_second_lane_runs_while_first_is_active(desktop, model, monkeypatch,
                 assert desktop.available_api_worker(text=True, maximum=17) is None
             second = pool.submit(desktop.api_complete, payload, cancelled=cancelled)
             assert secondary_generating.wait(3)
+            active_slots = [
+                event for event in events(desktop) if event["event"] == "generation_slot" and event["active"]
+            ]
+            assert sorted(event["slot"] for event in active_slots) == [1, 2]
             status = desktop.api_status()
             assert status["worker_slots"] == status["running_requests"] == 2
             if action == "stop":
@@ -911,6 +940,13 @@ def test_api_second_lane_runs_while_first_is_active(desktop, model, monkeypatch,
                         "stop": "model_changed",
                     }[action]
                 )
+            second_id = next(event["id"] for event in active_slots if event["slot"] == 2)
+            released = [
+                event["id"]
+                for event in events(desktop)
+                if event["event"] == "generation_slot" and event["slot"] == 2 and not event["active"]
+            ]
+            assert released == ([] if action == "stop" else [second_id])
             if batch_failure:
                 assert error.value.status == (499 if action == "cancelled_batch_failure" else 503)
                 status = desktop.api_status()
@@ -919,6 +955,17 @@ def test_api_second_lane_runs_while_first_is_active(desktop, model, monkeypatch,
                 assert desktop.worker is primary
                 retry = desktop.api_complete(payload)
                 assert retry["choices"][0]["message"]["content"] == "secondary answer"
+                secondary_slots = [
+                    event for event in events(desktop) if event["event"] == "generation_slot" and event["slot"] == 2
+                ]
+                next_id = secondary_slots[-1]["id"]
+                assert next_id != second_id
+                assert [(event["id"], event["active"]) for event in secondary_slots] == [
+                    (second_id, True),
+                    (second_id, False),
+                    (next_id, True),
+                    (next_id, False),
+                ]
             if action in {"complete", "cancel"} or batch_failure:
                 assert desktop.current_state == "generating"
                 assert desktop.prefix_reset_pending is True
@@ -2416,6 +2463,9 @@ def test_http_serves_health_and_queues_while_sixteen_text_lanes_run(desktop, mod
                     time.sleep(0.02)
                 assert health["queued_requests"] == 8
                 assert health["worker_slots"] == health["running_requests"] == health["qwen4_batch_rows"] == 16
+                slots = [event for event in events(desktop) if event["event"] == "generation_slot"]
+                assert sorted(event["slot"] for event in slots) == list(range(1, 17))
+                assert all(event["active"] for event in slots)
                 with pytest.raises(urllib.error.HTTPError) as over_limit:
                     request("/chat/completions", body)
                 with over_limit.value as reply:
