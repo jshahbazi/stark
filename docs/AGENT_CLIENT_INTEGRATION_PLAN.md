@@ -6,7 +6,12 @@ Status: guarded Pi 1.5.2 CLI RPC pilot has artifact-bound live evidence as of
 `0bdcf4b3b4cc316fd7fd4f4ec2f6bc3a18268420`; the original plan was reviewed
 against `a171326271f6c5eaf31f4ea49bc21905f7e7a813`. Client implementation lives in
 the separate [stark-agent-clients repository](https://github.com/jshahbazi/stark-agent-clients).
-Codex/Claude Responses/Messages adapters remain planned. Separate manual
+The [manual Codex Responses adapter](https://github.com/jshahbazi/stark-agent-clients/tree/codex/stark-responses#connect-codex-to-stark)
+uses the existing Stark loopback API. The CLI and desktop-bundled app server
+passed a live function round trip. See the
+[Codex pilot results](archive/runs/2026-12-04-codex-responses-pilot.md) for
+tested identities and remaining desktop checks. The Claude Messages adapter
+remains planned. Separate manual
 Connections setup evidence is recorded for installed development build
 `20261113134611603911` at `f9a247e6c87f1f52901a5a869cdcdbf2ce93aff7`.
 The Pi evidence does not transfer to other clients or artifacts. See the
@@ -459,60 +464,20 @@ usage and actual cached-token detail. Do not invent reasoning-token accounting.
 Validate emitted events using the client's parser and the
 [streaming reference](https://developers.openai.com/api/docs/guides/streaming-responses).
 
-### Proposed Codex configuration
+### Codex configuration
 
-The following TOML requires a functioning adapter. Replace `17891`, model ID,
-catalog path and numeric limits with the actual deployment values. Keep the
-top-level keys before the first table. Merge this into user-level configuration;
-do not rely on provider definitions in project-local configuration.
+The [Codex setup guide](https://github.com/jshahbazi/stark-agent-clients/tree/codex/stark-responses#connect-codex-to-stark)
+describes provider registration and both client entry points. The adapter
+serves an authenticated catalog generated from the selected model's public
+metadata. Codex desktop and CLI use the same provider definition. The model
+picker shows the selected provider's catalog. Start a fresh local chat after
+switching providers.
 
-```toml
-model = "MODEL_ID_FROM_STARK"
-model_provider = "stark-local"
-model_catalog_json = "/absolute/path/to/stark-codex-models.json"
-model_context_window = 32768
-model_auto_compact_token_limit = 24576
-web_search = "disabled"
-
-[model_providers.stark-local]
-name = "Stark local"
-base_url = "http://127.0.0.1:17891/v1"
-wire_api = "responses"
-env_key = "STARK_ADAPTER_KEY"
-requires_openai_auth = false
-supports_websockets = false
-supports_standalone_web_search = false
-
-[model_providers.stark-local.capabilities]
-remote_compaction = "unsupported"
-```
-
-Use a client-version-matched catalog entry for this custom model. Define its
-slug, instructions, finite context window, truncation budget, output limit and
-qualified tool profile. Start with ordinary shell/function tools and no
-advertised reasoning, verbosity, image or hosted-tool capabilities. Validate
-the schema against the installed Codex release; do not impersonate a cloud
-model or inherit its unverified capabilities.
-
-A local `model_catalog_json` replaces the bundled catalog. For managed setup,
-serve a separate authenticated Codex catalog URL in the adapter and configure
-`model_catalog_url`; remove the local override when switching. Stark's ordinary
-`/v1/models` listing is not a Codex catalog. See the official
-[catalog rollout guide](https://learn.chatgpt.com/docs/enterprise/roll-out-a-gateway).
-
-The initial credential is the adapter's client-facing key supplied privately
-to the Codex process. For a managed helper, use Codex's command-backed auth
-contract instead of `env_key`: stdout must contain only the token, with bounded
-refresh and no logging. Do not combine incompatible authentication settings.
-The helper still needs a new, reviewed Stark authorization mechanism.
-See [advanced configuration](https://learn.chatgpt.com/docs/config-file/config-advanced).
-
-Restart Codex after changing a catalog/provider. In desktop, create a fresh
-local chat and verify provider, model and tools; do not assume an existing
-cloud-backed chat migrated. A desktop process launched outside the shell may
-not inherit environment credentials. CLI success does not qualify the desktop
-picker, reconnection or credential delivery. Cloud sessions cannot reach a
-loopback adapter on the user's Mac.
+Use a separate adapter credential. Codex desktop can retrieve it from a
+manually created macOS Keychain item through Codex's command-backed auth.
+The manual adapter uses Stark's master-key scope for upstream inference.
+Managed Connections setup depends on a reviewed grant and client lifecycle.
+Codex Cloud cannot connect to the loopback listener on the user's Mac.
 
 ## Claude: experimental Messages adapter
 

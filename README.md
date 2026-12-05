@@ -71,6 +71,8 @@ Stark serves an OpenAI-style chat API for clients on the same Mac. Run a model i
 
 For other native clients, choose **Connect your own app** and copy the **Base URL**, **API key** and **Model ID** into an OpenAI-compatible provider. The master key persists in macOS Keychain until you explicitly regenerate it. Streaming is supported. Qualified models and templates can return validated function calls for the client to execute under its own approval policy; Stark does not execute functions. Browser-origin requests, remote devices, embeddings and structured output are unsupported. See the [local API contract](docs/LOCAL_API.md), [menu bar connection guide](apps/menu-bar/README.md#connect-another-application) and [tested clients](docs/LOCAL_API.md#client-compatibility).
 
+Codex uses the separate [Stark Responses adapter](https://github.com/jshahbazi/stark-agent-clients/tree/codex/stark-responses#connect-codex-to-stark). The same local provider serves Codex desktop and CLI with the tool-capable model running in Stark. Select **Stark local** as the provider to see its model catalog. The adapter is a manual pilot for local text and function calls.
+
 The [native image path](docs/MULTIMODAL_IMPLEMENTATION.md) accepts one PNG/JPEG through Playground, terminal chat and the Local API. This source branch adds quantized Qwen dense/MoE, retained Lily Flash-Next, Gemma 3 and Gemma 4 image paths alongside dense Qwen3.5 BF16. Image artifacts require compatible tensors and reviewed metadata, native admission, and automatic local checks. See the [coverage and validation record](docs/archive/runs/2026-11-07-image-family-integration.md) for exact checkpoints, builds and remaining limits. Installed releases can have an earlier capability set.
 
 ## Privacy

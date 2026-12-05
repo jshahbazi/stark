@@ -477,6 +477,12 @@ A desktop run with a signed test build and official OpenCode Desktop 2.2.5 quali
 
 ## Client compatibility
 
+Codex CLI and the desktop app's bundled app server completed a live function
+round trip through the separate Stark Responses adapter. Use the manual
+provider setup to expose the active Stark chat model's catalog in Codex.
+[Setup guide](https://github.com/jshahbazi/stark-agent-clients/tree/codex/stark-responses#connect-codex-to-stark) ·
+[Pilot results](archive/runs/2026-12-04-codex-responses-pilot.md)
+
 Pi's manual setup foundation lives in the separate
 [stark-agent-clients repository](https://github.com/jshahbazi/stark-agent-clients).
 Installed Pi CLI/AI 1.5.2 passed a bounded CLI RPC matrix with the real Qwen3-4B
