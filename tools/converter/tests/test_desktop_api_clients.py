@@ -143,8 +143,7 @@ def test_openworker_fixed_grant_renews_and_revokes_only_its_active_requests(desk
 
 @pytest.mark.parametrize("context", [8192, 262144])
 def test_openworker_default_output_is_bounded_and_fits_short_and_long_contexts(desktop, context):
-    from jinja2 import Environment
-
+    from stark_convert.chat import _ChatTemplate
     from stark_convert.local_api import APIError
 
     class SyntheticWorker:
@@ -186,7 +185,7 @@ def test_openworker_default_output_is_bounded_and_fits_short_and_long_contexts(d
     desktop.models = [{"id": identifier, "name": public_id, "path": "/synthetic", "source": "local:synthetic"}]
     desktop.active_model = identifier
     desktop.active_mode = "chat"
-    desktop.template = Environment().from_string(
+    desktop.template = _ChatTemplate(
         "{% for message in messages %}{{ message.role }}:{{ message.content }};{% endfor %}"
         "{% if add_generation_prompt %}assistant:{% endif %}"
     )
