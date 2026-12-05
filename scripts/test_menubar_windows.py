@@ -347,6 +347,66 @@ enum ModelQuantizationLayoutProbe {
 }
 
 @MainActor
+enum PlaygroundModeLayoutProbes {
+    static let label = NSView()
+    static let chat = NSView()
+    static let decision = NSView()
+}
+
+@MainActor
+func exercisePlaygroundModeLayout() -> Bool {
+    _ = NSApplication.shared
+    let suite = "stark.playground-mode-window-test." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    let credentials = APICredentialStore(service: suite, storage: ForbiddenWindowCredentialStorage())
+    let engine = EngineController(apiCredentials: credentials, apiDefaults: defaults)
+    engine.configureConnectionFixture(state: "ready", loadedMode: .chat, apiAvailable: false, hasModels: true)
+    let host = NSHostingView(rootView: PlaygroundView(engine: engine, connection: {}, manage: {}))
+    let size = NSSize(width: 520, height: 720)
+    let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                          styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    window.setContentSize(size)
+    defer { window.close(); engine.desktopConnections.shutdown(); defaults.removePersistentDomain(forName: suite) }
+
+    let naturalLabel = NSHostingView(rootView: Text("Mode").fixedSize()).fittingSize
+    func frames() -> [NSRect]? {
+        host.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        host.layoutSubtreeIfNeeded()
+        let probes = [PlaygroundModeLayoutProbes.label, PlaygroundModeLayoutProbes.chat, PlaygroundModeLayoutProbes.decision]
+        guard abs(host.bounds.width - size.width) < 1,
+              probes.allSatisfy({ $0.isDescendant(of: host) && !$0.bounds.isEmpty }) else { return nil }
+        let bounds = probes.map { $0.convert($0.bounds, to: host) }
+        let label = bounds[0], chat = bounds[1], decision = bounds[2]
+        guard naturalLabel.width > 0, naturalLabel.height > 0,
+              bounds.allSatisfy({ host.bounds.contains($0) }),
+              label.width >= naturalLabel.width - 1, abs(label.height - naturalLabel.height) < 1,
+              label.maxX <= chat.minX, chat.maxX <= decision.minX,
+              abs(chat.width - decision.width) < 1, abs(chat.height - decision.height) < 1 else { return nil }
+        return bounds
+    }
+
+    guard let idle = frames() else { print("Mode label or segments do not fit at minimum width"); return false }
+    engine.draft = "Synthetic Playground message"
+    guard frames() == idle else { print("Mode layout changed while editing the draft"); return false }
+    let requestID = engine.beginPlaygroundModeLayoutRequest()
+    guard engine.hasPlaygroundGeneration, engine.generationProgress == nil, frames() == idle else {
+        print("Mode layout changed while preparing the reply"); return false
+    }
+    engine.advancePlaygroundModeLayoutRequest(requestID)
+    guard engine.generationProgress?.sampledTokens == 3, frames() == idle else {
+        print("Mode layout changed while generating the reply"); return false
+    }
+    engine.finishPlaygroundModeLayoutRequest(requestID)
+    guard engine.modelReady, engine.messages.count == 2, frames() == idle else {
+        print("Mode layout changed after the reply finished"); return false
+    }
+    return true
+}
+
+@MainActor
 func exerciseQwen4QuantizationLayout() -> Bool {
     _ = NSApplication.shared
     let suite = "stark.qwen4-quantization-window-test." + UUID().uuidString
@@ -395,6 +455,26 @@ func exerciseQwen4QuantizationLayout() -> Bool {
 }
 
 extension EngineController {
+    func beginPlaygroundModeLayoutRequest() -> UUID {
+        let prompt = ChatMessage(text: draft, isUser: true)
+        draft = ""
+        messages.append(prompt)
+        pendingMessageID = prompt.id
+        apply(["event": "status", "state": "generating", "message": "Generating…"])
+        return prompt.id
+    }
+
+    func advancePlaygroundModeLayoutRequest(_ requestID: UUID) {
+        apply(["event": "generation_progress", "id": requestID.uuidString, "model": loadedID,
+               "phase": "decode", "sampled_tokens": 3, "output_token_budget": 64,
+               "elapsed_seconds": 2.0, "ttft_seconds": 1.0, "input_tokens": 12, "calibrated": false])
+    }
+
+    func finishPlaygroundModeLayoutRequest(_ requestID: UUID) {
+        apply(["event": "reply", "request_id": requestID.uuidString, "text": "Synthetic reply", "finish_reason": "stop"])
+        apply(["event": "status", "state": "ready", "message": "Ready"])
+    }
+
     func configureCatalogWindowFixture(_ report: [String: Any]) {
         catalog = FamilyModelCatalog(report)
     }
@@ -743,6 +823,7 @@ struct WindowChecks {
         case "catalog-family": exit(exerciseCatalogFamilyLayout() ? 0 : 1)
         case "running-model-name": exit(exerciseRunningModelNameLayout() ? 0 : 1)
         case "qwen4-quantization-name": exit(exerciseQwen4QuantizationLayout() ? 0 : 1)
+        case "playground-mode-layout": exit(exercisePlaygroundModeLayout() ? 0 : 1)
         default: exit(2)
         }
     }
@@ -875,6 +956,14 @@ class WindowLifecycleTests(unittest.TestCase):
             raise RuntimeError("quantization_caption_fixture_source_boundary_invalid")
         source = source.replace(quantization_caption, quantization_caption
                                 + ".background(CatalogPickerBoundsProbe(view: ModelQuantizationLayoutProbe.bounds))")
+        mode_label = 'Text("Mode")\n                .fixedSize()'
+        mode_segment = ".accessibilityAddTraits(selected ? .isSelected : [])"
+        if any(source.count(anchor) != 1 for anchor in [mode_label, mode_segment]):
+            raise RuntimeError("playground_mode_fixture_source_boundary_invalid")
+        source = source.replace(mode_label, mode_label
+                                + ".background(CatalogPickerBoundsProbe(view: PlaygroundModeLayoutProbes.label))"
+        ).replace(mode_segment, mode_segment
+                  + ".background(CatalogPickerBoundsProbe(view: option == .chat ? PlaygroundModeLayoutProbes.chat : PlaygroundModeLayoutProbes.decision))")
         main.write_text(source.split(BOUNDARY, 1)[0] + DRIVER)
 
         # Bind the existing disclosure only in this disposable source copy, so
@@ -962,12 +1051,13 @@ class WindowLifecycleTests(unittest.TestCase):
         result = subprocess.run(
             [str(self.executable), scenario],
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
+            text=True,
             timeout=30,
             check=False,
         )
-        self.assertEqual(result.returncode, 0, f"window_{scenario}_check_failed")
+        self.assertEqual(result.returncode, 0, f"window_{scenario}_check_failed\n{result.stdout}")
 
     def test_reopen_and_background_updates_do_not_present_retained_windows(self):
         self.run_check("lifecycle")
@@ -1019,6 +1109,9 @@ class WindowLifecycleTests(unittest.TestCase):
 
     def test_qwen4_quantization_name_fits_the_menu_playground_and_installed_row(self):
         self.run_check("qwen4-quantization-name")
+
+    def test_playground_mode_label_and_segments_keep_their_size_during_generation(self):
+        self.run_check("playground-mode-layout")
 
 
 if __name__ == "__main__":
