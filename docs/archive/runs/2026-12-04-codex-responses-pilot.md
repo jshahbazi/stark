@@ -78,3 +78,20 @@ native Codex picker remains a visual check because Computer Use blocks
 access to that app. The setup automation passed 11 Python checks. The locked
 adapter suite passed 89 JavaScript checks, and the native controller and
 packaging suite passed 91 checks.
+
+## Picker correction on 2026-12-05
+
+The user reported a changed native Codex picker after the first setup selected
+Stark as the shared provider. Restoring the prior OpenAI provider recovered the
+default catalog in the installed app server. The same app server listed Stark
+through an explicit provider-scoped query and completed a separate local chat
+with a shell-tool round trip. The native desktop picker and Daybreak control
+remain unverified.
+
+Installed signed Stark build 20261205050241920493 at
+[Stark fbeeef642](https://github.com/jshahbazi/stark/commit/fbeeef6420479116cd6faef708d17c137c84ad35)
+with [adapter 7357e55](https://github.com/jshahbazi/stark-agent-clients/commit/7357e55ed68d9aa992c0c0c9df80527f86b4e9f2).
+The updated **Set Up Codex** action registered the separate Stark provider
+without selecting it. The installed helper preserved the restored Codex
+configuration byte-for-byte when run again. The 12 external setup checks and
+3 native controller/resource checks passed.
