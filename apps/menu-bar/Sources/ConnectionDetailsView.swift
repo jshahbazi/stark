@@ -166,7 +166,7 @@ struct ConnectionDetailsView: View {
                 OpenCodeConnectionView(connection: engine.desktopConnections.openCode,
                                        modelID: connectionInfo.runningModelID,
                                        contextTokens: engine.apiContextTokens,
-                                       canOpen: canOpenManagedApp)
+                                       canOpen: canOpenManagedApp, connect: engine.connectOpenCode)
             }
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
@@ -480,7 +480,7 @@ struct QuickReconnectView: View {
                 if configured.count > 1 {
                     Menu("Reconnect") {
                         ForEach(configured) { client in
-                            Button(client.rawValue) { reconnect(client) }
+                            Button(reconnectTitle(client)) { reconnect(client) }
                                 .disabled(!canReconnect(client))
                         }
                     }
@@ -491,7 +491,7 @@ struct QuickReconnectView: View {
                     Button("Reconnect") { if let client { reconnect(client) } }
                         .disabled(client.map(canReconnect) != true)
                         .accessibilityLabel(client.map { "Reconnect \($0.rawValue)" } ?? "Reconnect")
-                        .help(client.map { "Reconnect \($0.rawValue)" } ?? "Connect an app in Connections first.")
+                        .help(client.map { "Reconnect " + reconnectTitle($0) } ?? "Connect an app in Connections first.")
                 }
             }
             QuickReconnectDetailsView(
@@ -507,11 +507,18 @@ struct QuickReconnectView: View {
         .onChange(of: openCode.pendingEngine != nil) { changed() }
     }
 
+    private func reconnectTitle(_ client: QuickReconnectClient) -> String {
+        if client == .openCode, let model = engine.openCodeReconnectModel {
+            return "\(client.rawValue) and start \(model.displayName)"
+        }
+        return client.rawValue
+    }
+
     private func reconnect(_ client: QuickReconnectClient) {
         lastActionClient = client
         switch client {
         case .openWork: openWork.connect()
-        case .openCode: openCode.connect()
+        case .openCode: engine.connectOpenCode()
         case .pi: pi.setup(baseURL: engine.apiBaseURL, modelID: runningModelID, key: engine.apiKey,
                              keychainService: APICredentialStore.applicationService)
         }
@@ -615,6 +622,7 @@ private struct OpenCodeConnectionView: View {
     let modelID: String
     let contextTokens: Int
     let canOpen: Bool
+    let connect: () -> Void
 
     var body: some View {
         ManagedAppConnectionRow(
@@ -625,7 +633,7 @@ private struct OpenCodeConnectionView: View {
             detail: "Open OpenCode Desktop selects the running Stark model for its active session and makes it the default for new sessions. Stark asks once for each new Desktop background engine.",
             canOpen: canOpen,
             open: { connection.open(modelID: modelID, contextTokens: contextTokens) },
-            connect: connection.connect, disconnect: connection.disconnect
+            connect: connect, disconnect: connection.disconnect
         )
     }
 }

@@ -109,20 +109,43 @@ struct OpenWorkConnectorInstallerTests {
             try check(try fixture.installer.install())
             let before = try fixture.text()
             var previous = before
-            let reloadOption = #""starkRefreshID":"[0-9A-F-]{36}","#
             for _ in 0..<2 {
                 try check(try fixture.installer.install(refresh: true))
                 let after = try fixture.text()
-                let restored = after.replacingOccurrences(of: reloadOption, with: "", options: .regularExpression)
-                try check(after != previous && restored == before)
+                try check(after != previous && !after.contains("starkRefreshID"))
+                try check(after.contains("// preserve this file verbatim") && after.contains("// preserve trailing comment"))
                 try check(!(try fixture.installer.install()))
                 try check(try fixture.text() == after)
                 previous = after
             }
-            try fixture.write(previous.replacingOccurrences(of: reloadOption, with: #""starkRefreshID":true,"#,
-                                                             options: .regularExpression))
+            try check(previous == before)
+            let legacyID = UUID().uuidString
+            let legacy = previous.replacingOccurrences(
+                of: #""starkConnector":"com.starkengine.openwork/v1""#,
+                with: #""starkRefreshID":"\#(legacyID)" /* preserve-before-comma */ ,"starkConnector":"com.starkengine.openwork/v1""#)
+            try check(legacy != previous)
+            try fixture.write(legacy)
+            try check(try fixture.installer.install())
+            let migrated = try fixture.text()
+            try check(!migrated.contains("starkRefreshID"))
+            try check(migrated.contains("/* preserve-before-comma */"))
+            try check(migrated.contains("// preserve this file verbatim") && migrated.contains("// preserve trailing comment"))
+            try check(try fixture.installer.install(refresh: true))
+            try check(!((try fixture.text()).contains("starkRefreshID")))
+            let trailingID = UUID().uuidString
+            let legacyLast = migrated.replacingOccurrences(
+                of: #""starkConnector":"com.starkengine.openwork/v1""#,
+                with: #""starkConnector":"com.starkengine.openwork/v1","starkRefreshID":"\#(trailingID)" /* preserve-after-value */"#)
+            try fixture.write(legacyLast)
+            try check(try fixture.installer.install())
+            let removedLast = try fixture.text()
+            try check(!removedLast.contains("starkRefreshID") && removedLast.contains("/* preserve-after-value */"))
+            let malformed = removedLast.replacingOccurrences(
+                of: #""starkConnector":"com.starkengine.openwork/v1""#,
+                with: #""starkRefreshID":true,"starkConnector":"com.starkengine.openwork/v1""#)
+            try fixture.write(malformed)
             try rejected(.conflict) { _ = try fixture.installer.install(refresh: true) }
-            try fixture.write(previous)
+            try fixture.write(migrated)
             try check(try fixture.installer.remove())
             try check(try fixture.noTemporaryFiles())
         case "comments":

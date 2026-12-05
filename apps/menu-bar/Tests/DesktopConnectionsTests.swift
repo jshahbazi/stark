@@ -743,6 +743,7 @@ struct DesktopConnectionsTests {
             controller.handle("status", peer: current) { _ in }
             try check(packets.value?.isEmpty == true && !controller.clientActive)
             try check(controller.hasDiscoveredModel(apiID: "fixture/model", contextTokens: 4096))
+            try check(controller.message == "A chat model is running in Stark. Check OpenCode’s model picker for Stark.")
             try check(!controller.hasDiscoveredModel(apiID: "fixture/model", contextTokens: 8192))
             try check(!controller.hasDiscoveredModel(apiID: "fixture/chat", contextTokens: 4096))
             try check(!controller.hasDiscoveredModel(apiID: "fixture/oversized-output", contextTokens: 4096))
@@ -764,6 +765,20 @@ struct DesktopConnectionsTests {
             controller.handle("status", peer: current) { _ in }
             try check(!controller.hasDiscoveredModel(apiID: "fixture/model", contextTokens: 4096))
             try check(controller.pendingEngine == current)
+        }
+
+        try withOpenCode(mock, models: []) { controller, _ in
+            controller.handle("status", peer: current) { _ in }
+            try check(controller.message == "Start a chat model in Stark to show it in OpenCode.")
+        }
+
+        let unknownContext: [[String: Any]] = [[
+            "id": "fixture/unknown-context", "context_capacity_known": false,
+            "max_output_tokens": 4095, "tool_calling": true,
+        ]]
+        try withOpenCode(mock, models: unknownContext) { controller, _ in
+            controller.handle("status", peer: current) { _ in }
+            try check(controller.message == "This model has no declared context limit. Run a model with a known context limit to use it in OpenCode.")
         }
     }
 
@@ -803,6 +818,7 @@ struct DesktopConnectionsTests {
         try check((absentValue["models"] as? [[String: Any]])?.isEmpty == true)
         try check(afterRestart.approved && afterRestart.pendingEngine == nil)
         try check(!afterRestart.hasDiscoveredModel(apiID: "fixture/model", contextTokens: 4096))
+        try check(afterRestart.message == "Start a chat model in Stark to show it in OpenCode.")
 
         models.set([["id": "fixture/model", "context_length": 4096, "context_capacity_known": true,
                      "max_output_tokens": 4095, "tool_calling": true]])
@@ -811,6 +827,7 @@ struct DesktopConnectionsTests {
         guard case .success(let presentValue) = present else { throw CheckFailure() }
         try check((presentValue["models"] as? [[String: Any]])?.first?["id"] as? String == "fixture/model")
         try check(afterRestart.hasDiscoveredModel(apiID: "fixture/model", contextTokens: 4096))
+        try check(afterRestart.message == "A chat model is running in Stark. Check OpenCode’s model picker for Stark.")
         try check(afterRestart.approved && !afterRestart.clientActive && afterRestart.pendingEngine == nil)
 
         var connection: Result<[String: Any], DesktopConnectionError>?

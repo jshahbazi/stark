@@ -1958,6 +1958,22 @@ final class EngineController: ObservableObject {
         if let stoppedModel, resuming { changeMode(stoppedModel.mode) }
         runModel(id: model.id, preservingMode: resuming)
     }
+
+    var openCodeReconnectModel: InstalledModel? {
+        guard canStartModel, let model = startableModel, !model.decisionOnly else { return nil }
+        let resumeMode = stoppedModel?.id == model.id ? stoppedModel?.mode : mode
+        guard resumeMode == .chat else { return nil }
+        return model
+    }
+
+    func connectOpenCode() {
+        let connection = desktopConnections.openCode
+        let target = connection.approved ? openCodeReconnectModel?.id : nil
+        connection.connect { [weak self] in
+            guard let self, let target, self.openCodeReconnectModel?.id == target else { return }
+            self.startModel()
+        }
+    }
     var gpuMemoryFraction: Double? {
         guard let bytes = gpuMemoryBytes, let budget = gpuMemoryBudgetBytes, budget > 0 else { return nil }
         return Double(bytes) / Double(budget)

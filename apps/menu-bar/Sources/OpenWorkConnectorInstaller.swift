@@ -135,27 +135,37 @@ struct OpenWorkConnectorInstaller {
                 if !removing {
                     let node = items[index]
                     let options = node.property("options")!
+                    let previousPackage = node.property("package")!.string!
+                    let previousSocket = options.property("socketPath")!.string!
+                    let previousBase = options.property("expectedBaseURL")!.string!
+                    let endpointChanged = previousSocket != socketPath || previousBase != apiBaseURL
+                    let packageNeedsMigration = previousPackage != package && previousPackage != package + "/"
+                    let legacyRefreshID = options.property("starkRefreshID")
+                    let togglePackageForRefresh = refresh && !endpointChanged && !packageNeedsMigration && legacyRefreshID == nil
+                    let finalPackage: String
+                    if packageNeedsMigration {
+                        finalPackage = package
+                    } else if togglePackageForRefresh {
+                        finalPackage = previousPackage == package ? package + "/" : package
+                    } else {
+                        finalPackage = previousPackage
+                    }
                     // These are our exact, public v1 fields. Refresh stale app
                     // locations/namespaces without touching unrelated JSONC or
                     // requiring an old app/socket to still exist after upgrade.
-                    for (field, replacement) in [(node.property("package")!, package),
+                    for (field, replacement) in [(node.property("package")!, finalPackage),
                                                   (options.property("socketPath")!, socketPath),
                                                   (options.property("expectedBaseURL")!, apiBaseURL)] {
                         if field.string == replacement { continue }
                         let value = try JSONSerialization.data(withJSONObject: replacement, options: [.fragmentsAllowed, .withoutEscapingSlashes])
                         edits.append((field.range, value))
                     }
-                    // OpenCode compares the parsed configuration. Change a public
-                    // plugin option so it reloads this connector even when the
-                    // endpoint and package are already correct.
-                    if refresh {
-                        let value = Data("\"\(UUID().uuidString)\"".utf8)
-                        if let previous = options.property("starkRefreshID") {
-                            edits.append((previous.range, value))
-                        } else {
-                            let start = options.range.lowerBound + 1
-                            edits.append((start..<start, Data("\"starkRefreshID\":".utf8) + value + Data(",".utf8)))
-                        }
+                    // Migrate the formerly persisted refresh token even on an
+                    // ordinary reconnect. Its removal is itself a parsed-config
+                    // change and remains within the atomic config replacement.
+                    if legacyRefreshID != nil,
+                       let removals = options.propertyRemovalEdits("starkRefreshID") {
+                        edits.append(contentsOf: removals.map { ($0, Data()) })
                     }
                 } else {
                     edits.append((items[index].range, Data()))
@@ -414,9 +424,25 @@ private struct ConnectorJSONCNode {
         if case .object(let properties, _) = value { return Set(properties.map(\.key)) == keys }
         return false
     }
+    func propertyRemovalEdits(_ name: String) -> [Range<Int>]? {
+        guard case .object(let properties, let commas) = value,
+              let index = properties.firstIndex(where: { $0.key == name }) else { return nil }
+        let property = properties[index]
+        if index < commas.count {
+            return [property.range, commas[index]..<(commas[index] + 1)]
+        }
+        if index > 0 {
+            return [commas[index - 1]..<(commas[index - 1] + 1), property.range]
+        }
+        return [property.range]
+    }
 }
 
-private struct ConnectorJSONCProperty { let key: String; let node: ConnectorJSONCNode }
+private struct ConnectorJSONCProperty {
+    let key: String
+    let node: ConnectorJSONCNode
+    let range: Range<Int>
+}
 
 /// Bounded JSONC grammar with decoded duplicate-key checks and original byte ranges.
 private struct ConnectorJSONCParser {
@@ -469,12 +495,14 @@ private struct ConnectorJSONCParser {
             var properties: [ConnectorJSONCProperty] = [], commas: [Int] = [], keys: Set<String> = []
             try trivia()
             while offset < bytes.count, bytes[offset] != 125 {
+                let propertyStart = offset
                 let key = try quoted()
                 guard keys.insert(key).inserted else { throw failure() }
                 try trivia()
                 guard offset < bytes.count, bytes[offset] == 58 else { throw failure() }
                 offset += 1
-                properties.append(ConnectorJSONCProperty(key: key, node: try node(depth: depth + 1)))
+                let value = try node(depth: depth + 1)
+                properties.append(ConnectorJSONCProperty(key: key, node: value, range: propertyStart..<value.range.upperBound))
                 try trivia()
                 guard offset < bytes.count else { throw failure() }
                 if bytes[offset] != 44 { break }
