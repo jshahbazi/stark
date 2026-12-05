@@ -83,6 +83,8 @@ struct OpenWorkConnectorInstallerTests {
         case "create":
             try check(try fixture.installer.install())
             let before = try Data(contentsOf: fixture.file)
+            var beforeInfo = stat(), afterInfo = stat()
+            try check(lstat(fixture.file.path, &beforeInfo) == 0)
             let parsed = try JSONSerialization.jsonObject(with: before) as! [String: Any]
             let plugins = parsed["plugins"] as! [[String: Any]]
             try check(plugins.count == 1)
@@ -90,11 +92,38 @@ struct OpenWorkConnectorInstallerTests {
             try check((plugins[0]["options"] as! [String: String])["expectedBaseURL"] == fixture.apiBaseURL)
             try check(!(try fixture.installer.install()))
             try check(try Data(contentsOf: fixture.file) == before)
+            try check(lstat(fixture.file.path, &afterInfo) == 0 && beforeInfo.st_ino == afterInfo.st_ino)
             var info = stat()
             try check(lstat(fixture.file.path, &info) == 0 && info.st_mode & 0o777 == 0o600)
             try check(try fixture.installer.remove())
             try check(!(try fixture.installer.remove()))
             try check(!(try fixture.text()).contains(OpenWorkConnectorInstaller.ownershipMarker))
+            try check(try fixture.noTemporaryFiles())
+        case "refresh-current":
+            let source = """
+            // preserve this file verbatim
+            {"model":"other/provider-model","plugins":["other",],}
+            // preserve trailing comment
+            """
+            try fixture.write(source)
+            try check(try fixture.installer.install())
+            let before = try fixture.text()
+            var previous = before
+            let reloadOption = #""starkRefreshID":"[0-9A-F-]{36}","#
+            for _ in 0..<2 {
+                try check(try fixture.installer.install(refresh: true))
+                let after = try fixture.text()
+                let restored = after.replacingOccurrences(of: reloadOption, with: "", options: .regularExpression)
+                try check(after != previous && restored == before)
+                try check(!(try fixture.installer.install()))
+                try check(try fixture.text() == after)
+                previous = after
+            }
+            try fixture.write(previous.replacingOccurrences(of: reloadOption, with: #""starkRefreshID":true,"#,
+                                                             options: .regularExpression))
+            try rejected(.conflict) { _ = try fixture.installer.install(refresh: true) }
+            try fixture.write(previous)
+            try check(try fixture.installer.remove())
             try check(try fixture.noTemporaryFiles())
         case "comments":
             let source = """

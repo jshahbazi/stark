@@ -145,6 +145,34 @@ struct PiConnectionTests {
         next.refresh()
         require(restored && next.matches(baseURL: baseURL, modelID: "public-model"))
 
+        let transientSuite = suite + ".transient"
+        let transientDefaults = UserDefaults(suiteName: transientSuite)!
+        let savedProfile = root.appendingPathComponent("profile-transient-fixture").path
+        try FileManager.default.createDirectory(atPath: savedProfile, withIntermediateDirectories: true)
+        transientDefaults.set(savedProfile, forKey: "stark.pi.manualProfile.v1")
+        var inspectedSavedProfile = false
+        let transient = PiConnectionController(resources: directory.appendingPathComponent("resources"), root: root,
+            defaults: transientDefaults, tools: tools, runner: { _, args, _, completion in
+                inspectedSavedProfile = inspectedSavedProfile || args.contains("--profile")
+                if args.contains("setup") {
+                    completion(["ok": true, "profile": profile, "modelId": "public-model", "baseUrl": baseURL,
+                                "commandLineConfigured": true])
+                } else if args.contains(savedProfile) {
+                    completion(["ok": false, "code": "setup_failed"])
+                } else {
+                    completion(["ok": true, "version": "1.5.2"])
+                }
+            })
+        defer { transientDefaults.removePersistentDomain(forName: transientSuite) }
+        require(transient.hasSavedProfile)
+        transient.refresh()
+        require(inspectedSavedProfile)
+        require(transientDefaults.string(forKey: "stark.pi.manualProfile.v1") == savedProfile)
+        require(transient.installed && transient.profile == nil)
+        transient.setup(baseURL: baseURL, modelID: "public-model", key: key,
+                        keychainService: "com.starkengine.menubar.local-api.fixture")
+        require(transient.profile == profile && transient.hasSavedProfile)
+
         var failed = false
         let refused = PiConnectionController(resources: directory.appendingPathComponent("resources"), root: root,
             defaults: UserDefaults(suiteName: suite + ".refused")!, tools: tools, runner: { _, args, _, completion in

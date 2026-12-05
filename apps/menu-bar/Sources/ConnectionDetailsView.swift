@@ -392,6 +392,146 @@ private struct PiConnectionView: View {
     }
 }
 
+enum QuickReconnectClient: String, Identifiable {
+    case openWork = "OpenWork", openCode = "OpenCode Desktop", pi = "Pi"
+    var id: String { rawValue }
+    func canReconnect(apiAvailable: Bool, piReady: Bool, busy: Bool, awaitingApproval: Bool) -> Bool {
+        guard apiAvailable, !busy else { return false }
+        if self == .pi && !piReady { return false }
+        if self == .openCode && awaitingApproval { return false }
+        return true
+    }
+}
+
+struct QuickReconnectDetailsView: View {
+    let pendingApproval: Bool
+    let actionBusy: Bool
+    let detail: String
+    let allow: () -> Void
+    let deny: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if pendingApproval {
+                Text("Allow OpenCode’s new background engine?").font(.caption)
+                HStack(spacing: 8) {
+                    Button("Allow", action: allow).accessibilityLabel("Allow OpenCode’s verified new engine")
+                    Button("Deny", action: deny).accessibilityLabel("Deny OpenCode’s verified new engine")
+                }
+                .disabled(actionBusy)
+            }
+            if !detail.isEmpty {
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true).accessibilityElement(children: .combine)
+            }
+        }
+    }
+}
+
+struct QuickReconnectView: View {
+    @ObservedObject var engine: EngineController
+    @ObservedObject private var openWork: OpenWorkConnectionController
+    @ObservedObject private var openCode: OpenCodeConnectionController
+    @ObservedObject private var pi: PiConnectionController
+    let connectTitle: String
+    let connectDisabled: Bool
+    let changed: () -> Void
+    let connectToApps: () -> Void
+    @State private var lastActionClient: QuickReconnectClient?
+
+    init(engine: EngineController, connectTitle: String = "Connect to...", connectDisabled: Bool = false,
+         changed: @escaping () -> Void = {}, connectToApps: @escaping () -> Void) {
+        self.engine = engine
+        self.connectTitle = connectTitle
+        self.connectDisabled = connectDisabled
+        self.changed = changed
+        self.connectToApps = connectToApps
+        _openWork = ObservedObject(wrappedValue: engine.desktopConnections.openWork)
+        _openCode = ObservedObject(wrappedValue: engine.desktopConnections.openCode)
+        _pi = ObservedObject(wrappedValue: engine.piConnection)
+    }
+    private var configured: [QuickReconnectClient] {
+        var clients: [QuickReconnectClient] = []
+        if openWork.approved { clients.append(.openWork) }
+        if openCode.approved { clients.append(.openCode) }
+        if pi.hasSavedProfile { clients.append(.pi) }
+        return clients
+    }
+    private var runningModelID: String {
+        guard !engine.decisionModel, !["idle", "error", "loading", "stopping"].contains(engine.state),
+              let model = engine.activeModel, !model.decisionOnly else { return "" }
+        return model.apiID
+    }
+    private var lastActionDetail: String {
+        guard let client = lastActionClient, configured.contains(client) else {
+            return pi.hasSavedProfile && pi.profile == nil ? pi.message : ""
+        }
+        switch client {
+        case .openCode: return openCode.message
+        case .openWork: return openWork.message
+        case .pi: return pi.message
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Button(connectTitle, action: connectToApps).disabled(connectDisabled)
+                if configured.count > 1 {
+                    Menu("Reconnect") {
+                        ForEach(configured) { client in
+                            Button(client.rawValue) { reconnect(client) }
+                                .disabled(!canReconnect(client))
+                        }
+                    }
+                    .disabled(!configured.contains(where: canReconnect))
+                    .accessibilityLabel("Reconnect a connected app")
+                } else {
+                    let client = configured.first
+                    Button("Reconnect") { if let client { reconnect(client) } }
+                        .disabled(client.map(canReconnect) != true)
+                        .accessibilityLabel(client.map { "Reconnect \($0.rawValue)" } ?? "Reconnect")
+                        .help(client.map { "Reconnect \($0.rawValue)" } ?? "Connect an app in Connections first.")
+                }
+            }
+            QuickReconnectDetailsView(
+                pendingApproval: openCode.pendingEngine != nil,
+                actionBusy: openCode.busy,
+                detail: lastActionDetail,
+                allow: { lastActionClient = .openCode; openCode.allow() },
+                deny: { lastActionClient = .openCode; openCode.deny() }
+            )
+        }
+        .onAppear { if pi.hasSavedProfile { pi.refresh() } }
+        .onChange(of: lastActionDetail) { changed() }
+        .onChange(of: openCode.pendingEngine != nil) { changed() }
+    }
+
+    private func reconnect(_ client: QuickReconnectClient) {
+        lastActionClient = client
+        switch client {
+        case .openWork: openWork.connect()
+        case .openCode: openCode.connect()
+        case .pi: pi.setup(baseURL: engine.apiBaseURL, modelID: runningModelID, key: engine.apiKey,
+                             keychainService: APICredentialStore.applicationService)
+        }
+    }
+
+    private func isBusy(_ client: QuickReconnectClient) -> Bool {
+        switch client {
+        case .openWork: openWork.busy || openWork.opening || openWork.beginnerPreparing
+        case .openCode: openCode.busy || openCode.opening
+        case .pi: pi.busy
+        }
+    }
+
+    private func canReconnect(_ client: QuickReconnectClient) -> Bool {
+        let piReady = pi.installed && !engine.apiKey.isEmpty && !runningModelID.isEmpty && engine.supportsTools
+        return client.canReconnect(apiAvailable: !engine.apiBaseURL.isEmpty, piReady: piReady,
+                                   busy: isBusy(client), awaitingApproval: openCode.pendingEngine != nil)
+    }
+}
+
 private struct ManagedAppConnectionRow: View {
     let name: String
     let symbol: String
@@ -431,6 +571,8 @@ private struct ManagedAppConnectionRow: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(busy || !canOpen || needsApproval)
                         .accessibilityLabel("Open \(name) with the running Stark model")
+                    Button("Reconnect", action: connect).disabled(busy || needsApproval)
+                        .accessibilityLabel("Reconnect \(name)")
                     Button("Manage", systemImage: expanded ? "chevron.up" : "chevron.down") { expanded.toggle() }
                         .disabled(busy).accessibilityLabel("Manage \(name) connection").accessibilityValue(expanded ? "Expanded" : "Collapsed")
                 } else {
@@ -442,10 +584,7 @@ private struct ManagedAppConnectionRow: View {
             }
             if approved && expanded && !disconnectPending {
                 Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 12) {
-                    Button("Reconnect", action: connect).disabled(busy).accessibilityLabel("Reconnect \(name)")
-                    Button("Disconnect", role: .destructive, action: disconnect).disabled(busy).accessibilityLabel("Disconnect \(name)")
-                }
+                Button("Disconnect", role: .destructive, action: disconnect).disabled(busy).accessibilityLabel("Disconnect \(name)")
             }
         }.padding(16).onChange(of: approved) { _, allowed in expanded = allowed }
     }

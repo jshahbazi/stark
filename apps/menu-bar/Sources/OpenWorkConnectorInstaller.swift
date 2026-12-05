@@ -49,16 +49,16 @@ struct OpenWorkConnectorInstaller {
         self.beforeCommit = beforeCommit
     }
 
-    @discardableResult func install(selectingModelID: String? = nil) throws -> Bool {
-        try update(removing: false, selectingModelID: selectingModelID)
+    @discardableResult func install(selectingModelID: String? = nil, refresh: Bool = false) throws -> Bool {
+        try update(removing: false, selectingModelID: selectingModelID, refresh: refresh)
     }
-    @discardableResult func remove() throws -> Bool { try update(removing: true, selectingModelID: nil) }
+    @discardableResult func remove() throws -> Bool { try update(removing: true, selectingModelID: nil, refresh: false) }
 
     private var package: String {
         connectorDirectory.standardizedFileURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     }
 
-    private func update(removing: Bool, selectingModelID: String?) throws -> Bool {
+    private func update(removing: Bool, selectingModelID: String?, refresh: Bool) throws -> Bool {
         guard configDirectory.isFileURL, connectorDirectory.isFileURL,
               [nil, ""].contains(configDirectory.host), [nil, ""].contains(connectorDirectory.host),
               connectorDirectory.query == nil, connectorDirectory.fragment == nil,
@@ -120,7 +120,7 @@ struct OpenWorkConnectorInstaller {
                           Self.localPackageURL(previousPackage) != nil,
                           samePackage || Self.bundledStarkConnector(previousPackage),
                           item.exactKeys(["package", "options"]),
-                          let options = item.property("options"), options.exactKeys(["socketPath", "starkConnector", "expectedBaseURL"]),
+                          let options = item.property("options"), Self.validOwnedOptions(options),
                           let previousSocket = options.property("socketPath")?.string,
                           previousSocket == socketPath || Self.starkBrokerSocket(previousSocket),
                           let expectedBase = options.property("expectedBaseURL")?.string,
@@ -144,6 +144,18 @@ struct OpenWorkConnectorInstaller {
                         if field.string == replacement { continue }
                         let value = try JSONSerialization.data(withJSONObject: replacement, options: [.fragmentsAllowed, .withoutEscapingSlashes])
                         edits.append((field.range, value))
+                    }
+                    // OpenCode compares the parsed configuration. Change a public
+                    // plugin option so it reloads this connector even when the
+                    // endpoint and package are already correct.
+                    if refresh {
+                        let value = Data("\"\(UUID().uuidString)\"".utf8)
+                        if let previous = options.property("starkRefreshID") {
+                            edits.append((previous.range, value))
+                        } else {
+                            let start = options.range.lowerBound + 1
+                            edits.append((start..<start, Data("\"starkRefreshID\":".utf8) + value + Data(",".utf8)))
+                        }
                     }
                 } else {
                     edits.append((items[index].range, Data()))
@@ -282,6 +294,13 @@ struct OpenWorkConnectorInstaller {
                 throw OpenWorkConnectorInstallError.unsafePath
             }
         }
+    }
+
+    private static func validOwnedOptions(_ options: ConnectorJSONCNode) -> Bool {
+        let keys: Set<String> = ["socketPath", "starkConnector", "expectedBaseURL"]
+        guard let refreshID = options.property("starkRefreshID") else { return options.exactKeys(keys) }
+        guard let id = refreshID.string, UUID(uuidString: id) != nil else { return false }
+        return options.exactKeys(keys.union(["starkRefreshID"]))
     }
 
     private static func normalizePackage(_ value: String) -> String {

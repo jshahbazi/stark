@@ -69,6 +69,7 @@ final class PiConnectionController: ObservableObject {
 
     var workingFolderLabel: String { workingFolder?.lastPathComponent ?? "Stark workspace (automatic)" }
     var availableTerminals: [PiTerminal] { PiTerminal.allCases.filter { $0.applicationURL != nil } }
+    var hasSavedProfile: Bool { defaults.string(forKey: Self.profilePreference) != nil }
 
     func matches(baseURL: String, modelID: String) -> Bool {
         profile != nil && configuredBaseURL == baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/")) &&
@@ -96,12 +97,27 @@ final class PiConnectionController: ObservableObject {
             } else {
                 self.installed = false
                 self.message = Self.failure(result)
-                // A missing/changed old profile must not prevent repairing setup.
-                if arguments.contains("--profile") {
+                // Only a positively identified stale profile is discarded. A
+                // transient helper or filesystem failure must not erase the
+                // saved pointer that a later inspection can recover.
+                if arguments.contains("--profile"), Self.isStaleProfile(result) {
                     self.profile = nil
                     self.defaults.removeObject(forKey: Self.profilePreference)
                     self.refreshed = false
                     self.refresh()
+                } else if arguments.contains("--profile"), let tools = self.tools {
+                    // Verify the app installation separately. A broken saved
+                    // profile must not block the user from running setup again.
+                    self.profile = nil
+                    self.perform(["--action", "inspect", "--pi", tools.pi.path]) { verification in
+                        if verification["ok"] as? Bool == true {
+                            self.installed = true
+                            self.message = "Saved Pi setup could not be verified. Review Pi setup to repair it."
+                        } else {
+                            self.installed = false
+                            self.message = Self.failure(verification)
+                        }
+                    }
                 }
             }
         }
@@ -317,6 +333,10 @@ final class PiConnectionController: ObservableObject {
         case "helper_timeout": return "Pi setup took too long. Check Stark and Pi, then try again."
         default: return "Pi setup could not finish. Check that the model and local API are running, then try again."
         }
+    }
+
+    private static func isStaleProfile(_ result: [String: Any]) -> Bool {
+        ["setup_changed", "invalid_setup"].contains(result["code"] as? String ?? "")
     }
 
     private static func openTerminal(_ command: URL, at terminal: URL,
