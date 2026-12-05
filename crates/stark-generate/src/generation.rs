@@ -117,6 +117,8 @@ enum Request {
         text: String,
         #[serde(default)]
         add_special_tokens: bool,
+        #[serde(default)]
+        admission_details: bool,
     },
     Decode {
         token_ids: Vec<u32>,
@@ -126,6 +128,8 @@ enum Request {
     PlanGeneration {
         input_tokens: u32,
         context_tokens: u32,
+        #[serde(default)]
+        admission_details: bool,
         #[serde(default, deserialize_with = "present_value")]
         input_token_ids: Option<Vec<u32>>,
         #[serde(default, deserialize_with = "present_value")]
@@ -144,6 +148,8 @@ enum Request {
         input_token_ids: Option<Vec<u32>>,
         context_tokens: u32,
         max_new_tokens: u32,
+        #[serde(default)]
+        admission_details: bool,
         #[serde(default)]
         seed: u64,
         #[serde(default)]
@@ -1088,7 +1094,7 @@ impl<B: GenerationBackend> GenerationWorker<B> {
             return Err("invalid_generation_request");
         }
         if options.max_new_tokens as usize > self.budget.input_bytes / std::mem::size_of::<u32>() {
-            return Err("resource_budget_exceeded");
+            return Err("output_token_storage_limit");
         }
         if options
             .thinking_budget_tokens
@@ -1185,7 +1191,7 @@ impl<B: GenerationBackend> GenerationWorker<B> {
                         .checked_add(text.len())
                         .is_none_or(|size| size > output_byte_budget.saturating_sub(reserved_ids))
                     {
-                        return Err("resource_budget_exceeded");
+                        return Err("output_content_limit");
                     }
                     if stream {
                         write_reply(&mut **output.borrow_mut(), &json!({"event":"delta","text":text}))?;
@@ -1227,14 +1233,14 @@ impl<B: GenerationBackend> GenerationWorker<B> {
             None => self.backend.decode(&generated.generated_token_ids, false)?,
         };
         if text.len() > self.budget.input_bytes {
-            return Err("resource_budget_exceeded");
+            return Err("output_content_limit");
         }
         if text
             .len()
             .checked_add(generated.generated_token_ids.len() * std::mem::size_of::<u32>())
             .is_none_or(|size| size > self.budget.input_bytes)
         {
-            return Err("resource_budget_exceeded");
+            return Err("output_content_limit");
         }
         if stream {
             let suffix = text.strip_prefix(&emitted).ok_or("decoding_failed")?;
@@ -1307,7 +1313,7 @@ impl<B: GenerationBackend> GenerationWorker<B> {
     ) -> Result<Vec<u32>, &'static str> {
         let ids = self.backend.tokenize(text, special)?;
         if ids.len() > self.budget.input_bytes / std::mem::size_of::<u32>() {
-            return Err("resource_budget_exceeded");
+            return Err("input_token_storage_limit");
         }
         if !valid_ids(&ids, self.backend.vocab_size()) {
             return Err("invalid_tokenization_output");
@@ -1324,9 +1330,10 @@ impl<B: GenerationBackend> GenerationWorker<B> {
             Request::Tokenize {
                 text,
                 add_special_tokens,
+                ..
             } => {
                 if text.len() > self.budget.input_bytes {
-                    return Err("resource_budget_exceeded");
+                    return Err("input_content_limit");
                 }
                 let ids = self.tokenize(&text, add_special_tokens)?;
                 Ok(json!({"token_ids":ids,"token_count":ids.len()}))
@@ -1350,6 +1357,7 @@ impl<B: GenerationBackend> GenerationWorker<B> {
             Request::PlanGeneration {
                 input_tokens,
                 context_tokens,
+                admission_details,
                 input_token_ids,
                 cache_scope,
                 mtp,
@@ -1364,6 +1372,9 @@ impl<B: GenerationBackend> GenerationWorker<B> {
                     .saturating_add(token_limit)
                     .min(context_tokens)
                     .min(self.backend.context_capacity().limit().unwrap_or(u32::MAX));
+                if admission_details && input_tokens > token_limit {
+                    return Err("input_token_storage_limit");
+                }
                 if input_tokens == 0 || input_tokens > token_limit || maximum <= input_tokens {
                     return Err("invalid_generation_request");
                 }
@@ -1409,9 +1420,9 @@ impl<B: GenerationBackend> GenerationWorker<B> {
                         },
                         memory_budget,
                     )?
-                    .ok_or("resource_budget_exceeded")?;
+                    .ok_or("inference_memory_limit")?;
                 if capacity <= input_tokens || capacity > maximum {
-                    return Err("resource_budget_exceeded");
+                    return Err("inference_memory_estimate_unavailable");
                 }
                 Ok(json!({"context_tokens":capacity,
                     "max_new_tokens":capacity - input_tokens,
@@ -1436,6 +1447,7 @@ impl<B: GenerationBackend> GenerationWorker<B> {
                 stop,
                 request_id,
                 cache_scope,
+                ..
             } => {
                 let cache_scope = self.resolve_cache_scope(cache_scope)?;
                 let admission = TextBatchAdmission {
@@ -1463,13 +1475,13 @@ impl<B: GenerationBackend> GenerationWorker<B> {
                 let input = match (rendered_prompt, input_token_ids) {
                     (Some(prompt), None) => {
                         if prompt.len() > self.budget.input_bytes {
-                            return Err("resource_budget_exceeded");
+                            return Err("input_content_limit");
                         }
                         self.tokenize(&prompt, false)?
                     },
                     (None, Some(ids)) => {
                         if ids.len() > self.budget.input_bytes / std::mem::size_of::<u32>() {
-                            return Err("resource_budget_exceeded");
+                            return Err("input_token_storage_limit");
                         }
                         ids
                     },
@@ -1662,6 +1674,7 @@ impl<B: GenerationBackend> GenerationWorker<B> {
         output: &mut impl Write,
     ) -> Result<(), &'static str> {
         let request = stark_resource_budget::check_json_structure(bytes, self.budget)
+            .map_err(|_| "request_structure_limit")
             .and_then(|()| serde_json::from_slice::<Request>(bytes).map_err(|_| "invalid_request"));
         if !matches!(&request, Ok(Request::GenerateImage { .. } | Request::DiscardImage { .. })) {
             self.prepared = None;
@@ -1677,6 +1690,19 @@ impl<B: GenerationBackend> GenerationWorker<B> {
             self.backend.clear_prefix_cache();
         }
         let generate = matches!(&request, Ok(Request::Generate { .. }));
+        let admission_details = matches!(
+            &request,
+            Ok(Request::Generate {
+                admission_details: true,
+                ..
+            } | Request::PlanGeneration {
+                admission_details: true,
+                ..
+            } | Request::Tokenize {
+                admission_details: true,
+                ..
+            })
+        );
         if matches!(
             &request,
             Ok(Request::Generate { .. }
@@ -1710,6 +1736,25 @@ impl<B: GenerationBackend> GenerationWorker<B> {
                 if code == "protocol_write_failed" {
                     return Err(code);
                 }
+                // The structure guard runs before deserialization, so keep
+                // the legacy error and add the specific rejection reason.
+                if code == "request_structure_limit" {
+                    return write_reply(output, &json!({"error":"resource_budget_exceeded","budget_reason":code}));
+                }
+                let code = match (code, admission_details) {
+                    (
+                        "inference_memory_busy"
+                        | "inference_memory_limit"
+                        | "inference_memory_estimate_unavailable"
+                        | "inference_slot_memory_limit"
+                        | "input_content_limit"
+                        | "input_token_storage_limit"
+                        | "output_token_storage_limit"
+                        | "output_content_limit",
+                        false,
+                    ) => "resource_budget_exceeded",
+                    (code, _) => code,
+                };
                 write_reply(output, &json!({"error":code}))?;
                 if matches!(
                     code,
@@ -1800,6 +1845,7 @@ pub(crate) fn run_lines<B: GenerationBackend>(
         "max_new_tokens":worker.backend.context_capacity().limit().unwrap_or(u32::MAX).saturating_sub(1)
             .min((worker.budget.input_bytes / std::mem::size_of::<u32>()).min(u32::MAX as usize) as u32),
         "max_request_bytes":worker.budget.wire_bytes,"request_budget_bytes":worker.budget.input_bytes,
+        "admission_details":true,
         "eos_token_ids":worker.backend.eos_token_ids(),
         "sampling_modes":["greedy","stochastic"],"streaming":"text-delta-v1",
         "generation_progress":"token-counts-v1",
@@ -3758,6 +3804,41 @@ mod tests {
         let reply = post(&mut worker, request);
         assert_eq!(reply["error"], "resource_budget_exceeded");
         assert_eq!(worker.backend.generation_calls, 1);
+    }
+
+    #[test]
+    fn admission_details_distinguish_permanent_limits_and_retryable_reservations() {
+        let mut worker = worker();
+        assert_eq!(readiness(&mut worker)["admission_details"], true);
+
+        worker.backend.tokens = vec![Err("inference_memory_busy")];
+        let mut request = standard();
+        assert_eq!(post(&mut worker, request.clone())["error"], "resource_budget_exceeded");
+        request["admission_details"] = json!(true);
+        assert_eq!(post(&mut worker, request.clone())["error"], "inference_memory_busy");
+        worker.backend.tokens = vec![Ok(3), Ok(1)];
+        assert_eq!(post(&mut worker, request.clone())["output_tokens"], 1);
+
+        worker.budget.input_bytes = 4;
+        assert_eq!(post(&mut worker, request.clone())["error"], "output_token_storage_limit");
+        request["max_new_tokens"] = json!(1);
+        assert_eq!(post(&mut worker, request)["error"], "output_content_limit");
+        assert_eq!(
+            post(&mut worker, json!({"operation":"tokenize","text":"12345","admission_details":true}))["error"],
+            "input_content_limit"
+        );
+
+        worker.backend.max_context = None;
+        worker.backend.planning_allowed = false;
+        let plan = json!({"operation":"plan_generation","input_tokens":1,"context_tokens":8,"admission_details":true});
+        assert_eq!(post(&mut worker, plan)["error"], "inference_memory_limit");
+
+        let mut output = Vec::new();
+        worker.process_line(&[b'['; 65], &mut output).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output).unwrap(),
+            json!({"error":"resource_budget_exceeded","budget_reason":"request_structure_limit"})
+        );
     }
 
     #[test]

@@ -3,7 +3,9 @@
 import io
 import json
 import sys
+import threading
 from argparse import Namespace
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -12,6 +14,7 @@ from stark_convert.chat import (
     ChatBatchUnavailable,
     ChatCancelled,
     ChatError,
+    ChatMemoryBusy,
     ChatRequestTooLarge,
     Worker,
     load_template,
@@ -620,8 +623,9 @@ def test_request_limit_is_checked_before_write(tmp_path, monkeypatch):
     monkeypatch.setattr(chat, "WIRE_BYTES", 128)
     worker = Worker(sys.executable, tmp_path, 2)
     try:
-        with pytest.raises(ChatRequestTooLarge, match="request limit"):
+        with pytest.raises(ChatRequestTooLarge) as refused:
             worker.request({"text": "x" * 256})
+        assert refused.value.code == "worker_frame_too_large"
     finally:
         worker.close()
 
@@ -674,6 +678,89 @@ def test_worker_resource_budget_reply_is_recoverable(error):
     worker.read = lambda: {"error": error}
     with pytest.raises(ChatRequestTooLarge):
         worker.request({"text": "short request"})
+
+
+@pytest.mark.parametrize(("supported", "enabled"), [(False, True), (True, False), (True, True)])
+def test_worker_only_negotiates_admission_details_for_text_requests(tmp_path, supported, enabled):
+    executable = tmp_path / "admission worker"
+    executable.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        f"print(json.dumps({{'ready': True, 'admission_details': {supported}}}), flush=True)\n"
+        "for line in sys.stdin:\n"
+        "    request = json.loads(line)\n"
+        "    print(json.dumps({'detailed': 'admission_details' in request}), flush=True)\n"
+    )
+    executable.chmod(0o755)
+    worker = Worker(executable, tmp_path, 2)
+    worker.use_admission_details = enabled
+    try:
+        worker.read()
+        for operation in ("generate", "plan_generation", "tokenize"):
+            assert worker.request({"operation": operation}) == {"detailed": supported and enabled}
+        assert worker.request({"operation": "generate_image"}) == {"detailed": False}
+    finally:
+        worker.close()
+
+
+@pytest.mark.parametrize("operation", ["generate", "plan_generation", "tokenize"])
+@pytest.mark.parametrize("cancel_at_terminal", [False, True])
+def test_worker_memory_busy_consumes_reply_and_respects_cancellation(operation, cancel_at_terminal):
+    worker = Worker.__new__(Worker)
+    worker._init_protocol(2)
+    worker.process = SimpleNamespace(stdin=io.BytesIO())
+    worker.use_admission_details = worker.admission_details = True
+    cancelled = threading.Event()
+
+    def fail_admission(*_):
+        if cancel_at_terminal:
+            cancelled.set()
+        return {"error": "inference_memory_busy"}
+
+    worker.read = fail_admission
+    with pytest.raises(ChatCancelled if cancel_at_terminal else ChatMemoryBusy):
+        worker.request({"operation": operation}, cancelled=cancelled)
+    worker.read = lambda: {"text": "ok"}
+    assert worker.request({"operation": operation}) == {"text": "ok"}
+
+
+@pytest.mark.parametrize(
+    ("error", "reason", "expected"),
+    [
+        ("inference_memory_limit", None, "inference_memory_limit"),
+        ("inference_memory_estimate_unavailable", None, "inference_memory_estimate_unavailable"),
+        ("inference_slot_memory_limit", None, "inference_slot_memory_limit"),
+        ("input_content_limit", None, "input_content_limit"),
+        ("input_token_storage_limit", None, "input_token_storage_limit"),
+        ("output_token_storage_limit", None, "output_token_storage_limit"),
+        ("output_content_limit", None, "output_content_limit"),
+        ("request_too_large", None, "worker_frame_too_large"),
+        ("resource_budget_exceeded", None, "request_too_large"),
+        ("resource_budget_exceeded", "request_structure_limit", "request_structure_limit"),
+        ("resource_budget_exceeded", "private worker detail", "request_too_large"),
+    ],
+)
+def test_worker_reports_specific_non_retryable_limits(error, reason, expected):
+    worker = Worker.__new__(Worker)
+    worker._init_protocol(2)
+    worker.process = SimpleNamespace(stdin=io.BytesIO())
+    worker.use_admission_details = worker.admission_details = True
+    worker.read = lambda: {"error": error, "budget_reason": reason, "message": "private worker detail"}
+    with pytest.raises(ChatRequestTooLarge) as caught:
+        worker.request({"operation": "generate"})
+    assert caught.value.code == expected
+    assert "private worker detail" not in str(caught.value)
+
+
+def test_worker_never_retries_memory_busy_after_stream_text():
+    worker = Worker.__new__(Worker)
+    worker._init_protocol(2)
+    worker.process = SimpleNamespace(stdin=io.BytesIO())
+    worker.use_admission_details = worker.admission_details = True
+    frames = iter([{"event": "delta", "text": "synthetic output"}, {"error": "inference_memory_busy"}])
+    worker.read = lambda: next(frames)
+    with pytest.raises(ChatError, match="Invalid worker stream"):
+        worker.request({"operation": "generate", "stream": True}, on_delta=lambda _: None)
 
 
 @pytest.mark.parametrize("cancel_at_terminal", [False, True])

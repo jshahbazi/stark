@@ -651,6 +651,133 @@ def test_finite_auto_memory_rejection_keeps_worker_for_explicit_retry(desktop, m
     assert desktop.job is None
 
 
+def test_solo_inference_memory_refusal_preserves_worker_error(desktop, model, monkeypatch):
+    from stark_convert.chat import ChatRequestTooLarge
+    from stark_convert.local_api import APIError
+
+    running(desktop, model)
+    worker = desktop.worker
+    attempts = []
+    message = "The request exceeds available inference memory. Shorten the input or request less output."
+
+    def infer(*args, **kwargs):
+        attempts.append(kwargs)
+        raise ChatRequestTooLarge(message, code="inference_memory_limit")
+
+    monkeypatch.setattr(desktop, "infer", infer)
+    with pytest.raises(APIError) as refused:
+        desktop.api_complete({"messages": [{"role": "user", "content": "synthetic request"}]})
+
+    assert (refused.value.status, refused.value.code, refused.value.message) == (
+        400,
+        "inference_memory_limit",
+        message,
+    )
+    assert len(attempts) == 1
+    assert desktop.worker is worker and worker.process.poll() is None
+    assert desktop.job is None and desktop.api_queue == []
+
+
+@pytest.mark.parametrize("outcome", ["complete", "memory_limit", "cancelled"])
+def test_busy_inference_waits_for_peer_to_finish(desktop, model, monkeypatch, outcome):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    from stark_convert.chat import ChatMemoryBusy, ChatRequestTooLarge
+    from stark_convert.local_api import APIError
+
+    running(desktop, model)
+    primary = desktop.worker
+    auxiliary = SimpleNamespace(
+        context_limit=desktop.api_context, max_new_tokens=desktop.api_maximum, close=lambda: None
+    )
+    peer_started = threading.Event()
+    release_peer = threading.Event()
+    waiting_for_peer = threading.Event()
+    control = threading.Event()
+    attempts = []
+    delivered = []
+
+    wait = desktop.api_condition.wait
+
+    def observe_wait(seconds):
+        if control.waiting_for_worker:
+            waiting_for_peer.set()
+        return wait(seconds)
+
+    def infer(messages, maximum, *, lane, on_delta, **options):
+        if messages[-1]["content"] == "peer":
+            peer_started.set()
+            assert release_peer.wait(5)
+            return {"text": "peer reply", "input_tokens": 1, "output_tokens": 1, "finish_reason": "eos"}
+        attempts.append(lane)
+        if lane is auxiliary:
+            raise ChatMemoryBusy()
+        if outcome == "memory_limit":
+            raise ChatRequestTooLarge("Solo inference memory limit reached.", code="inference_memory_limit")
+        on_delta("synthetic completion")
+        return {"text": "synthetic completion", "input_tokens": 3, "output_tokens": 2, "finish_reason": "eos"}
+
+    monkeypatch.setattr(desktop.api_condition, "wait", observe_wait)
+    monkeypatch.setattr(primary, "generation_lanes", (auxiliary,))
+    monkeypatch.setattr(desktop, "infer", infer)
+
+    def slot_activity():
+        return [
+            (event["slot"], event["active"], event["id"])
+            for event in events(desktop)
+            if event["event"] == "generation_slot"
+        ]
+
+    def complete(text, on_delta=None, cancelled=None):
+        return desktop.api_complete({"messages": [{"role": "user", "content": text}]}, on_delta, cancelled)
+
+    with ThreadPoolExecutor(max_workers=2) as clients:
+        peer = clients.submit(complete, "peer")
+        try:
+            assert peer_started.wait(2)
+            completion = clients.submit(complete, "retry", delivered.append, control)
+            assert waiting_for_peer.wait(2)
+            with desktop.lock:
+                assert len(desktop.api_queue) == 1
+                assert not desktop.api_auxiliary_jobs
+                assert attempts == [auxiliary] and delivered == []
+                slots = slot_activity()
+                assert [(slot, active) for slot, active, _ in slots] == [(1, True), (2, True), (2, False)]
+                peer_id, attempt_id, release_id = (request_id for _, _, request_id in slots)
+                assert attempt_id == release_id and attempt_id != peer_id
+            if outcome == "cancelled":
+                control.set()
+                with pytest.raises(APIError) as cancelled:
+                    completion.result(timeout=2)
+                assert cancelled.value.code == "request_cancelled"
+                assert attempts == [auxiliary] and delivered == []
+        finally:
+            release_peer.set()
+        peer.result(timeout=2)
+        if outcome == "memory_limit":
+            with pytest.raises(APIError) as refused:
+                completion.result(timeout=2)
+            assert (refused.value.status, refused.value.code) == (400, "inference_memory_limit")
+            assert refused.value.message == "Solo inference memory limit reached."
+            assert delivered == []
+        elif outcome == "complete":
+            response = completion.result(timeout=2)
+            assert response["choices"][0]["message"]["content"] == "synthetic completion"
+            assert delivered == ["synthetic completion"]
+    activity = slot_activity()
+    expected = [*slots, (1, False, peer_id)]
+    if outcome != "cancelled":
+        assert attempts == [auxiliary, primary]
+        retry_id = activity[-1][2]
+        assert retry_id not in {peer_id, attempt_id}
+        expected += [(1, True, retry_id), (1, False, retry_id)]
+    assert activity == expected
+    assert desktop.worker is primary and primary.process.poll() is None
+    assert desktop.job is None and desktop.api_queue == []
+
+
 def test_legacy_finite_auto_keeps_remaining_context_behavior(desktop, model):
     running(desktop, model)
     worker = desktop.worker
@@ -1974,7 +2101,7 @@ def test_http_worker_request_overflow_preserves_model_and_allows_retry(desktop, 
         with pytest.raises(HTTPError) as error:
             urlopen(Request(details["base_url"] + "/chat/completions", data=body, headers=headers), timeout=5)
         assert error.value.code == 400
-        assert json.loads(error.value.read())["error"]["code"] == "request_too_large"
+        assert json.loads(error.value.read())["error"]["code"] == "worker_frame_too_large"
         assert desktop.worker is worker and worker.process.poll() is None
         assert desktop.messages == history
         assert desktop.job is None and desktop.api_queue == []
@@ -2004,7 +2131,7 @@ def test_oversized_desktop_turn_preserves_model_and_allows_retry(desktop, model,
     finish(desktop)
     assert desktop.worker is worker and worker.process.poll() is None
     assert desktop.messages == history and desktop.job is None
-    assert any(e["event"] == "error" and "request limit" in e["message"] for e in events(desktop))
+    assert any(e["event"] == "error" and "encoded frame byte limit" in e["message"] for e in events(desktop))
     desktop.dispatch({"command": "generate", "text": "small fixture"})
     finish(desktop)
     assert desktop.worker is worker and worker.process.poll() is None
