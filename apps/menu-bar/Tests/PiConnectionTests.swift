@@ -37,7 +37,9 @@ struct PiConnectionTests {
         var calls = 0
         var keychainChecks = 0
         var launchArguments: [String] = []
-        var deferred: PiConnectionController.Completion?
+        var deferredSetup: [PiConnectionController.Completion] = []
+        var deferKeychain = false
+        var deferredKeychain: ((Bool) -> Void)?
         let controller = PiConnectionController(resources: directory.appendingPathComponent("resources"), root: root,
             defaults: defaults, tools: tools, runner: { node, args, environment, completion in
                 calls += 1
@@ -53,7 +55,7 @@ struct PiConnectionTests {
                     require(args.contains(baseURL) && args.contains("public-model"))
                     require(args.contains("--default-agent-directory") && args.contains(NSHomeDirectory() + "/.pi/agent"))
                     require(args.contains("--keychain-service") && args.contains("com.starkengine.menubar.local-api.fixture"))
-                    deferred = completion
+                    deferredSetup.append(completion)
                 } else if args.contains("prepare-launch") {
                     launchArguments = args
                     require(environment["STARK_API_KEY"] == nil)
@@ -66,7 +68,8 @@ struct PiConnectionTests {
             }, keychainVerifier: { service, completion in
                 keychainChecks += 1
                 require(service == "com.starkengine.menubar.local-api.fixture")
-                completion(true)
+                if deferKeychain { deferredKeychain = completion }
+                else { completion(true) }
             })
         controller.refresh()
         require(controller.installed && !controller.busy && calls == 1)
@@ -83,10 +86,64 @@ struct PiConnectionTests {
         require(controller.busy && calls == 2)
         controller.setup(baseURL: baseURL, modelID: "public-model", key: key)
         require(calls == 2) // The actual caller refuses overlapping installations.
-        deferred?(["ok": true, "profile": profile, "modelId": "public-model", "baseUrl": baseURL, "commandLineConfigured": true])
+        deferredSetup.removeFirst()(["ok": true, "profile": profile, "modelId": "public-model", "baseUrl": baseURL, "commandLineConfigured": true])
         require(!controller.busy && controller.matches(baseURL: baseURL, modelID: "public-model"))
         require(!controller.matches(baseURL: "http://127.0.0.1:12346/v1", modelID: "public-model"))
         require(!controller.matches(baseURL: baseURL, modelID: "another-model"))
+        let keychainChecksBeforeFirstUse = keychainChecks
+        var firstUseEvents: [String] = []
+        controller.setupAndOpen(baseURL: baseURL, modelID: "public-model", key: key,
+            keychainService: "com.starkengine.menubar.local-api.fixture",
+            canOpen: { firstUseEvents.append("current"); return true },
+            terminalApplication: URL(fileURLWithPath: "/synthetic/Terminal.app"),
+            openTerminal: { _, _, completion in firstUseEvents.append("terminal"); completion(true) })
+        require(calls == 3 && controller.busy && firstUseEvents.isEmpty)
+        deferKeychain = true
+        deferredSetup.removeFirst()(["ok": true, "profile": profile, "modelId": "public-model", "baseUrl": baseURL,
+                   "commandLineConfigured": true])
+        require(firstUseEvents == ["current"])
+        require(keychainChecks == keychainChecksBeforeFirstUse + 1)
+        deferredKeychain?(true)
+        deferredKeychain = nil
+        deferKeychain = false
+        require(firstUseEvents == ["current", "current", "terminal"] && keychainChecks == keychainChecksBeforeFirstUse + 1)
+
+        firstUseEvents = []
+        controller.setupAndOpen(baseURL: baseURL, modelID: "public-model", key: key,
+            keychainService: "com.starkengine.menubar.local-api.fixture",
+            canOpen: { firstUseEvents.append("current"); return false },
+            terminalApplication: URL(fileURLWithPath: "/synthetic/Terminal.app"),
+            openTerminal: { _, _, completion in firstUseEvents.append("terminal"); completion(true) })
+        require(calls == 5 && controller.busy)
+        deferredSetup.removeFirst()(["ok": true, "profile": profile, "modelId": "public-model", "baseUrl": baseURL,
+                   "commandLineConfigured": true])
+        require(firstUseEvents == ["current"] && keychainChecks == keychainChecksBeforeFirstUse + 1)
+
+        firstUseEvents = []
+        controller.setupAndOpen(baseURL: baseURL, modelID: "public-model", key: key,
+            keychainService: "com.starkengine.menubar.local-api.fixture",
+            canOpen: { firstUseEvents.append("current"); return true },
+            openTerminal: { _, _, completion in firstUseEvents.append("terminal"); completion(true) })
+        require(controller.busy && deferredSetup.count == 1)
+        deferredSetup.removeFirst()(["ok": false, "code": "setup_failed"])
+        require(firstUseEvents.isEmpty && controller.profile != nil && !controller.busy)
+
+        var stillCurrent = true
+        controller.setupAndOpen(baseURL: baseURL, modelID: "public-model", key: key,
+            keychainService: "com.starkengine.menubar.local-api.fixture",
+            canOpen: { let current = stillCurrent; stillCurrent = false; return current },
+            terminalApplication: URL(fileURLWithPath: "/synthetic/Terminal.app"),
+            openTerminal: { _, _, completion in firstUseEvents.append("stale-terminal"); completion(true) })
+        require(controller.busy && deferredSetup.count == 1)
+        deferKeychain = true
+        deferredSetup.removeFirst()(["ok": true, "profile": profile, "modelId": "public-model", "baseUrl": baseURL,
+                   "commandLineConfigured": true])
+        require(controller.busy && deferredKeychain != nil)
+        deferredKeychain?(true)
+        deferredKeychain = nil
+        deferKeychain = false
+        require(!controller.busy && !firstUseEvents.contains("stale-terminal"))
+
         var opened = false
         controller.prepareLaunch(workspace: directory, openTerminal: { command, completion in
             require(command.path == profile + "/Open Pi-fixture.command")
@@ -95,17 +152,18 @@ struct PiConnectionTests {
             require(script.contains("--provider 'stark-local'") && script.contains("--model 'public-model'"))
             opened = true; completion(true)
         })
-        require(opened && calls == 3)
+        require(opened && calls == 8)
 
         // The actual Open action launches directly. Folder selection is optional.
         opened = false
         controller.open(baseURL: baseURL, modelID: "public-model", key: key,
             keychainService: "com.starkengine.menubar.local-api.fixture",
+            terminalApplication: URL(fileURLWithPath: "/synthetic/Terminal.app"),
             openTerminal: { _, application, completion in
-                require(application == PiTerminal.terminal.applicationURL)
+                require(application == URL(fileURLWithPath: "/synthetic/Terminal.app"))
                 opened = true; completion(true)
             })
-        require(opened && calls == 4 && keychainChecks == 1 && !launchArguments.contains("--workspace"))
+        require(opened && calls == 9 && keychainChecks == 3 && !launchArguments.contains("--workspace"))
 
         _ = NSApplication.shared
         let window = NSWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: false)
@@ -114,13 +172,14 @@ struct PiConnectionTests {
         controller.chooseWorkingFolder(in: window, chooser: { parent, current, completion in
             require(parent === window && current == nil); choose = completion
         })
-        require(controller.busy && calls == 4)
+        require(controller.busy && calls == 9)
         choose?(directory)
         require(!controller.busy && controller.workingFolder == directory)
         controller.open(baseURL: baseURL, modelID: "public-model", key: key,
             keychainService: "com.starkengine.menubar.local-api.fixture",
+            terminalApplication: URL(fileURLWithPath: "/synthetic/Terminal.app"),
             openTerminal: { _, _, completion in completion(true) })
-        require(keychainChecks == 2 && launchArguments.contains("--workspace") && launchArguments.contains(directory.path))
+        require(keychainChecks == 4 && launchArguments.contains("--workspace") && launchArguments.contains(directory.path))
         controller.chooseWorkingFolder(in: window, chooser: { _, current, completion in
             require(current == directory); completion(nil)
         })
@@ -129,8 +188,9 @@ struct PiConnectionTests {
         require(controller.workingFolder == nil)
         controller.open(baseURL: baseURL, modelID: "public-model", key: key,
             keychainService: "com.starkengine.menubar.local-api.fixture",
+            terminalApplication: URL(fileURLWithPath: "/synthetic/Terminal.app"),
             openTerminal: { _, _, completion in completion(true) })
-        require(keychainChecks == 3 && !launchArguments.contains("--workspace"))
+        require(keychainChecks == 5 && !launchArguments.contains("--workspace"))
 
         // Saved setup restoration uses the same verified helper, and an unsafe
         // helper path cannot be saved or opened even if it reports success.
