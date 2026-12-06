@@ -15,6 +15,7 @@ final class OpenCodeConnectionController: ObservableObject {
     @Published private(set) var busy = false
     @Published private(set) var opening = false
     @Published private(set) var message = "OpenCode is not connected."
+    @Published private(set) var needsInstallation = false
     @Published private(set) var clientActive = false
     @Published private(set) var disconnectPending = false
     /// A verified Desktop engine awaiting the user's decision.
@@ -332,6 +333,7 @@ final class OpenCodeConnectionController: ObservableObject {
     }
 
     func connect(onConnected: (() -> Void)? = nil) {
+        needsInstallation = false
         guard !busy, !opening, !closing, !disconnectPending, brokerPath() != nil, !apiSession.isEmpty,
               let base = snapshot()["api_base_url"] as? String, !base.isEmpty else {
             message = "Start Stark's local API with Retry API, then connect OpenCode."
@@ -356,6 +358,7 @@ final class OpenCodeConnectionController: ObservableObject {
         guard let url = DesktopConnectionTesting.application(.openCode)
                 ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: DesktopClient.openCode.bundleID),
               DesktopClientPeer.verifyApplication(url, client: .openCode) else {
+            needsInstallation = true
             busy = false; message = "Install the official OpenCode macOS app, then connect again."
             return
         }
@@ -374,7 +377,24 @@ final class OpenCodeConnectionController: ObservableObject {
         }
     }
 
+    /// First-use handoff for managed OpenCode: connect the verified engine,
+    /// then set Stark as the default for new chats and focus OpenCode.
+    /// Explicit `open(modelID:contextTokens:)` remains the action that also
+    /// switches the currently active session.
+    func connectAndOpen(model: @escaping () -> (modelID: String, contextTokens: Int)?) {
+        connect { [weak self] in
+            guard let self else { return }
+            let identifier = UUID()
+            self.opening = true
+            self.openOperation = identifier
+            self.message = "Opening OpenCode with Stark’s running model…"
+            self.beginOpen(model: model, baseURL: self.snapshot()["api_base_url"] as? String ?? "",
+                           operation: identifier, firstUse: true)
+        }
+    }
+
     func open(modelID: String, contextTokens: Int) {
+        needsInstallation = false
         guard approved, !busy, !opening, !closing, !disconnectPending, pendingEngine == nil,
               !modelID.isEmpty, contextTokens > 0, brokerPath() != nil, !apiSession.isEmpty,
               let base = snapshot()["api_base_url"] as? String, !base.isEmpty else {
@@ -396,20 +416,27 @@ final class OpenCodeConnectionController: ObservableObject {
         openOperation = identifier
         message = "Opening OpenCode with Stark’s running model…"
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self] in
-            self?.beginOpen(modelID: modelID, contextTokens: contextTokens, baseURL: base, operation: identifier)
+            self?.beginOpen(model: { (modelID, contextTokens) }, baseURL: base,
+                            operation: identifier, firstUse: false)
         }
     }
 
-    private func beginOpen(modelID: String, contextTokens: Int, baseURL: String, operation: UUID) {
+    private func beginOpen(model: @escaping () -> (modelID: String, contextTokens: Int)?, baseURL: String,
+                           operation: UUID, firstUse: Bool) {
         guard openOperation == operation, !closing else { return }
+        guard !baseURL.isEmpty else {
+            opening = false; openOperation = nil
+            message = "Stark’s local connection stopped. Retry the API, then connect OpenCode again."
+            return
+        }
         if DesktopApplicationIdentity.running(.openCode, configurationRoot: DesktopConnectionTesting.profile) != nil {
-            selectModelForOpen(modelID: modelID, contextTokens: contextTokens, baseURL: baseURL,
-                               operation: operation, attempt: 0)
+            selectModelForOpen(model: model, baseURL: baseURL, operation: operation, attempt: 0, firstUse: firstUse)
             return
         }
         guard let url = DesktopConnectionTesting.application(.openCode)
                 ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: DesktopClient.openCode.bundleID),
               DesktopClientPeer.verifyApplication(url, client: .openCode) else {
+            needsInstallation = true
             opening = false
             openOperation = nil
             message = "Install the official OpenCode macOS app, then open it again."
@@ -435,15 +462,22 @@ final class OpenCodeConnectionController: ObservableObject {
                     self.message = "OpenCode could not open. Open it from Applications, then try again."
                     return
                 }
-                self.selectModelForOpen(modelID: modelID, contextTokens: contextTokens, baseURL: baseURL,
-                                        operation: operation, attempt: 0)
+                self.selectModelForOpen(model: model, baseURL: baseURL, operation: operation, attempt: 0,
+                                        firstUse: firstUse)
             }
         }
     }
 
-    private func selectModelForOpen(modelID: String, contextTokens: Int, baseURL: String,
-                                    operation: UUID, attempt: Int) {
+    private func selectModelForOpen(model: @escaping () -> (modelID: String, contextTokens: Int)?, baseURL: String,
+                                    operation: UUID, attempt: Int, firstUse: Bool) {
         guard openOperation == operation, !closing, opening else { return }
+        guard let current = model(), !current.modelID.isEmpty, current.contextTokens > 0 else {
+            opening = false
+            openOperation = nil
+            message = firstUse ? "OpenCode connected. Start a chat model in Stark, then choose Open OpenCode Desktop."
+                               : "Run a Stark model with tool support, then open OpenCode again."
+            return
+        }
         guard let application = DesktopApplicationIdentity.running(
             .openCode, configurationRoot: DesktopConnectionTesting.profile
         ) else {
@@ -454,8 +488,8 @@ final class OpenCodeConnectionController: ObservableObject {
                 return
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                self?.selectModelForOpen(modelID: modelID, contextTokens: contextTokens, baseURL: baseURL,
-                                         operation: operation, attempt: attempt + 1)
+                self?.selectModelForOpen(model: model, baseURL: baseURL, operation: operation,
+                                         attempt: attempt + 1, firstUse: firstUse)
             }
             return
         }
@@ -465,16 +499,18 @@ final class OpenCodeConnectionController: ObservableObject {
             guard attempt < 40 else {
                 opening = false
                 openOperation = nil
-                message = "OpenCode’s background engine is not ready. Allow it when Stark asks, then try again."
+                message = pendingEngine != nil
+                    ? "Choose Allow in Stark, then choose Open OpenCode Desktop."
+                    : "Wait for OpenCode’s main window, then choose Open OpenCode Desktop."
                 return
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                self?.selectModelForOpen(modelID: modelID, contextTokens: contextTokens, baseURL: baseURL,
-                                         operation: operation, attempt: attempt + 1)
+                self?.selectModelForOpen(model: model, baseURL: baseURL, operation: operation,
+                                         attempt: attempt + 1, firstUse: firstUse)
             }
             return
         }
-        guard hasDiscoveredModel(apiID: modelID, contextTokens: contextTokens) else {
+        guard hasDiscoveredModel(apiID: current.modelID, contextTokens: current.contextTokens) else {
             guard attempt < 40 else {
                 opening = false
                 openOperation = nil
@@ -482,8 +518,8 @@ final class OpenCodeConnectionController: ObservableObject {
                 return
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                self?.selectModelForOpen(modelID: modelID, contextTokens: contextTokens, baseURL: baseURL,
-                                         operation: operation, attempt: attempt + 1)
+                self?.selectModelForOpen(model: model, baseURL: baseURL, operation: operation,
+                                         attempt: attempt + 1, firstUse: firstUse)
             }
             return
         }
@@ -497,24 +533,26 @@ final class OpenCodeConnectionController: ObservableObject {
             let result = Result {
                 try OpenWorkConnectorInstaller(configDirectory: directory, connectorDirectory: connectorDirectory,
                                                socketPath: path, apiBaseURL: baseURL)
-                    .install(selectingModelID: modelID)
-                try Self.selectActiveSessions(engine: engine, modelID: modelID)
+                    .install(selectingModelID: current.modelID)
+                if !firstUse { try Self.selectActiveSessions(engine: engine, modelID: current.modelID) }
             }
             DispatchQueue.main.async {
                 guard let self, self.openOperation == operation, !self.closing else { return }
                 self.openOperation = nil
                 self.opening = false
+                guard self.snapshot()["api_base_url"] as? String == baseURL, model()?.modelID == current.modelID else {
+                    self.message = "Stark’s connection or running model changed. Choose Open OpenCode Desktop again."
+                    return
+                }
                 if let running = NSRunningApplication(processIdentifier: application.process.pid) {
                     running.activate()
                 }
                 switch result {
                 case .success:
-                    guard self.snapshot()["api_base_url"] as? String == baseURL else {
-                        self.message = "Stark’s port changed while OpenCode was opening. Try again."
-                        return
-                    }
-                    self.message = "OpenCode is ready with Stark’s running model selected in its active session."
-                case .failure(let error as OpenCodeSessionSelectionError):
+                    self.message = firstUse
+                        ? "OpenCode is ready. Start a new chat to use Stark’s running model."
+                        : "OpenCode is ready with Stark’s running model selected in its active session."
+                case .failure(_ as OpenCodeSessionSelectionError):
                     self.message = "OpenCode is open with Stark as its default, but Stark could not switch the active session. Select the running model in OpenCode’s model picker."
                 case .failure(let error):
                     self.message = (error as? OpenWorkConnectorInstallError)?.message(DesktopClient.openCode.displayName)

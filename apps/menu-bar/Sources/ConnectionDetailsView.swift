@@ -21,7 +21,7 @@ struct ConnectionDetailsView: View {
 
     private var canConnect: Bool { !engine.apiBaseURL.isEmpty && !engine.apiKey.isEmpty }
     private var canOpenManagedApp: Bool {
-        !connectionInfo.runningModelID.isEmpty && engine.supportsTools && engine.contextCapacityKnown
+        !engine.runningAppModelID.isEmpty && engine.supportsTools && engine.contextCapacityKnown
     }
     private var hasKey: Bool { !engine.apiKey.isEmpty }
     private var apiModels: [InstalledModel] {
@@ -44,7 +44,7 @@ struct ConnectionDetailsView: View {
     private var connectionInfo: ConnectionInfo {
         ConnectionInfo(
             baseURL: engine.apiBaseURL, apiKey: engine.apiKey, modelID: displayedModelID,
-            runningModelID: apiModels.first { $0.id == modelID }?.apiID ?? "",
+            runningModelID: engine.runningAppModelID,
             selectedModelIsRunning: !modelID.isEmpty && inspectedLibraryID == modelID,
             status: engine.state, contextTokens: engine.apiContextTokens, maxNewTokens: engine.apiMaxNewTokens,
             contextCapacityKnown: engine.contextCapacityKnown,
@@ -59,10 +59,7 @@ struct ConnectionDetailsView: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("Connections").font(.title2.weight(.semibold))
-                        Text("Use your local model in the apps you love.").font(.callout).foregroundStyle(.secondary)
-                    }
+                    Text("Connections").font(.title2.weight(.semibold))
                     modelSummary
                     if engine.apiMessage != "Local API is available on this Mac." { apiStatus }
                     OpenCodeEngineApprovalView(connection: engine.desktopConnections.openCode)
@@ -113,13 +110,22 @@ struct ConnectionDetailsView: View {
                     if !modelID.isEmpty {
                         Text(engine.activeName)
                             .font(.headline).fixedSize(horizontal: false, vertical: true)
-                        Text(engine.supportsTools ? "Tool use available" : "Text chat available")
-                            .font(.caption).foregroundStyle(.secondary)
+                        if !engine.supportsTools && section == .apps {
+                            Text("Choose a model with tool support to use it in these apps.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text(engine.supportsTools ? "Tool use available" : "Text chat available")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        if section == .apps && engine.supportsTools && !engine.contextCapacityKnown {
+                            Text("OpenWork and OpenCode need a model with a known context limit.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     } else {
                         HStack(alignment: .center, spacing: 8) {
                             Image(systemName: "circle.fill")
                                 .font(.system(size: 8)).foregroundStyle(.red).accessibilityHidden(true)
-                            Text("Model is not running - may not show up in tools")
+                            Text(engine.state == "loading" ? "Starting your model…" : "Start a chat model to use it in your apps.")
                                 .font(.body).fixedSize(horizontal: false, vertical: true)
                         }
                         .phaseAnimator(reduceMotion ? [false] : [false, true]) { content, dimmed in
@@ -138,7 +144,12 @@ struct ConnectionDetailsView: View {
             if let error = engine.errorMessage {
                 Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
-            Button("Manage Models", action: manage).buttonStyle(.link).font(.caption)
+            HStack(spacing: 12) {
+                if engine.startableAppChatModel != nil {
+                    Button("Start Chat Model", action: engine.startAppChatModel).buttonStyle(.borderedProminent)
+                }
+                Button("Manage Models", action: manage).buttonStyle(.link).font(.caption)
+            }
         }
         .padding(14).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
     }
@@ -153,30 +164,34 @@ struct ConnectionDetailsView: View {
 
     private var apps: some View {
         VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Connect an app").font(.headline)
-                Text("Use the running model with your preferred app.").font(.caption).foregroundStyle(.secondary)
-            }
             VStack(spacing: 0) {
                 OpenWorkConnectionView(connection: engine.desktopConnections.openWork,
                                        modelID: connectionInfo.runningModelID,
                                        contextTokens: engine.apiContextTokens,
-                                       canOpen: canOpenManagedApp)
+                                       canOpen: canOpenManagedApp, canConnect: canConnect && canOpenManagedApp,
+                                       connectAndOpen: { engine.desktopConnections.openWork.connectAndOpen(model: appModelForConnection()) })
                 Divider()
                 OpenCodeConnectionView(connection: engine.desktopConnections.openCode,
                                        modelID: connectionInfo.runningModelID,
                                        contextTokens: engine.apiContextTokens,
-                                       canOpen: canOpenManagedApp, connect: engine.connectOpenCode)
+                                       canOpen: canOpenManagedApp, canConnect: canConnect && canOpenManagedApp,
+                                       connect: engine.connectOpenCode,
+                                       connectAndOpen: { engine.desktopConnections.openCode.connectAndOpen(model: appModelForConnection()) })
             }
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
             Label("No API key to paste. Your key stays in Stark’s Keychain.", systemImage: "key")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             OpenWorkerConnectionView(connection: engine.openWorkerConnection,
-                                     modelID: engine.supportsTools ? connectionInfo.runningModelID : "")
+                                     modelID: engine.supportsTools ? connectionInfo.runningModelID : "", canConnect: canConnect)
             PiConnectionView(connection: engine.piConnection, baseURL: engine.apiBaseURL,
                              modelID: connectionInfo.runningModelID, key: engine.apiKey,
-                             toolsAvailable: engine.supportsTools && !modelID.isEmpty)
+                             toolsAvailable: engine.supportsTools && !modelID.isEmpty,
+                             setupIsCurrent: { [weak engine] baseURL, modelID, key in
+                                 guard let engine else { return false }
+                                 return engine.supportsTools && engine.runningAppModelID == modelID
+                                     && engine.apiBaseURL == baseURL && engine.apiKey == key
+                             })
             DisclosureGroup("Having trouble connecting?") {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("If you added a provider named stark manually, remove it in that app’s settings, then reconnect here.")
@@ -185,6 +200,16 @@ struct ConnectionDetailsView: View {
                 }
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 8)
             }.font(.caption)
+        }
+    }
+
+    private func appModelForConnection() -> () -> (modelID: String, contextTokens: Int)? {
+        let modelID = engine.runningAppModelID
+        let baseURL = engine.apiBaseURL
+        return { [weak engine] in
+            guard let engine, !modelID.isEmpty, engine.runningAppModelID == modelID,
+                  engine.apiBaseURL == baseURL, engine.supportsTools, engine.contextCapacityKnown else { return nil }
+            return (modelID, engine.apiContextTokens)
         }
     }
 
@@ -324,6 +349,7 @@ private struct PiConnectionView: View {
     let modelID: String
     let key: String
     let toolsAvailable: Bool
+    let setupIsCurrent: (String, String, String) -> Bool
 
     private var available: Bool { toolsAvailable && !baseURL.isEmpty && !key.isEmpty && !modelID.isEmpty }
     private var current: Bool { connection.matches(baseURL: baseURL, modelID: modelID) }
@@ -334,58 +360,66 @@ private struct PiConnectionView: View {
                 Image(systemName: "terminal").font(.title3).frame(width: 32, height: 32).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Pi").font(.headline)
-                    Text("Terminal · Manual API key").font(.caption).foregroundStyle(.secondary)
+                    Text("Opens in \(connection.terminal.name)").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if connection.busy { ProgressView().controlSize(.small).accessibilityLabel("Setting up Pi") }
-                Button("Open Pi") {
-                    connection.open(baseURL: baseURL, modelID: modelID, key: key,
-                                    keychainService: APICredentialStore.applicationService)
-                }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(connection.profile == nil || connection.busy || !connection.installed || !available || !current)
-                    .accessibilityLabel("Open Pi in the selected terminal with the running Stark model")
-                Button(connection.profile == nil ? "Set Up Pi" : "Update Setup") {
-                    connection.setup(baseURL: baseURL, modelID: modelID, key: key,
-                                     keychainService: APICredentialStore.applicationService)
-                }.disabled(connection.busy || !connection.installed || !available).accessibilityLabel("Set up Pi for the running model")
-            }
-            Text(connection.message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if !available {
-                Text("Run a model with tool support to set up Pi. Either Playground mode works.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            } else if connection.profile != nil && !current {
-                Text("The running model or API address changed. Update setup before opening Pi.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            HStack(spacing: 12) {
-                Button("Check Installation") { connection.refresh(force: true) }.disabled(connection.busy)
-            }.font(.caption)
-            HStack(spacing: 8) {
-                Text("Open in").font(.caption).foregroundStyle(.secondary)
-                Picker("Terminal for Pi", selection: Binding(
-                    get: { connection.terminal },
-                    set: { connection.chooseTerminal($0) }
-                )) {
-                    ForEach(connection.availableTerminals) { terminal in
-                        Text(terminal.name).tag(terminal)
+                Button(current ? "Open Pi" : "Set Up and Open Pi") {
+                    let service = APICredentialStore.applicationService
+                    let modelIsCurrent = { setupIsCurrent(baseURL, modelID, key) }
+                    if current {
+                        connection.open(baseURL: baseURL, modelID: modelID, key: key, keychainService: service,
+                                        canOpen: modelIsCurrent)
+                    } else {
+                        connection.setupAndOpen(baseURL: baseURL, modelID: modelID, key: key, keychainService: service,
+                                                canOpen: modelIsCurrent)
                     }
                 }
-                .pickerStyle(.menu).labelsHidden().fixedSize()
-                .accessibilityLabel("Terminal for Pi")
-                Spacer()
+                    .buttonStyle(.borderedProminent)
+                    .disabled(connection.busy || !connection.installed || !available)
             }
-            Text("Working folder: \(connection.workingFolderLabel)")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 12) {
-                Button("Change Working Folder…") { connection.chooseWorkingFolder(in: NSApp.keyWindow) }
-                    .disabled(connection.busy)
-                if connection.workingFolder != nil {
-                    Button("Use Stark Workspace", action: connection.useDefaultWorkspace).disabled(connection.busy)
+            Text(connection.message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if !connection.installed && !connection.busy {
+                HStack(spacing: 12) {
+                    Link("Get Pi 1.5.2", destination: URL(string: "https://github.com/earendil-works/pi/releases/tag/v1.5.2")!)
+                    Button("Check Again") { connection.refresh(force: true) }
+                }.font(.caption)
+            } else if !current {
+                Text("Setup makes Stark the default when you start Pi from Terminal. Pi can edit files and run commands.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            DisclosureGroup("Pi options") {
+                VStack(alignment: .leading, spacing: 10) {
+                    if connection.installed {
+                        HStack(spacing: 12) {
+                            Button("Check Installation") { connection.refresh(force: true) }.disabled(connection.busy)
+                            Button("Update Setup") {
+                                connection.setup(baseURL: baseURL, modelID: modelID, key: key,
+                                                 keychainService: APICredentialStore.applicationService)
+                            }.disabled(connection.busy || !available)
+                        }
+                    }
+                    Picker("Open in", selection: Binding(
+                        get: { connection.terminal },
+                        set: { connection.chooseTerminal($0) }
+                    )) {
+                        ForEach(connection.availableTerminals) { terminal in
+                            Text(terminal.name).tag(terminal)
+                        }
+                    }.pickerStyle(.menu).fixedSize()
+                    Text("Working folder: \(connection.workingFolderLabel)")
+                    HStack(spacing: 12) {
+                        Button("Change Working Folder…") { connection.chooseWorkingFolder(in: NSApp.keyWindow) }
+                            .disabled(connection.busy)
+                        if connection.workingFolder != nil {
+                            Button("Use Stark Workspace", action: connection.useDefaultWorkspace).disabled(connection.busy)
+                        }
+                    }
+                    Text("Stark opens Pi in a private working folder by default. Sessions opened here are not saved.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
+                .padding(.top, 8)
             }.font(.caption)
-            Text("Setup also makes Stark the default when you type pi in a terminal. Open Pi checks macOS Keychain access first, then starts a separate session in the working folder above. macOS may ask you to allow access before the selected terminal opens. Pi can edit files and run commands. Sessions opened here are not saved.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(16)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
@@ -415,7 +449,8 @@ struct QuickReconnectDetailsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             if pendingApproval {
-                Text("Allow OpenCode’s new background engine?").font(.caption)
+                Text("Allow OpenCode to use Stark? Approve it if you just opened or restarted OpenCode.")
+                    .font(.caption).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
                     Button("Allow", action: allow).accessibilityLabel("Allow OpenCode’s verified new engine")
                     Button("Deny", action: deny).accessibilityLabel("Deny OpenCode’s verified new engine")
@@ -462,11 +497,7 @@ struct QuickReconnectView: View {
         if pi.hasSavedProfile { clients.append(.pi) }
         return clients
     }
-    private var runningModelID: String {
-        guard !engine.decisionModel, !["idle", "error", "loading", "stopping"].contains(engine.state),
-              let model = engine.activeModel, !model.decisionOnly else { return "" }
-        return model.apiID
-    }
+    private var runningModelID: String { engine.runningAppModelID }
     private var lastActionDetail: String {
         guard let client = lastActionClient, configured.contains(client) else {
             return pi.hasSavedProfile && pi.profile == nil ? pi.message : ""
@@ -495,7 +526,9 @@ struct QuickReconnectView: View {
                     .accessibilityLabel("Reconnect a connected app")
                 } else {
                     let client = configured.first
-                    Button("Reconnect") { if let client { reconnect(client) } }
+                    Button(client.map { "Reconnect \($0.rawValue)" } ?? "Reconnect") {
+                        if let client { reconnect(client) }
+                    }
                         .disabled(client.map(canReconnect) != true)
                         .accessibilityLabel(client.map { "Reconnect \($0.rawValue)" } ?? "Reconnect")
                         .help(client.map(reconnectHelp) ?? "Connect an app in Connections first.")
@@ -559,6 +592,9 @@ private struct ManagedAppConnectionRow: View {
     let message: String
     let detail: String
     let canOpen: Bool
+    var canConnect = true
+    var openTitle: String? = nil
+    var download: URL? = nil
     let open: () -> Void
     let connect: () -> Void
     let disconnect: () -> Void
@@ -567,7 +603,7 @@ private struct ManagedAppConnectionRow: View {
     private var status: String {
         if disconnectPending { return "Disconnect incomplete" }
         if busy { return "Working…" }
-        if needsApproval { return "Needs approval · New engine" }
+        if needsApproval { return "Needs your approval" }
         return approved ? "Access allowed" : "Not connected"
     }
 
@@ -584,21 +620,23 @@ private struct ManagedAppConnectionRow: View {
                 if disconnectPending {
                     Button("Retry Disconnect", action: disconnect).disabled(busy).accessibilityLabel("Retry disconnecting \(name)")
                 } else if approved {
-                    Button("Open \(name)", action: open)
+                    Button(openTitle ?? "Open \(name)", action: open)
                         .buttonStyle(.borderedProminent)
                         .disabled(busy || !canOpen || needsApproval)
-                        .accessibilityLabel("Open \(name) with the running Stark model")
+                        .accessibilityLabel(openTitle ?? "Open \(name) with the running Stark model")
                     Button("Reconnect", action: connect).disabled(busy || needsApproval)
                         .accessibilityLabel("Reconnect \(name)")
                     Button("Manage", systemImage: expanded ? "chevron.up" : "chevron.down") { expanded.toggle() }
                         .disabled(busy).accessibilityLabel("Manage \(name) connection").accessibilityValue(expanded ? "Expanded" : "Collapsed")
                 } else {
-                    Button("Connect", action: connect).buttonStyle(.borderedProminent).disabled(busy).accessibilityLabel("Connect to \(name)")
+                    Button("Connect", action: connect).buttonStyle(.borderedProminent)
+                        .disabled(busy || !canConnect).accessibilityLabel("Connect to \(name)")
                 }
             }
             if !message.isEmpty {
                 Text(message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            if let download { Link("Get \(name)", destination: download).font(.caption) }
             if approved && expanded && !disconnectPending {
                 Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button("Disconnect", role: .destructive, action: disconnect).disabled(busy).accessibilityLabel("Disconnect \(name)")
@@ -610,6 +648,7 @@ private struct ManagedAppConnectionRow: View {
 private struct OpenWorkerConnectionView: View {
     @ObservedObject var connection: OpenWorkerConnectionController
     let modelID: String
+    let canConnect: Bool
 
     private var statusMessage: String {
         if connection.ready, !modelID.isEmpty, modelID != connection.configuredModel {
@@ -621,6 +660,7 @@ private struct OpenWorkerConnectionView: View {
     }
 
     var body: some View {
+        let switchingProfile = connection.profileSwitchApp != nil
         VStack(alignment: .leading, spacing: 0) {
             ManagedAppConnectionRow(
                 name: "OpenWorker", symbol: "macwindow", approved: connection.approved,
@@ -628,12 +668,15 @@ private struct OpenWorkerConnectionView: View {
                 message: statusMessage,
                 detail: "Disconnect revokes this profile’s access and keeps its conversations.",
                 canOpen: connection.ready && !modelID.isEmpty && modelID == connection.configuredModel,
-                open: { connection.open(modelID: modelID) },
-                connect: { connection.connect(modelID: modelID) }, disconnect: connection.disconnect)
-            if !connection.approved && !connection.disconnectPending {
-                Link("Get OpenWorker", destination: OpenWorkerConnectionController.download)
-                    .font(.caption).padding(.horizontal, 16).padding(.bottom, 12)
-            }
+                canConnect: canConnect && !modelID.isEmpty,
+                openTitle: switchingProfile ? "Quit and Open with Stark" : nil,
+                download: !connection.approved && !connection.disconnectPending ? OpenWorkerConnectionController.download : nil,
+                open: {
+                    if switchingProfile { connection.switchProfile(modelID: modelID) }
+                    else { connection.open(modelID: modelID) }
+                },
+                connect: { connection.connect(modelID: modelID, openWhenReady: !connection.approved) },
+                disconnect: connection.disconnect)
         }
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
     }
@@ -644,6 +687,8 @@ private struct OpenWorkConnectionView: View {
     let modelID: String
     let contextTokens: Int
     let canOpen: Bool
+    let canConnect: Bool
+    let connectAndOpen: () -> Void
 
     var body: some View {
         ManagedAppConnectionRow(
@@ -652,9 +697,15 @@ private struct OpenWorkConnectionView: View {
             disconnectPending: connection.disconnectPending,
             message: connection.message == "OpenWork is not connected." ? "" : connection.message,
             detail: "Open OpenWork creates a task in its current workspace and selects the running Stark model.",
-            canOpen: canOpen,
-            open: { connection.open(modelID: modelID, contextTokens: contextTokens) },
-            connect: connection.connect, disconnect: connection.disconnect
+            canOpen: canOpen, canConnect: canConnect,
+            openTitle: connection.needsReopenForStark ? "Reopen with Stark" : nil,
+            download: connection.needsInstallation ? URL(string: "https://openworklabs.com/download") : nil,
+            open: {
+                if connection.needsReopenForStark { connection.reopenWithStark() }
+                else { connection.open(modelID: modelID, contextTokens: contextTokens) }
+            },
+            connect: { if connection.approved { connection.connect() } else { connectAndOpen() } },
+            disconnect: connection.disconnect
         )
     }
 }
@@ -664,7 +715,9 @@ private struct OpenCodeConnectionView: View {
     let modelID: String
     let contextTokens: Int
     let canOpen: Bool
+    let canConnect: Bool
     let connect: () -> Void
+    let connectAndOpen: () -> Void
 
     var body: some View {
         ManagedAppConnectionRow(
@@ -673,9 +726,11 @@ private struct OpenCodeConnectionView: View {
             needsApproval: connection.pendingEngine != nil,
             message: connection.message == "OpenCode is not connected." ? "" : connection.message,
             detail: "Open OpenCode Desktop selects the running Stark model for its active session and makes it the default for new sessions. Stark asks once for each new Desktop background engine.",
-            canOpen: canOpen,
+            canOpen: canOpen, canConnect: canConnect,
+            download: connection.needsInstallation ? URL(string: "https://opencode.ai/download") : nil,
             open: { connection.open(modelID: modelID, contextTokens: contextTokens) },
-            connect: connect, disconnect: connection.disconnect
+            connect: { if connection.approved { connect() } else { connectAndOpen() } },
+            disconnect: connection.disconnect
         )
     }
 }
@@ -686,8 +741,8 @@ private struct OpenCodeEngineApprovalView: View {
     var body: some View {
         if let engine = connection.pendingEngine {
             VStack(alignment: .leading, spacing: 8) {
-                Label("Allow OpenCode’s new engine?", systemImage: "exclamationmark.shield").font(.headline)
-                Text("Background engine started \(Date(timeIntervalSince1970: TimeInterval(engine.seconds)).formatted(date: .abbreviated, time: .shortened)). Allow it if you opened or restarted OpenCode.")
+                Label("Allow OpenCode to use Stark?", systemImage: "exclamationmark.shield").font(.headline)
+                Text("OpenCode started a new background service at \(Date(timeIntervalSince1970: TimeInterval(engine.seconds)).formatted(date: .abbreviated, time: .shortened)). Approve it if you opened or restarted OpenCode.")
                     .font(.caption).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Spacer()

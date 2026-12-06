@@ -1962,8 +1962,26 @@ final class EngineController: ObservableObject {
         runModel(id: model.id, preservingMode: resuming)
     }
 
-    var openCodeReconnectModel: InstalledModel? {
+    var runningAppModelID: String {
+        guard !decisionModel, !["idle", "error", "loading", "stopping"].contains(state),
+              let model = activeModel, !model.decisionOnly else { return "" }
+        return model.apiID
+    }
+
+    var startableAppChatModel: InstalledModel? {
         guard canStartModel, let model = startableModel, !model.decisionOnly else { return nil }
+        return model
+    }
+
+    func startAppChatModel() {
+        guard let model = startableAppChatModel else { return }
+        selectedID = model.id
+        changeMode(.chat)
+        runModel(id: model.id, preservingMode: true)
+    }
+
+    var openCodeReconnectModel: InstalledModel? {
+        guard let model = startableAppChatModel else { return nil }
         let resumeMode = stoppedModel?.id == model.id ? stoppedModel?.mode : mode
         guard resumeMode == .chat else { return nil }
         return model

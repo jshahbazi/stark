@@ -40,6 +40,7 @@ final class OpenWorkerConnectionController: ObservableObject {
     @Published private(set) var disconnectPending = false
     @Published private(set) var message = ""
     @Published private(set) var configuredModel = ""
+    @Published private(set) var profileSwitchApp: NSRunningApplication?
 
     static let bundleID = "com.openworker.desktop"
     static let download = URL(string: "https://github.com/andrewyng/openworker/releases/latest")!
@@ -53,6 +54,7 @@ final class OpenWorkerConnectionController: ObservableObject {
     private var closed = false
     private var session = ""
     private var endpoint = ""
+    private var openAfterApproval = false
     private var renewal: DispatchWorkItem?
     private var checkingCredential: UUID?
     private var requestID: String?
@@ -97,7 +99,12 @@ final class OpenWorkerConnectionController: ObservableObject {
     func receiveConnection(_ event: [String: Any]) {
         guard !closed else { return }
         let next = event["api_session"] as? String ?? ""
-        endpoint = event["base_url"] as? String ?? ""
+        let nextEndpoint = event["base_url"] as? String ?? ""
+        if session != next || endpoint != nextEndpoint {
+            openAfterApproval = false
+            profileSwitchApp = nil
+        }
+        endpoint = nextEndpoint
         if session != next {
             session = next
             checkingCredential = nil
@@ -131,7 +138,7 @@ final class OpenWorkerConnectionController: ObservableObject {
         }
     }
 
-    func connect(modelID: String) {
+    func connect(modelID: String, openWhenReady: Bool = false) {
         guard !closed, !busy, !disconnectPending else { return }
         guard loaded else { load(); return }
         guard !session.isEmpty, !endpoint.isEmpty, !modelID.isEmpty else {
@@ -139,12 +146,15 @@ final class OpenWorkerConnectionController: ObservableObject {
             return
         }
         let base = endpoint
+        let requestedSession = session
         let previous = record
         guard previous == nil || previous?.baseURL == base else {
             message = "Stark’s port changed. Disconnect OpenWorker, then connect it to the new address."
             return
         }
         renewal?.cancel()
+        openAfterApproval = false
+        profileSwitchApp = nil
         busy = true
         checkingCredential = nil
         finishRequest(false)
@@ -173,6 +183,7 @@ final class OpenWorkerConnectionController: ObservableObject {
                 case .success(let value):
                     self.setRecord(value)
                     self.ready = false
+                    self.openAfterApproval = openWhenReady && self.session == requestedSession && self.endpoint == base
                     self.renew()
                 case .failure(let error):
                     self.setRecord(recoverable)
@@ -214,6 +225,8 @@ final class OpenWorkerConnectionController: ObservableObject {
                 switch matches {
                 case true: self.grant(value)
                 case false:
+                    self.openAfterApproval = false
+                    self.profileSwitchApp = nil
                     self.ready = false
                     self.control("revoke_api_clients", extra: [:]) { revoked in
                         guard self.approved, !self.closed else { return }
@@ -239,6 +252,10 @@ final class OpenWorkerConnectionController: ObservableObject {
             }
             self.ready = ok
             self.scheduleRenewal(after: ok ? 45 : 3)
+            if ok && self.openAfterApproval {
+                self.openAfterApproval = false
+                self.open(modelID: value.modelID)
+            }
         }
     }
 
@@ -253,6 +270,8 @@ final class OpenWorkerConnectionController: ObservableObject {
         guard !closed, !busy, var value = record else { return }
         busy = true
         renewal?.cancel()
+        openAfterApproval = false
+        profileSwitchApp = nil
         checkingCredential = nil
         finishRequest(false)
         value.phase = .removing
@@ -325,21 +344,46 @@ final class OpenWorkerConnectionController: ObservableObject {
         callback?(ok)
     }
 
+    private func launchableRecord(modelID: String) -> OpenWorkerReceipt? {
+        guard !closed, let value = record, ready, approved, !session.isEmpty,
+              endpoint == value.baseURL, modelID == value.modelID else { return nil }
+        return value
+    }
+
     func open(modelID: String) {
-        guard !busy, !closed, let value = record, ready, approved, !session.isEmpty,
-              endpoint == value.baseURL, modelID == value.modelID else {
+        guard !busy, launchableRecord(modelID: modelID) != nil else {
             message = "Reconnect OpenWorker with the running Stark model first."
             return
         }
+        openAfterApproval = false
+        profileSwitchApp = nil
         busy = true
         queue.async {
             let url = self.installedApplication()
             DispatchQueue.main.async {
-                self.busy = false
-                guard !self.closed, let url else { self.message = Self.setupMessage(SetupError.app); return }
-                if let running = NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID).first {
-                    if self.usesProfile(running, at: url) { running.activate() }
-                    else { self.message = "Quit the open OpenWorker app, then choose Open OpenWorker to switch profiles." }
+                guard !self.closed else { return }
+                guard let value = self.launchableRecord(modelID: modelID) else {
+                    self.busy = false
+                    self.message = "Reconnect OpenWorker with the running Stark model first."
+                    return
+                }
+                guard let url else {
+                    self.busy = false
+                    self.message = Self.setupMessage(SetupError.app)
+                    return
+                }
+                if let running = NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID)
+                    .first(where: { !$0.isTerminated }) {
+                    self.busy = false
+                    if self.usesProfile(running, at: url) {
+                        self.message = running.activate() ? "Opened OpenWorker with Stark."
+                                                         : "OpenWorker is already using Stark."
+                    } else if running.bundleURL?.standardizedFileURL == url.standardizedFileURL {
+                        self.profileSwitchApp = running
+                        self.message = "OpenWorker is already open. Save any work there before switching to Stark."
+                    } else {
+                        self.message = "Quit the open OpenWorker app, then choose Open OpenWorker to use Stark."
+                    }
                     return
                 }
                 let configuration = NSWorkspace.OpenConfiguration()
@@ -352,7 +396,6 @@ final class OpenWorkerConnectionController: ObservableObject {
                     "OPENAI_BASE_URL": value.baseURL, "NO_PROXY": bypass, "no_proxy": bypass,
                     "COWORKER_SERVER_BIN": url.appendingPathComponent("Contents/Resources/sidecar/openworker-server").path
                 ]
-                self.busy = true
                 NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, error in
                     DispatchQueue.main.async {
                         guard !self.closed else { return }
@@ -362,6 +405,39 @@ final class OpenWorkerConnectionController: ObservableObject {
                         self.scheduleRenewal()
                     }
                 }
+            }
+        }
+    }
+
+    func switchProfile(modelID: String) {
+        guard !busy, launchableRecord(modelID: modelID) != nil,
+              let running = profileSwitchApp, let url = running.bundleURL else { return }
+        profileSwitchApp = nil
+        if running.isTerminated || usesProfile(running, at: url) {
+            open(modelID: modelID)
+            return
+        }
+        busy = true
+        guard running.terminate() || running.isTerminated else {
+            busy = false
+            message = "Quit OpenWorker, then choose Open OpenWorker to try again."
+            return
+        }
+        message = "Waiting for OpenWorker to quit."
+        waitForQuit(running, modelID: modelID, deadline: .now() + 10)
+    }
+
+    private func waitForQuit(_ running: NSRunningApplication, modelID: String, deadline: DispatchTime) {
+        guard !closed else { return }
+        if running.isTerminated {
+            busy = false
+            open(modelID: modelID)
+        } else if DispatchTime.now() >= deadline {
+            busy = false
+            message = "OpenWorker is still open. Finish quitting it, then choose Open OpenWorker."
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                self.waitForQuit(running, modelID: modelID, deadline: deadline)
             }
         }
     }

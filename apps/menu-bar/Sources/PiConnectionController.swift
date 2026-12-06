@@ -123,7 +123,8 @@ final class PiConnectionController: ObservableObject {
         }
     }
 
-    func setup(baseURL: String, modelID: String, key: String, keychainService: String? = nil) {
+    func setup(baseURL: String, modelID: String, key: String, keychainService: String? = nil,
+               completion: ((Bool) -> Void)? = nil) {
         guard !busy, installed, tools != nil, !baseURL.isEmpty, !modelID.isEmpty, !key.isEmpty else { return }
         var arguments = ["--action", "setup", "--pi", tools!.pi.path, "--root", root.path,
                          "--base-url", baseURL, "--model", modelID]
@@ -133,21 +134,51 @@ final class PiConnectionController: ObservableObject {
         perform(arguments, key: key) { [weak self] result in
             guard let self else { return }
             guard result["ok"] as? Bool == true, let path = result["profile"] as? String,
-                  self.ownedProfilePath(path) else { self.message = Self.failure(result); return }
+                  self.ownedProfilePath(path) else { self.message = Self.failure(result); completion?(false); return }
             guard keychainService == nil || result["commandLineConfigured"] as? Bool == true else {
-                self.message = "Pi's command-line setup could not be saved. Try setup again."; return
+                self.message = "Pi's command-line setup could not be saved. Try setup again."; completion?(false); return
             }
             self.acceptProfile(result)
             self.defaults.set(path, forKey: Self.profilePreference)
             self.message = keychainService == nil ? "Ready. Open Pi to use the running model."
                 : "Ready. Typing pi in Terminal will use Stark."
+            completion?(true)
         }
     }
 
+    /// First-use action for managed app entry points. Setup remains headless;
+    /// only a successfully saved, still-current setup proceeds to the explicit
+    /// terminal launch and its existing Keychain check.
+    func setupAndOpen(baseURL: String, modelID: String, key: String, keychainService: String,
+                      canOpen: @escaping () -> Bool = { true },
+                      terminalApplication: URL? = nil,
+                      openTerminal: @escaping TerminalOpener = PiConnectionController.openTerminal) {
+        guard !busy, installed, !baseURL.isEmpty, !modelID.isEmpty, !key.isEmpty else { return }
+        setup(baseURL: baseURL, modelID: modelID, key: key, keychainService: keychainService) { [weak self] succeeded in
+            guard let self, succeeded else { return }
+            guard self.canOpen(baseURL: baseURL, modelID: modelID, canOpen: canOpen) else {
+                self.message = "Pi setup is saved. The running model changed; return to Connections and set up Pi again."
+                return
+            }
+            self.open(baseURL: baseURL, modelID: modelID, key: key,
+                      keychainService: keychainService,
+                      canOpen: { [weak self] in
+                          guard let self else { return false }
+                          return self.canOpen(baseURL: baseURL, modelID: modelID, canOpen: canOpen)
+                      }, terminalApplication: terminalApplication, openTerminal: openTerminal)
+        }
+    }
+
+    private func canOpen(baseURL: String, modelID: String, canOpen: () -> Bool) -> Bool {
+        canOpen() && matches(baseURL: baseURL, modelID: modelID)
+    }
+
     func open(baseURL: String, modelID: String, key: String, keychainService: String,
+              canOpen: @escaping () -> Bool = { true },
+              terminalApplication: URL? = nil,
               openTerminal: @escaping TerminalOpener = PiConnectionController.openTerminal) {
         guard !busy, installed, matches(baseURL: baseURL, modelID: modelID), !key.isEmpty else { return }
-        let application = terminal.applicationURL ?? PiTerminal.terminal.applicationURL
+        let application = terminalApplication ?? terminal.applicationURL ?? PiTerminal.terminal.applicationURL
         guard let application else {
             message = "Terminal is unavailable. Install Terminal or iTerm2, then try again."
             return
@@ -159,6 +190,10 @@ final class PiConnectionController: ObservableObject {
             self.busy = false
             guard allowed else {
                 self.message = "Allow Stark’s API key in Keychain Access, then choose Open Pi again."
+                return
+            }
+            guard canOpen(), self.matches(baseURL: baseURL, modelID: modelID), !key.isEmpty else {
+                self.message = "Pi setup is saved. The running model changed; return to Connections and set up Pi again."
                 return
             }
             self.prepareLaunch(workspace: self.workingFolder) { command, completion in

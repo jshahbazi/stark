@@ -78,7 +78,7 @@ logic in its owning repository, then update the snapshot and lock together.
 ## Pi in Connections
 
 In **Advanced → Connect to... → Apps**, start a Chat model with tool support and
-choose **Set Up Pi**. Stark detects Pi 1.5.2 and Node.js 22.19 or newer, validates
+choose **Set Up and Open Pi**. Stark detects Pi 1.5.2 and Node.js 22.19 or newer, validates
 the running model's public metadata, and writes a guarded profile under
 `~/Library/Application Support/Stark/Pi/profile-*`. It also saves Stark as the
 default provider/model in normal Pi configuration, preserving other providers,
@@ -88,12 +88,11 @@ to Beginner hides an open Connections window.
 Detection includes Pi's managed Node, compatible installed nvm versions, and
 Homebrew/system locations. It does not source interactive shell startup files.
 
-Choose **Open Pi**. The button stays visible but is disabled until Pi has been
-set up for the currently running Stark model. The selected terminal opens
-directly into the connected profile; Pi obtains the API key from the Keychain command saved
+Stark opens Pi once setup succeeds. For later sessions with the same model, choose
+**Open Pi**. The terminal opens into the connected profile. Pi obtains the API key from the Keychain command saved
 during setup, so no clipboard paste or hidden prompt is needed. Stark checks
 that access before opening the terminal, so any required Keychain approval happens
-before Pi starts. The **Open in** menu lists installed Terminal and iTerm2 apps
+before Pi starts. The **Open in** menu under **Pi options** lists installed Terminal and iTerm2 apps
 and remembers the choice for later Open Pi actions.
 Stark finds Pi automatically and creates or reuses the private working folder
 `~/Library/Application Support/Stark/Pi/Workspace`. **Change Working Folder…**
@@ -111,7 +110,7 @@ macOS Keychain when needed. Pi can edit files and run commands. Sessions opened 
 saved and disable automatic retries/compaction; normal Pi keeps its existing
 session/retry/compaction policy. The reply ceiling is 1,024 tokens or the lower API limit.
 
-After a model or API-address change, choose **Reconnect** in the Stark panel and select Pi, or choose **Update Setup** in Connections. Launch checks the
+After a model or API-address change, choose **Set Up and Open Pi** in Connections. To refresh the saved setup only, choose **Reconnect** in the Stark panel and select Pi, or choose **Update Setup** under **Pi options**. Launch checks the
 client version, model metadata and profile integrity again. After key rotation,
 open a new Pi session with the current key. Setup creates a new profile and keeps
 old public profiles for existing sessions; quit Pi before deleting an old folder.
@@ -683,7 +682,7 @@ ready, and the previous model remains installed.
 
 ## Connect another application
 
-Select **Connections** in the menu or playground window. The shared model header identifies the model running in Chat mode and its current availability. **Apps** groups OpenWork, OpenCode Desktop and OpenWorker in one list, with separate connection status and controls for each app. Choose **Connect** to set one up. Once connected, **Open OpenWork** opens or focuses the app, waits for model discovery, and creates a task in its current workspace with Stark's running model. **Open OpenCode Desktop** opens or focuses Desktop, waits for the verified model, switches active sessions, and sets the running model as the default for new sessions. **Open OpenWorker** launches the official app with its Stark-specific profile. The OpenWork and OpenCode buttons require a running chat model with tools and a known context limit. Choose **Reconnect** on the app row to refresh its connection. **Disconnect** is under **Manage**. API startup and Keychain recovery messages remain visible when setup needs attention.
+Select **Connections** in the menu or Playground window. Use **Start Chat Model** if your selected chat model is stopped. **Apps** shows the status and next action for OpenWork, OpenCode Desktop, OpenWorker, and Pi. The first **Connect** gets the desktop app ready to use with Stark. OpenWork opens a task in its current workspace, OpenCode selects Stark for new chats, and OpenWorker opens its Stark profile. If an app needs to reopen, Stark offers a button to do that when you’re ready. Choose **Set Up and Open Pi** to set up Pi and launch it in Terminal or iTerm. Choose **Reconnect** to refresh a saved setup. **Disconnect** is under **Manage** for the desktop apps.
 
 For other applications, select **Connect your own app**, choose an OpenAI-compatible provider in the client and copy the **Base URL**, **API key** and **Model ID** individually. **Advanced settings** contains the saved listening port, API retry and key-regeneration controls, **Copy All as JSON**, **Copy curl Example** and API capability details. Model IDs use the Hugging Face repository ID (`owner/model`) for Hugging Face installs and the model name for local installs. Existing installations expose these names automatically.
 
@@ -695,7 +694,7 @@ If OpenCode is already configured and Stark is idle with a chat model selected, 
 
 ### Connect OpenWork without copying a key
 
-For the official OpenWork macOS app, choose **Connect** on the OpenWork row under **Connections → Apps**. Open OpenWork with a local workspace first. Stark installs its bundled connector into the native OpenCode global configuration directory identified from OpenWork's running engine. The configuration stores a local connector path, owner-only socket path, expected loopback Base URL and an ownership marker. It contains no API key or per-request capability. If Stark changes the configuration, **Open OpenWork** reopens the app, waits for the verified connector to advertise the current model and creates a model-bound task in the current workspace.
+For the official OpenWork macOS app, start a chat model with tool support and a known context limit in Stark, then choose **Connect** under **Connections → Apps**. Select a local workspace in OpenWork if prompted. Stark waits for OpenWork to see the selected model, then opens a task in that workspace. If OpenWork was already open and needs to reload the connector, save your work there and choose **Reopen with Stark**. For later tasks, choose **Open OpenWork**. The connector configuration stores a local connector path, owner-only socket path, expected loopback Base URL and an ownership marker.
 
 If OpenWork settings already define a manual provider with ID `stark`, remove only that provider entry before connecting and keep your other provider entries. Stark does not migrate existing client credentials.
 
@@ -707,7 +706,7 @@ The stock helperless connection has narrow desktop validation with official Open
 
 ### Connect OpenCode Desktop without copying a key
 
-For the official OpenCode Desktop macOS app (2.2.5 or later), choose **Connect** on the OpenCode Desktop row under **Connections → Apps**. Stark opens OpenCode if needed, waits for its background engine and installs the same bundled connector entry used for OpenWork into the global configuration that engine reads. OpenWork and OpenCode can share that file; connecting one leaves the other's entry unchanged. **Open OpenCode Desktop** writes Stark's currently running model as the public OpenCode default, uses OpenCode's local API to switch each active session for subsequent turns, then opens or focuses the app. Inactive historical sessions keep their own explicit choice. If OpenCode settings already define a manual provider with ID `stark`, remove only that provider entry first.
+For the official OpenCode Desktop macOS app (2.2.5 or later), start a chat model with tool support and a known context limit, then choose **Connect** on the OpenCode Desktop row. Stark opens OpenCode if needed, waits for its background service to see the model, and makes Stark the default for new chats. Start a new chat in OpenCode to use it. **Open OpenCode Desktop** also switches active sessions for subsequent turns. If OpenCode settings already define a manual provider with ID `stark`, remove only that provider entry first.
 
 OpenCode Desktop runs a signed copy of its `opencode-cli` engine from `~/Library/Application Support/ai.opencode.desktop/cli/` as a detached background service that keeps running after OpenCode quits. Stark therefore approves each engine instance once. **Connect** approves the engine it verified during setup. When a new engine starts, for example after an OpenCode update or a login, the main panel, Playground and Connections show **Allow** and **Deny** for it, and the engine gets no capability until you choose **Allow**. A verified OpenCode Desktop app (Team ID `5NZ4Q7NXJ4`) must be running for its engine to connect, and the engine must run as Desktop's background service with Desktop connected to it. The engine's signature, staging location and launch environment are checked on every socket connection.
 
@@ -717,11 +716,11 @@ The approved engine is shared: a terminal `opencode` session that reuses the sam
 
 ### Connect OpenWorker without copying the master key
 
-Install OpenWorker on the same Mac and run a tool-capable chat model in Stark. Choose **Connections → Apps → OpenWorker → Connect**, then **Open OpenWorker**. Stark selects that model for new chats in its dedicated OpenWorker profile and supplies a separately revocable key. [OpenWorker macOS release](https://github.com/andrewyng/openworker/releases/latest)
+Install OpenWorker on the same Mac and run a tool-capable chat model in Stark. Choose **Connections → Apps → OpenWorker → Connect**. Stark opens OpenWorker with the running model selected for new chats in its dedicated profile. If OpenWorker is already open in another profile, save your work there and choose **Quit and Open with Stark**. Use **Open OpenWorker** to return to the Stark profile later. [OpenWorker macOS release](https://github.com/andrewyng/openworker/releases/latest)
 
 On the first launch, OpenWorker shows its welcome screen. The **OpenAI** provider already points at Stark. Choose **Next** to continue.
 
-Quit OpenWorker before switching between its normal and Stark profiles. To use a different Stark model, quit OpenWorker, run the new model and choose **Reconnect**. **Manage → Disconnect** revokes access and preserves conversations in the Stark profile. If Stark’s port changes, disconnect and connect again. [Connection and credential details](../../docs/LOCAL_API.md#managed-openworker-connection)
+Quit OpenWorker before switching between its normal and Stark profiles. To use a different Stark model, quit OpenWorker, run the new model and choose **Reconnect**, then **Open OpenWorker**. **Manage → Disconnect** revokes access and preserves conversations in the Stark profile. If Stark’s port changes, disconnect and connect again. [Connection and credential details](../../docs/LOCAL_API.md#managed-openworker-connection)
 
 The server starts with Stark and binds only to `127.0.0.1`. Under **Connect your own app → Advanced settings**, **Saved port** defaults to 8000 and persists across launches; Stark never silently chooses another port. If the port is occupied, Connections explains the error. Close the conflicting app and choose **Retry API**, or enter another port and choose **Apply Port**, then update connected apps. Changing to an occupied port keeps an existing listener running at the displayed Base URL; the saved port remains the requested one for the next retry or launch. API failures leave the playground usable.
 

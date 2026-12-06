@@ -13,10 +13,16 @@ final class OpenWorkConnectionController: ObservableObject {
     @Published private(set) var discoveryScope = UUID().uuidString
     @Published private(set) var beginnerPreparing = false
     @Published private(set) var beginnerPreparedBasis = ""
+    @Published private(set) var needsReopenForStark = false
+    @Published private(set) var needsInstallation = false
     private var beginnerAttemptBasis = ""
     private var beginnerAttempts = 0
     private var beginnerHandoff: OpenWorkBeginnerHandoff?
     private var beginnerConnect = false
+    private var connectAndOpenModel: (() -> (modelID: String, contextTokens: Int)?)?
+    private var connectAPISession = ""
+    private var connectAPIBaseURL = ""
+    private var connectReopenTarget: DesktopApplicationIdentity?
     private var openRequest: UUID?
 
     private func beginnerBasis(apiID: String, contextTokens: Int) -> String {
@@ -30,9 +36,8 @@ final class OpenWorkConnectionController: ObservableObject {
         return !basis.isEmpty && beginnerPreparedBasis == basis
     }
 
-    /// Called only by the beginner guide, after the verified connector has
-    /// advertised this exact model and context. Repeated timer ticks are inert.
-    func prepareBeginnerModel(apiID: String, contextTokens: Int, retry: Bool = false) {
+    /// Prepare a task after the verified connector advertises the model.
+    func prepareBeginnerModel(apiID: String, contextTokens: Int, retry: Bool = false, oneShot: Bool = false) {
         guard !busy, !beginnerPreparing, hasDiscoveredModel(apiID: apiID, contextTokens: contextTokens) else { return }
         let basis = beginnerBasis(apiID: apiID, contextTokens: contextTokens)
         guard !basis.isEmpty, beginnerPreparedBasis != basis,
@@ -61,18 +66,49 @@ final class OpenWorkConnectionController: ObservableObject {
                 self.message = "OpenWork is ready with Stark’s running model in a new task."
             } catch {
                 guard self.beginnerBasis(apiID: apiID, contextTokens: contextTokens) == basis else { return }
-                self.message = self.beginnerAttempts < 10
-                    ? "Waiting for OpenWork’s workspace and model list…"
-                    : "OpenWork could not finish automatic setup. Keep its main window open, update to the latest official OpenWork release, then choose Try again."
+                self.message = oneShot
+                    ? "OpenWork could not prepare a task. Select a local workspace in OpenWork, then choose Open OpenWork again."
+                    : self.beginnerAttempts < 10
+                        ? "Waiting for OpenWork’s workspace and model list…"
+                        : "OpenWork could not finish automatic setup. Keep its main window open, update to the latest official OpenWork release, then choose Try again."
             }
         }
     }
 
     func connectBeginner() {
         guard !busy, !opening, !beginnerPreparing else { return }
+        clearConnectAndOpenIntent()
         beginnerAttemptBasis = ""
         beginnerPreparedBasis = ""
         connect(beginner: true)
+    }
+
+    /// Connects OpenWork and, when safe, opens a task bound to Stark's current
+    /// model. The closure is rechecked immediately before opening.
+    func connectAndOpen(model: @escaping () -> (modelID: String, contextTokens: Int)?) {
+        guard !busy, !opening, !beginnerPreparing else { return }
+        needsReopenForStark = false
+        connectAndOpenModel = model
+        connectAPISession = apiSession
+        connectAPIBaseURL = snapshot()["api_base_url"] as? String ?? ""
+        guard model() != nil else { clearConnectAndOpenIntent(); message = "Start a supported Chat model before connecting OpenWork."; return }
+        beginnerAttemptBasis = ""
+        beginnerPreparedBasis = ""
+        connect(beginner: false)
+    }
+
+    /// Explicitly accepts quitting a previously running OpenWork process so
+    /// its newly installed Stark connector settings can take effect.
+    func reopenWithStark() {
+        guard needsReopenForStark, !busy, !closing else { return }
+        guard let model = connectAndOpenModel?(),
+              connectStillCurrent(modelID: model.modelID, contextTokens: model.contextTokens) else {
+            clearConnectAndOpenIntent()
+            message = "Stark’s connection or model changed. Choose Reconnect, then try opening OpenWork again."
+            return
+        }
+        needsReopenForStark = false
+        reopenForStark(connectReopenTarget, modelID: model.modelID, contextTokens: model.contextTokens, attempt: 0)
     }
 
     /// A verified status handshake advertises model metadata without issuing
@@ -219,6 +255,7 @@ final class OpenWorkConnectionController: ObservableObject {
     @discardableResult
     func openApplication() -> Bool {
         guard !closing else { return false }
+        needsInstallation = false
         if let application = DesktopApplicationIdentity.running(.openWork, configurationRoot: testProfileDirectory),
            let running = NSRunningApplication(processIdentifier: application.process.pid) {
             running.activate()
@@ -227,7 +264,8 @@ final class OpenWorkConnectionController: ObservableObject {
         guard let url = DesktopConnectionTesting.application(.openWork)
                 ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: DesktopClient.openWork.bundleID),
               DesktopClientPeer.verifyApplication(url, client: .openWork) else {
-            message = "Install the official OpenWork macOS app, then choose Check installation."
+            needsInstallation = true
+            message = "Install the official OpenWork macOS app, then try opening it again."
             return false
         }
         let configuration: NSWorkspace.OpenConfiguration
@@ -243,6 +281,10 @@ final class OpenWorkConnectionController: ObservableObject {
     }
 
     func open(modelID: String, contextTokens: Int) {
+        open(modelID: modelID, contextTokens: contextTokens, preserveConnectIntent: false)
+    }
+
+    private func open(modelID: String, contextTokens: Int, preserveConnectIntent: Bool) {
         guard approved, !busy, !opening, !beginnerPreparing, !closing, !disconnectPending,
               !modelID.isEmpty, contextTokens > 0 else {
             if !approved || disconnectPending {
@@ -251,6 +293,7 @@ final class OpenWorkConnectionController: ObservableObject {
             return
         }
         let request = UUID()
+        if !preserveConnectIntent { clearConnectAndOpenIntent() }
         openRequest = request
         opening = true
         beginnerHandoff = nil
@@ -265,9 +308,15 @@ final class OpenWorkConnectionController: ObservableObject {
 
     private func beginOpen(modelID: String, contextTokens: Int, request: UUID) {
         guard openRequest == request, !closing else { return }
+        guard connectStillCurrent(modelID: modelID, contextTokens: contextTokens) else {
+            opening = false; openRequest = nil; clearConnectAndOpenIntent()
+            message = "The running model changed. Choose Open OpenWork to use the current model."
+            return
+        }
         guard openApplication() else {
             opening = false
             openRequest = nil
+            clearConnectAndOpenIntent()
             return
         }
         waitForOpen(modelID: modelID, contextTokens: contextTokens, request: request, attempt: 0)
@@ -275,21 +324,41 @@ final class OpenWorkConnectionController: ObservableObject {
 
     private func waitForOpen(modelID: String, contextTokens: Int, request: UUID, attempt: Int) {
         guard openRequest == request, !closing else { return }
+        guard connectStillCurrent(modelID: modelID, contextTokens: contextTokens) else {
+            opening = false; openRequest = nil; clearConnectAndOpenIntent()
+            message = "The running model changed. Choose Open OpenWork to use the current model."
+            return
+        }
         if hasDiscoveredModel(apiID: modelID, contextTokens: contextTokens) {
             opening = false
             openRequest = nil
-            prepareBeginnerModel(apiID: modelID, contextTokens: contextTokens, retry: true)
+            prepareBeginnerModel(apiID: modelID, contextTokens: contextTokens, retry: true, oneShot: true)
+            clearConnectAndOpenIntent()
             return
         }
         guard attempt < 60 else {
             opening = false
             openRequest = nil
-            message = "OpenWork could not see Stark’s running model. Keep a local workspace open, then choose Reconnect."
+            if connectAndOpenModel != nil, connectReopenTarget != nil {
+                needsReopenForStark = true
+                message = "OpenWork could not see Stark’s running model. Select a local workspace, then choose Reopen with Stark."
+            } else {
+                clearConnectAndOpenIntent()
+                message = "OpenWork could not see Stark’s running model. Select a local workspace, then choose Open OpenWork again."
+            }
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             self?.waitForOpen(modelID: modelID, contextTokens: contextTokens, request: request, attempt: attempt + 1)
         }
+    }
+
+    private func connectStillCurrent(modelID: String, contextTokens: Int) -> Bool {
+        guard connectAndOpenModel != nil else { return true }
+        guard apiSession == connectAPISession,
+              snapshot()["api_base_url"] as? String == connectAPIBaseURL,
+              let model = connectAndOpenModel?() else { return false }
+        return model.modelID == modelID && model.contextTokens == contextTokens
     }
 
     static func launchConfiguration(profile: URL?) throws -> NSWorkspace.OpenConfiguration {
@@ -301,51 +370,63 @@ final class OpenWorkConnectionController: ObservableObject {
         return configuration
     }
 
-    func connect() { connect(beginner: false) }
+    func connect() {
+        guard !busy, !opening, !beginnerPreparing else { return }
+        clearConnectAndOpenIntent()
+        connect(beginner: false)
+    }
 
     private func connect(beginner: Bool) {
+        needsInstallation = false
         guard !busy, !opening, !closing, !disconnectPending, brokerPath() != nil, !apiSession.isEmpty,
               let base = snapshot()["api_base_url"] as? String, !base.isEmpty else {
+            clearConnectAndOpenIntent()
             message = "Start Stark's local API with Retry API, then connect OpenWork."
             return
         }
-        guard connectorDirectory != nil else { message = "This Stark build is missing its OpenWork connector. Reinstall Stark."; return }
+        guard connectorDirectory != nil else { clearConnectAndOpenIntent(); message = "This Stark build is missing its OpenWork connector. Reinstall Stark."; return }
         busy = true
         beginnerConnect = beginner
         operation = UUID()
         message = "Waiting for OpenWork."
         let identifier = operation
         if let application = DesktopApplicationIdentity.running(.openWork, configurationRoot: testProfileDirectory) {
+            if connectAndOpenModel != nil { connectReopenTarget = application }
             install(in: application, baseURL: base, operation: identifier, attempt: 0)
             return
         }
         guard let url = DesktopConnectionTesting.application(.openWork)
                 ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: DesktopClient.openWork.bundleID),
               DesktopClientPeer.verifyApplication(url, client: .openWork) else {
+            needsInstallation = true
+            clearConnectAndOpenIntent()
             busy = false; message = "Install the official OpenWork macOS app, open a local workspace, then connect again."
             return
         }
         let configuration: NSWorkspace.OpenConfiguration
         do { configuration = try Self.launchConfiguration(profile: testProfileDirectory) }
-        catch { busy = false; message = "The isolated connection test profile is unavailable."; return }
-        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { [weak self] _, error in
+        catch { busy = false; clearConnectAndOpenIntent(); message = "The isolated connection test profile is unavailable."; return }
+        let requestedAt = Date()
+        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { [weak self] running, error in
             DispatchQueue.main.async {
                 guard let self, self.operation == identifier, !self.closing else { return }
-                guard error == nil else { self.busy = false; self.message = "Open OpenWork, then connect again."; return }
-                self.waitForApplication(baseURL: base, operation: identifier, attempt: 0)
+                guard error == nil else { self.busy = false; self.clearConnectAndOpenIntent(); self.message = "Open OpenWork, then connect again."; return }
+                let alreadyOpen = running?.launchDate.map { $0 < requestedAt } ?? true
+                self.waitForApplication(baseURL: base, operation: identifier, attempt: 0, alreadyOpen: alreadyOpen)
             }
         }
     }
 
-    private func waitForApplication(baseURL: String, operation: UUID, attempt: Int) {
+    private func waitForApplication(baseURL: String, operation: UUID, attempt: Int, alreadyOpen: Bool) {
         guard self.operation == operation, !closing else { return }
         if let application = DesktopApplicationIdentity.running(.openWork, configurationRoot: testProfileDirectory) {
+            if alreadyOpen && connectAndOpenModel != nil { connectReopenTarget = application }
             install(in: application, baseURL: baseURL, operation: operation, attempt: 0)
         } else if attempt < 40 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                self?.waitForApplication(baseURL: baseURL, operation: operation, attempt: attempt + 1)
+                self?.waitForApplication(baseURL: baseURL, operation: operation, attempt: attempt + 1, alreadyOpen: alreadyOpen)
             }
-        } else { busy = false; message = "Open a local workspace in OpenWork, then connect again." }
+        } else { busy = false; clearConnectAndOpenIntent(); message = "Open a local workspace in OpenWork, then connect again." }
     }
 
     private func install(in application: DesktopApplicationIdentity, baseURL: String, operation: UUID, attempt: Int) {
@@ -371,16 +452,34 @@ final class OpenWorkConnectionController: ObservableObject {
                 if let result {
                     self.busy = false
                     guard self.snapshot()["api_base_url"] as? String == baseURL else {
+                        self.clearConnectAndOpenIntent()
                         self.message = "Stark's port changed during connection. Connect again, or choose Reconnect if OpenWork already has access."
                         return
                     }
                     switch result {
-                    case .success:
+                    case .success(let changed):
                         self.installedDirectory = directory
                         self.approved = true
                         // Matching disk settings do not prove the running engine
                         // has reloaded its connector or discarded stale auth state.
                         self.message = "Connection settings refreshed. Quit and reopen OpenWork to finish connecting, then select Stark and the running model. Closing its window is not enough."
+                        if let connectModel = self.connectAndOpenModel {
+                            guard let model = connectModel(), !model.modelID.isEmpty, model.contextTokens > 0,
+                                  self.connectStillCurrent(modelID: model.modelID, contextTokens: model.contextTokens) else {
+                                self.clearConnectAndOpenIntent()
+                                self.message = "Stark’s connection or model changed. Choose Reconnect, then try opening OpenWork again."
+                                return
+                            }
+                            if self.connectReopenTarget == nil {
+                                self.reopenForStark(application, modelID: model.modelID, contextTokens: model.contextTokens, attempt: 0)
+                            } else if !changed {
+                                self.open(modelID: model.modelID, contextTokens: model.contextTokens, preserveConnectIntent: true)
+                            } else {
+                                self.needsReopenForStark = true
+                                self.message = "OpenWork needs to reload its Stark connection. Finish any active work, then choose Reopen with Stark."
+                            }
+                            return
+                        }
                         if self.beginnerConnect {
                             self.beginnerConnect = false
                             self.reopenForBeginner(application, attempt: 0)
@@ -390,6 +489,7 @@ final class OpenWorkConnectionController: ObservableObject {
                             self.message = "This model has no declared context limit. Run a model with a known context limit to use it in OpenWork."
                         }
                     case .failure(let error):
+                        self.clearConnectAndOpenIntent()
                         self.message = (error as? OpenWorkConnectorInstallError)?.message(DesktopClient.openWork.displayName)
                             ?? Self.storageMessage(error)
                     }
@@ -399,6 +499,7 @@ final class OpenWorkConnectionController: ObservableObject {
                     }
                 } else {
                     self.busy = false
+                    self.clearConnectAndOpenIntent()
                     self.message = "Open a local workspace in OpenWork, then choose Connect again."
                 }
             }
@@ -426,8 +527,42 @@ final class OpenWorkConnectionController: ObservableObject {
         }
     }
 
+    private func reopenForStark(_ target: DesktopApplicationIdentity?, modelID: String, contextTokens: Int, attempt: Int) {
+        guard !closing, approved else { busy = false; clearConnectAndOpenIntent(); return }
+        busy = true
+        message = "Reopening OpenWork to apply its connection settings…"
+        if let target, target.process.isCurrent {
+            if attempt == 0 { _ = NSRunningApplication(processIdentifier: target.process.pid)?.terminate() }
+            guard attempt < 40 else {
+                busy = false
+                connectReopenTarget = target
+                needsReopenForStark = true
+                message = "OpenWork is waiting to close. Finish any dialog, then choose Reopen with Stark again."
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                self?.reopenForStark(target, modelID: modelID, contextTokens: contextTokens, attempt: attempt + 1)
+            }
+            return
+        }
+        busy = false
+        guard connectStillCurrent(modelID: modelID, contextTokens: contextTokens) else {
+            clearConnectAndOpenIntent()
+            message = "Stark’s connection or model changed. Choose Reconnect, then try opening OpenWork again."
+            return
+        }
+        open(modelID: modelID, contextTokens: contextTokens, preserveConnectIntent: true)
+    }
+
+    private func clearConnectAndOpenIntent() {
+        connectAndOpenModel = nil
+        connectReopenTarget = nil
+        needsReopenForStark = false
+    }
+
     func disconnect() {
         guard !busy, !closing else { return }
+        clearConnectAndOpenIntent()
         openRequest = nil
         opening = false
         discoveryScope = UUID().uuidString
@@ -470,6 +605,7 @@ final class OpenWorkConnectionController: ObservableObject {
 
     func shutdown() {
         closing = true
+        clearConnectAndOpenIntent()
         openRequest = nil
         opening = false
         operation = UUID()

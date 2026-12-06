@@ -1706,6 +1706,19 @@ extension EngineController {
                   engine.openCodeReconnectModel == nil else { return false }
             engine.loadedID = chat.id; engine.loadedMode = .chat; engine.state = "ready"
             return engine.openCodeReconnectModel == nil
+        case "connections-starts-chat-model":
+            let chat = InstalledModel(id: "chat", name: "Chat", path: "/private/chat", apiID: "fixture/chat")
+            let decision = InstalledModel(id: "decision", name: "Decision", path: "/private/decision",
+                                          apiID: "fixture/decision", decisionOnly: true)
+            engine.models = [chat, decision]
+            engine.loadedID = ""; engine.loadedMode = nil; engine.state = "idle"
+            engine.selectedID = decision.id; engine.mode = .decision
+            guard engine.startableAppChatModel == nil else { return false }
+            engine.selectedID = chat.id
+            guard engine.startableAppChatModel == chat, engine.openCodeReconnectModel == nil else { return false }
+            engine.startAppChatModel()
+            let request = command()
+            return request["model_id"] as? String == chat.id && request["mode"] as? String == "chat" && engine.mode == .chat
         case "vision-start-retry-after-failure":
             engine.models = [InstalledModel(id: "lily", name: "Lily", path: "/private/lily", apiID: "owner/lily",
                                             artifactMode: .visionLanguage)]
@@ -3848,6 +3861,9 @@ class ControllerLifecycleTests(unittest.TestCase):
 
     def test_opencode_reconnect_starts_only_an_idle_chat_model(self):
         self.exercise("opencode-reconnect-starts-idle-chat-model")
+
+    def test_connections_starts_selected_chat_model_in_chat_mode(self):
+        self.exercise("connections-starts-chat-model")
 
     def test_vision_start_and_retry_after_failure_use_chat(self):
         self.exercise("vision-start-retry-after-failure")

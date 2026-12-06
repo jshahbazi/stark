@@ -40,11 +40,19 @@ struct OpenWorkerConnectionTests {
         var commands = [[String: Any]]()
         let realApp = ProcessInfo.processInfo.environment["STARK_TEST_OPENWORKER_APP"].map { URL(fileURLWithPath: $0) }
         let model = "fixture/local-model"
+        func runningOpenWorkers() -> [NSRunningApplication] {
+            NSRunningApplication.runningApplications(withBundleIdentifier: OpenWorkerConnectionController.bundleID)
+                .filter { !$0.isTerminated }
+        }
         func controller() -> OpenWorkerConnectionController {
-            OpenWorkerConnectionController(service: "openworker-test", directory: root, storage: store,
+            var applicationLookups = 0
+            return OpenWorkerConnectionController(service: "openworker-test", directory: root, storage: store,
                 installedApplication: {
                     if let realApp { return OpenWorkerConnectionController.verifiedApplication(at: realApp) }
-                    return root
+                    // The first lookup is setup validation. A later lookup is the
+                    // automatic app launch; nil keeps ordinary fixtures headless.
+                    applicationLookups += 1
+                    return applicationLookups == 1 ? root : nil
                 }, send: { commands.append($0); return true })
         }
         var connection = controller()
@@ -56,31 +64,45 @@ struct OpenWorkerConnectionTests {
         connection.receiveConnection(event)
         try wait { !connection.busy }
         try check(commands.isEmpty)
-        connection.connect(modelID: model)
+        let initiallyRunning = realApp == nil ? [] : runningOpenWorkers()
+        try check(initiallyRunning.count <= 1)
+        connection.connect(modelID: model, openWhenReady: true)
         try wait { !commands.isEmpty || (!connection.busy && !connection.approved) }
         try check(!commands.isEmpty)
         let grant = commands.last!
         try check(grant["client_id"] as? String == "openworker.desktop")
         try check(grant["command"] as? String == "grant_api_client" && grant["ttl_seconds"] as? Int == 120)
-        try check(!connection.ready)
+        try check(!connection.ready && connection.approved)
+        ack(false)
+        try check(!connection.ready && !connection.busy)
+        try wait { commands.count == 2 }
+        try check(!connection.ready && connection.message == "Waiting for Stark to authorize the OpenWorker profile.")
+        if realApp != nil {
+            try check(runningOpenWorkers().map(\.processIdentifier) == initiallyRunning.map(\.processIdentifier))
+        }
         ack(true)
         try check(connection.ready && connection.approved && connection.configuredModel == model)
         let key = grant["api_key"] as? String ?? ""
         try check(APICredentialStore.valid(key))
 
-        if let realApp {
+        if let runningApp = initiallyRunning.first, let realApp {
+            try check(runningApp.bundleURL?.standardizedFileURL == realApp.standardizedFileURL)
+            try wait { !connection.busy && connection.profileSwitchApp?.processIdentifier == runningApp.processIdentifier }
+            try check(runningOpenWorkers().map(\.processIdentifier) == [runningApp.processIdentifier])
+            print("OpenWorker profile switch offered with the original app still open.")
+        } else if let realApp {
             // Opt-in package check. Only quit the instance this fixture launched.
-            try check(NSRunningApplication.runningApplications(withBundleIdentifier: OpenWorkerConnectionController.bundleID).isEmpty)
-            connection.open(modelID: model)
             var fixtureApp: NSRunningApplication?
             defer { _ = fixtureApp?.terminate() }
             try wait(seconds: 40) {
-                fixtureApp = NSRunningApplication.runningApplications(withBundleIdentifier: OpenWorkerConnectionController.bundleID)
-                    .first { connection.usesProfile($0, at: realApp) }
+                fixtureApp = runningOpenWorkers().first { connection.usesProfile($0, at: realApp) }
                 return fixtureApp != nil
             }
             try check(fixtureApp!.terminate())
             try wait(seconds: 15) { fixtureApp!.isTerminated }
+            print("OpenWorker launched with the temporary Stark profile.")
+        } else {
+            try wait { !connection.busy && connection.message.hasPrefix("Install the official OpenWorker") }
         }
 
         // A new Stark process restores the same scoped bearer under a new session.
