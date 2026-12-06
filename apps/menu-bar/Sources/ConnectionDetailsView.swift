@@ -559,6 +559,7 @@ private struct ManagedAppConnectionRow: View {
     let message: String
     let detail: String
     let canOpen: Bool
+    var openTitle: String? = nil
     let open: () -> Void
     let connect: () -> Void
     let disconnect: () -> Void
@@ -584,10 +585,10 @@ private struct ManagedAppConnectionRow: View {
                 if disconnectPending {
                     Button("Retry Disconnect", action: disconnect).disabled(busy).accessibilityLabel("Retry disconnecting \(name)")
                 } else if approved {
-                    Button("Open \(name)", action: open)
+                    Button(openTitle ?? "Open \(name)", action: open)
                         .buttonStyle(.borderedProminent)
                         .disabled(busy || !canOpen || needsApproval)
-                        .accessibilityLabel("Open \(name) with the running Stark model")
+                        .accessibilityLabel(openTitle ?? "Open \(name) with the running Stark model")
                     Button("Reconnect", action: connect).disabled(busy || needsApproval)
                         .accessibilityLabel("Reconnect \(name)")
                     Button("Manage", systemImage: expanded ? "chevron.up" : "chevron.down") { expanded.toggle() }
@@ -621,6 +622,7 @@ private struct OpenWorkerConnectionView: View {
     }
 
     var body: some View {
+        let switchingProfile = connection.profileSwitchApp != nil
         VStack(alignment: .leading, spacing: 0) {
             ManagedAppConnectionRow(
                 name: "OpenWorker", symbol: "macwindow", approved: connection.approved,
@@ -628,8 +630,13 @@ private struct OpenWorkerConnectionView: View {
                 message: statusMessage,
                 detail: "Disconnect revokes this profile’s access and keeps its conversations.",
                 canOpen: connection.ready && !modelID.isEmpty && modelID == connection.configuredModel,
-                open: { connection.open(modelID: modelID) },
-                connect: { connection.connect(modelID: modelID) }, disconnect: connection.disconnect)
+                openTitle: switchingProfile ? "Quit and Open with Stark" : nil,
+                open: {
+                    if switchingProfile { connection.switchProfile(modelID: modelID) }
+                    else { connection.open(modelID: modelID) }
+                },
+                connect: { connection.connect(modelID: modelID, openWhenReady: !connection.approved) },
+                disconnect: connection.disconnect)
             if !connection.approved && !connection.disconnectPending {
                 Link("Get OpenWorker", destination: OpenWorkerConnectionController.download)
                     .font(.caption).padding(.horizontal, 16).padding(.bottom, 12)

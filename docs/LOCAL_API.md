@@ -484,13 +484,13 @@ A desktop run with a signed test build and official OpenCode Desktop 2.2.5 quali
 
 ## Managed OpenWorker connection
 
-Run a tool-capable chat model and choose **Connections → Apps → OpenWorker → Connect**. **Open OpenWorker** launches the signed macOS app with a dedicated state directory under `~/Library/Application Support/Stark/OpenWorker/`. In that profile, the built-in OpenAI provider uses Stark’s loopback Chat Completions endpoint. The default for new chats is `openai:<running-model-id>`. OpenWorker strips the first prefix before sending the request. [OpenWorker v0.3.1 provider router](https://github.com/andrewyng/openworker/blob/v0.3.1/coworker/providers/router.py)
+Run a tool-capable chat model and choose **Connections → Apps → OpenWorker → Connect**. After the local API grants access, Stark launches the signed macOS app with a dedicated state directory under `~/Library/Application Support/Stark/OpenWorker/`. If OpenWorker is already open in another profile, **Quit and Open with Stark** requests a normal quit and launches the dedicated profile after the app exits. **Open OpenWorker** can also launch the dedicated profile directly. In that profile, the built-in OpenAI provider uses Stark’s loopback Chat Completions endpoint. The default for new chats is `openai:<running-model-id>`. OpenWorker strips the first prefix before sending the request. [OpenWorker v0.3.1 provider router](https://github.com/andrewyng/openworker/blob/v0.3.1/coworker/providers/router.py)
 
 Stark generates a separate bearer for `openworker.desktop`. Its connection receipt lives in Keychain and OpenWorker stores the bearer in its owner-only `secrets.json`. Stark checks the saved key and endpoint, then renews a 120-second grant through its private control pipe. The bearer authorizes discovery and chat for anyone holding it during the lease. **Manage → Disconnect** cancels that client’s admitted requests, revokes the grant and removes the owned credential. Conversations stay in the dedicated profile.
 
 OpenWorker 0.3.1 requests up to 32,000 output tokens by default. For this client, Stark caps that request at the loaded model’s output limit and the space available after rendering the prompt. [OpenWorker 0.3.1 validation](archive/runs/2026-12-05-openworker-connection.md)
 
-OpenWorker runs one desktop instance. Quit it before switching between the Stark profile and an ordinary Finder launch. After changing models, quit OpenWorker, choose **Reconnect**, then **Open OpenWorker**. After changing Stark’s port, choose **Disconnect** and **Connect** to issue a fresh credential for the new address.
+OpenWorker runs one desktop instance. Quit it before switching between the Stark profile and an ordinary Finder launch. After changing models, choose **Reconnect**, then **Open OpenWorker** to refresh the connection and launch the dedicated profile. After changing Stark’s port, choose **Disconnect** and **Connect** to issue a fresh credential for the new address.
 
 ## Client compatibility
 

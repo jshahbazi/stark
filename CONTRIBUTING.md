@@ -47,7 +47,7 @@ uv run --locked --python 3.12.13 --script scripts/ci/check_repository.py
 
 For API credential or connection-setting changes, also run `uv run --project tools/converter --locked --python 3.13.13 python scripts/test_api_credentials.py` on macOS. These checks use injected storage and a disposable Keychain service, including child-process reuse; they never access the installed app's credential. The menu-bar controller harness checks private-pipe activation, recovery failures, blocked Keychain operations and persisted port settings. Packaged relaunch/upgrade checks use a separate test bundle identifier and credential namespace; signed production upgrades need separate evidence.
 
-For OpenWorker connection changes, run `uv run --project tools/converter --locked --python 3.13.13 python scripts/test_openworker_connection.py`. To exercise the desktop launch, quit OpenWorker and set `STARK_TEST_OPENWORKER_APP` to the official app bundle path for that run. The test opens and closes it against a temporary profile.
+For OpenWorker connection changes, run `uv run --project tools/converter --locked --python 3.13.13 python scripts/test_openworker_connection.py`. Set `STARK_TEST_OPENWORKER_APP` to the official app bundle path to check the desktop handoff. With OpenWorker closed, the test opens and closes it against a temporary profile. With OpenWorker already open, the test checks that Stark offers to switch profiles while the original app stays open.
 
 Then run the checks for the area you changed; the complete list, matching CI, is in [CI local checks](docs/CI.md#local-checks). Most changes need these checks. Build the native template evaluator before running the converter suite:
 
