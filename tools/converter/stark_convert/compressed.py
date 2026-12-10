@@ -238,11 +238,11 @@ def validate_mlx_operation(op: TensorOperation) -> None:
             raise ConversionError("Invalid MLX packed weight operation")
     elif op.kind == "mlx_split_groups":
         if (
-            len(op.sources) != 1
-            or op.dtype != "BF16"
-            or op.sources[0].dtype != op.dtype
-            or op.sources[0].nbytes != rows * width * DTYPE_BYTES[op.dtype]
-            or op.shape != (rows, 2 * width)
+            op.dtype != "BF16"
+            or any(source.dtype != op.dtype for source in op.sources)
+            or any(source.nbytes != math.prod(source.shape) * DTYPE_BYTES[op.dtype] for source in op.sources)
+            or op.shape[0] < rows
+            or op.shape[1] != 2 * width
         ):
             raise ConversionError("Invalid MLX affine group split")
     elif (
@@ -299,25 +299,29 @@ def write_mlx_widen(op: TensorOperation, output: BinaryIO, chunk_bytes: int) -> 
 
 
 def write_mlx_split_groups(op: TensorOperation, output: BinaryIO, chunk_bytes: int) -> int:
-    """Duplicate each BF16 coefficient for two equal subgroups bit-for-bit."""
+    """Duplicate BF16 group coefficients, optionally concatenating and padding rows."""
     validate_mlx_operation(op)
     if op.kind != "mlx_split_groups":
         raise ConversionError("Invalid MLX group split writer operation")
-    (source,) = op.sources
     capacity = chunk_bytes // 6
-    remaining = source.nbytes // source.itemsize
     peak = 0
-    with _open_tensor(source) as stream:
-        while remaining:
-            count = min(capacity, remaining)
-            payload = stream.read(count * 2)
-            if len(payload) != count * 2:
-                raise ConversionError("Checkpoint tensor was truncated")
-            repeated = np.repeat(np.frombuffer(payload, dtype="<u2"), 2)
-            output.write(memoryview(repeated).cast("B"))
-            peak = max(peak, count * 6)
-            remaining -= count
-            del payload, repeated
+    for source in op.sources:
+        remaining = source.nbytes // source.itemsize
+        with _open_tensor(source) as stream:
+            while remaining:
+                count = min(capacity, remaining)
+                payload = stream.read(count * 2)
+                if len(payload) != count * 2:
+                    raise ConversionError("Checkpoint tensor was truncated")
+                repeated = np.repeat(np.frombuffer(payload, dtype="<u2"), 2)
+                output.write(memoryview(repeated).cast("B"))
+                peak = max(peak, count * 6)
+                remaining -= count
+                del payload, repeated
+    padding = op.nbytes - sum(source.nbytes * 2 for source in op.sources)
+    if padding < 0:
+        raise ConversionError("MLX group padding exceeds output shape")
+    output.write(bytes(padding))
     return peak
 
 

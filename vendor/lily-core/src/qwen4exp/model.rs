@@ -9,7 +9,7 @@
 //! the hashed n-gram embedding; and the full-attention layers run Qwen Sparse
 //! Attention once the context exceeds the indexer budget.
 
-use std::{ops::Deref, path::Path, sync::Arc};
+use std::{ops::{Deref, Range}, path::Path, sync::Arc};
 
 use anyhow::{Result, ensure};
 
@@ -381,13 +381,14 @@ pub struct SharedTextWeights {
     weights: Arc<ResidentWeights>,
     config: Arc<Qwen4ExpConfig>,
     kv_format: KvFormat,
+    loop_adapter: Option<Arc<super::loop_adapter::LoopAdapter>>,
 }
 
 impl SharedTextWeights {
     pub fn into_model(self) -> Result<(MetalContext, Qwen4ExpModel)> {
         let context = MetalContext::new()?;
         let config = Arc::unwrap_or_clone(self.config);
-        let mut model = Qwen4ExpModel::from_weights(&context, config, self.weights)?;
+        let mut model = Qwen4ExpModel::from_weights(&context, config, self.weights, self.loop_adapter)?;
         model.kv_format = self.kv_format;
         model.images_enabled = false;
         Ok((context, model))
@@ -398,6 +399,7 @@ pub struct Qwen4ExpModel {
     pub config: Qwen4ExpConfig,
     _weight_attachment: ResidencyAttachment,
     pub(super) weights: Arc<ResidentWeights>,
+    loop_adapter: Option<Arc<super::loop_adapter::LoopAdapter>>,
     images_enabled: bool,
     pub(super) attn_scale: f32,
     gdn_scale: f32,
@@ -525,6 +527,19 @@ pub struct Snapshot {
     mtp_hidden: Option<Tensor>,
 }
 
+/// Recurrent payload for just one physical layer range. Adaptive loop replay
+/// restores core state per pass while retaining the P1 state for the request.
+struct LoopRecurrentSnapshot {
+    conv_slot: usize,
+    layers: Vec<(usize, Tensor, Tensor)>,
+}
+
+/// Exact P1 values for the mutable tail of core attention caches. The old
+/// prefix is never copied or modified.
+struct LoopAttentionTail {
+    copies: Vec<(Tensor, Tensor)>,
+}
+
 /// Absolute chunk alignment for the experimental text-prefill path, with at
 /// most one requested checkpoint in the span.
 struct PrefillCheckpointPlan {
@@ -590,6 +605,112 @@ impl SnapshotApi for Snapshot {
         self.gdn.iter().map(|(a, b, _)| a.byte_len() + b.byte_len()).sum::<usize>()
             + self.ple.as_ref().map_or(0, |(_, w)| w.byte_len())
             + self.mtp_hidden.as_ref().map_or(0, Tensor::byte_len)
+    }
+}
+
+impl LoopRecurrentSnapshot {
+    fn capture(
+        ctx: &MetalContext,
+        state: &DecodeState,
+        layers: Range<usize>,
+        source_slot: usize,
+    ) -> Result<Self> {
+        let mut selected = Vec::new();
+        let mut sources = Vec::new();
+        for (index, layer) in state.layers.iter().enumerate().take(layers.end).skip(layers.start) {
+            if let LayerState::Gdn { state, conv_windows, .. } = layer {
+                ensure!(source_slot < 2, "loop recurrent window slot");
+                selected.push(index);
+                sources.push(state);
+                sources.push(&conv_windows[source_slot]);
+            }
+        }
+        let mut copies = clone_tensors(ctx, &sources)?.into_iter();
+        let mut snapshots = Vec::with_capacity(selected.len());
+        for index in selected {
+            snapshots.push((index, copies.next().unwrap(), copies.next().unwrap()));
+        }
+        Ok(Self { conv_slot: source_slot, layers: snapshots })
+    }
+
+    fn restore(&self, ctx: &MetalContext, state: &mut DecodeState) -> Result<()> {
+        let mut copies = Vec::with_capacity(self.layers.len() * 2);
+        for (index, saved_state, saved_window) in &self.layers {
+            let Some(LayerState::Gdn { state: current_state, conv_windows, .. }) =
+                state.layers.get(*index)
+            else {
+                anyhow::bail!("loop recurrent layer layout changed")
+            };
+            copies.push(BlitCopy {
+                src: saved_state,
+                src_offset: 0,
+                dst: current_state,
+                dst_offset: 0,
+                len: current_state.byte_len(),
+            });
+            let current_window = &conv_windows[self.conv_slot];
+            copies.push(BlitCopy {
+                src: saved_window,
+                src_offset: 0,
+                dst: current_window,
+                dst_offset: 0,
+                len: current_window.byte_len(),
+            });
+        }
+        ctx.blit_copy(&copies)
+    }
+}
+
+impl LoopAttentionTail {
+    fn capture(
+        ctx: &MetalContext,
+        state: &DecodeState,
+        layers: Range<usize>,
+        pos: usize,
+        rows: usize,
+        ratio: usize,
+    ) -> Result<Self> {
+        let mut targets = Vec::new();
+        for layer in state.layers.iter().take(layers.end).skip(layers.start) {
+            if let LayerState::Attn { k_cache, v_cache, idx_keys, blk_keys } = layer {
+                for cache in [k_cache, v_cache] {
+                    let (_, capacity, width) = (cache.values.shape()[0], cache.values.shape()[1], cache.values.shape()[2]);
+                    for head in 0..cache.values.shape()[0] {
+                        let offset = head * capacity * width + pos * width;
+                        targets.push(cache.values.view(offset, &[rows * width])?);
+                    }
+                    if let Some(scales) = &cache.scales {
+                        let groups = scales.shape()[2];
+                        for head in 0..scales.shape()[0] {
+                            let offset = head * capacity * groups + pos * groups;
+                            targets.push(scales.view(offset, &[rows * groups])?);
+                        }
+                    }
+                }
+                let idx_width = idx_keys.shape()[1];
+                targets.push(idx_keys.view(pos * idx_width, &[rows * idx_width])?);
+                let first_block = pos / ratio;
+                let complete = (pos + rows) / ratio;
+                if complete > first_block {
+                    let width = blk_keys.shape()[1];
+                    targets.push(blk_keys.view(first_block * width, &[(complete - first_block) * width])?);
+                }
+            }
+        }
+        let sources: Vec<_> = targets.iter().collect();
+        let snapshots = clone_tensors(ctx, &sources)?;
+        Ok(Self { copies: targets.into_iter().zip(snapshots).collect() })
+    }
+
+    fn restore(&self, ctx: &MetalContext) -> Result<()> {
+        let copies: Vec<_> = self.copies.iter().map(|(target, saved)| BlitCopy {
+            src: saved,
+            src_offset: 0,
+            dst: target,
+            dst_offset: 0,
+            len: target.byte_len(),
+        }).collect();
+        ctx.blit_copy(&copies)
     }
 }
 
@@ -1407,6 +1528,8 @@ pub(super) struct PrefillScratch {
     pub(super) ids: Tensor,
     x: Tensor,
     pub(super) hyper: Tensor,
+    /// Host-loop adapter anchors; allocated only for the adaptive-loop model.
+    loop_anchor: Option<Tensor>,
     pub(super) hc: HcScratch,
     branch_out: Tensor,
     mlp_gate: Tensor,
@@ -1526,6 +1649,7 @@ impl PrefillScratch {
             ids: Tensor::zeros(ctx, &[m], DType::U32)?,
             x: Tensor::zeros(ctx, &[m, h], bf)?,
             hyper: Tensor::zeros(ctx, &[m, cfg.hc_width()], bf)?,
+            loop_anchor: cfg.adaptive_loop().then(|| Tensor::zeros(ctx, &[m, cfg.hc_width()], bf)).transpose()?,
             hc: HcScratch::new(ctx, cfg, m)?,
             branch_out: Tensor::zeros(ctx, &[m, h], bf)?,
             mlp_gate: Tensor::zeros(ctx, &[m, inter], bf)?,
@@ -1600,6 +1724,7 @@ impl PrefillScratch {
             ids,
             x: prefix_rows(&self.x, m)?,
             hyper: prefix_rows(&self.hyper, m)?,
+            loop_anchor: self.loop_anchor.as_ref().map(|t| prefix_rows(t, m)).transpose()?,
             hc: self.hc.rows(m)?,
             branch_out: prefix_rows(&self.branch_out, m)?,
             mlp_gate: prefix_rows(&self.mlp_gate, m)?,
@@ -1720,6 +1845,12 @@ impl Qwen4ExpModel {
         session_context: Option<weights::SessionContext>,
     ) -> Result<Self> {
         let config = Qwen4ExpConfig::from_model_dir(&dir)?;
+        // Validate the small adapter sidecar before mapping the model shards.
+        let loop_adapter = if config.adaptive_loop() {
+            Some(Arc::new(super::loop_adapter::LoopAdapter::load(dir.as_ref())?))
+        } else {
+            None
+        };
         ensure!(
             config.linear_key_head_dim == GDN_HEAD_DIM
                 && config.linear_value_head_dim == GDN_HEAD_DIM,
@@ -1745,7 +1876,7 @@ impl Qwen4ExpModel {
             expert_usage_out,
             session_context,
         )?;
-        Self::from_weights(ctx, config, Arc::new(ResidentWeights(weights)))
+        Self::from_weights(ctx, config, Arc::new(ResidentWeights(weights)), loop_adapter)
     }
 
     /// Executes a self-contained Uzu converted text artifact through the same
@@ -1777,13 +1908,14 @@ impl Qwen4ExpModel {
             false,
             None,
         )?;
-        Self::from_weights(ctx, config, Arc::new(ResidentWeights(weights)))
+        Self::from_weights(ctx, config, Arc::new(ResidentWeights(weights)), None)
     }
 
     fn from_weights(
         ctx: &MetalContext,
         config: Qwen4ExpConfig,
         weights: Arc<ResidentWeights>,
+        loop_adapter: Option<Arc<super::loop_adapter::LoopAdapter>>,
     ) -> Result<Self> {
         let hasher = match &config.ple {
             Some(p) => Some(NgramHasher::new(
@@ -1807,6 +1939,7 @@ impl Qwen4ExpModel {
             config,
             _weight_attachment: ctx.attach_weights(&weights.residency),
             weights,
+            loop_adapter,
             images_enabled: true,
             attn_scale,
             gdn_scale,
@@ -1827,6 +1960,7 @@ impl Qwen4ExpModel {
             weights: self.weights.clone(),
             config: Arc::new(self.config.clone()),
             kv_format: self.kv_format,
+            loop_adapter: self.loop_adapter.clone(),
         }
     }
 
@@ -2308,6 +2442,7 @@ impl Qwen4ExpModel {
         draw: Draw<'_>,
         park: Option<u64>,
     ) -> Result<EncodedPass<'a>> {
+        ensure!(self.loop_adapter.is_none(), "adaptive-loop model requires synchronous looped decode");
         ensure!(state.spec.is_none(), "decode step during a pending speculative step");
         let pass = ctx.begin_concurrent()?;
         pass.set_label("decode");
@@ -2390,6 +2525,24 @@ impl Qwen4ExpModel {
         draw: Option<Draw<'_>>,
     ) -> Result<()> {
         self.prefill_with_vision(ctx, state, s, tokens, draw, None)
+    }
+
+    /// Synchronous one-token decode for the adaptive loop adapter. The loop's
+    /// extra passes need host-side row transforms between core blocks, so this
+    /// deliberately uses the same batched block path as prompt prefill.
+    pub fn decode_step_looped(
+        &self,
+        ctx: &MetalContext,
+        state: &mut DecodeState,
+        s: &mut Scratch,
+        token: u32,
+        draw: Draw<'_>,
+    ) -> Result<()> {
+        ensure!(self.loop_adapter.is_some(), "adaptive loop adapter is not loaded");
+        ensure!(state.spec.is_none() && state.mtp.is_none(), "adaptive loop decode state unsupported");
+        ensure!(state.pos < state.capacity && token < self.config.vocab_size as u32, "adaptive loop token bounds");
+        self.prefill_chunks(ctx, state, s, &[token], Some(draw), None, None, None)
+            .map(drop)
     }
 
     /// [`Self::prefill`] for a prompt that may carry images: `tokens` are fed
@@ -2634,7 +2787,11 @@ impl Qwen4ExpModel {
                     && state.pos % self.prefill_chunk == PREFILL_MIDPOINT,
             };
             let started = std::time::Instant::now();
-            let encoded = self.encode_batch(ctx, state, s, &ps, mode)?;
+            let encoded = if self.loop_adapter.is_some() {
+                self.encode_batch_looped(ctx, state, s, &ps, mode)?
+            } else {
+                self.encode_batch(ctx, state, s, &ps, mode, None)?
+            };
             let encoded_at = std::time::Instant::now();
             let pending = encoded.commit()?;
             // The next chunk's rows, while this one runs.
@@ -2755,6 +2912,7 @@ impl Qwen4ExpModel {
         s: &Scratch,
         ps: &PrefillScratch,
         mode: BatchMode<'_>,
+        layer_limit: Option<usize>,
     ) -> Result<EncodedPass<'a>> {
         let m = ps.m;
         let pass = self.begin_batched(ctx, m)?;
@@ -2830,9 +2988,20 @@ impl Qwen4ExpModel {
         pass.level_barrier(&[&ps.hyper])?;
 
         let mut gdn_index = 0usize;
-        for (layer_index, (layer, lstate)) in
-            self.weights.layers.iter().zip(state.layers.iter()).enumerate()
+        let loop_core = self.loop_adapter.as_ref().map(|adapter| adapter.core());
+        for (layer_index, (layer, lstate)) in self
+            .weights
+            .layers
+            .iter()
+            .zip(state.layers.iter())
+            .take(layer_limit.unwrap_or(self.weights.layers.len()))
+            .enumerate()
         {
+            if loop_core.as_ref().is_some_and(|core| layer_index == core.start) {
+                let anchor = ps.loop_anchor.as_ref().ok_or_else(|| anyhow::anyhow!("loop anchor scratch missing"))?;
+                copy_words(ctx, &pass, &ps.hyper, anchor)?;
+                pass.level_barrier(&[anchor])?;
+            }
             let ple = match (&layer.ple, &ps.ple, &state.ple) {
                 (Some(w), Some(p), Some(pst)) => Some((w.as_ref(), p, pst)),
                 _ => None,
@@ -3087,6 +3256,177 @@ impl Qwen4ExpModel {
                     pass.level_barrier(&[&sp.verify_tokens])?;
                 }
             }
+        }
+        s.sync.signal_done(&pass)?;
+        pass.end()
+    }
+
+    /// Reference-compatible `commit_p1` execution. The stock pass runs once,
+    /// then the core's current attention tails are reused in-place for each
+    /// replay and restored to P1 before the final suffix is run.
+    fn encode_batch_looped<'a>(
+        &self,
+        ctx: &'a MetalContext,
+        state: &mut DecodeState,
+        s: &Scratch,
+        ps: &PrefillScratch,
+        mode: BatchMode<'_>,
+    ) -> Result<EncodedPass<'a>> {
+        let adapter = self.loop_adapter.as_ref().ok_or_else(|| anyhow::anyhow!("loop adapter missing"))?;
+        let (draw, vision, checkpoint) = match mode {
+            BatchMode::Prefill { draw, vision, checkpoint, .. } => (draw, vision, checkpoint),
+            _ => anyhow::bail!("adaptive loop only supports prefill execution"),
+        };
+        ensure!(
+            vision.is_none()
+                && checkpoint.is_none()
+                && state.spec.is_none()
+                && state.mtp.is_none()
+                && !self.mtp_enabled,
+            "adaptive loop requires text-only non-speculative state without MTP"
+        );
+        let core = adapter.core();
+        ensure!(
+            core.start < core.end && core.end <= self.weights.layers.len(),
+            "adaptive loop core layer range"
+        );
+        let suffix = core.end..self.weights.layers.len();
+        let pre_slot = state.conv_slot;
+        let pre_core = LoopRecurrentSnapshot::capture(ctx, state, core.clone(), pre_slot)?;
+
+        // P1 owns the persistent prefix caches and is the only pass whose
+        // recurrent core state is committed after the replays finish.
+        self.encode_batch(
+            ctx,
+            state,
+            s,
+            ps,
+            BatchMode::Prefill { draw: None, vision: None, checkpoint: None, midpoint_resume: false },
+            Some(core.end),
+        )?
+        .commit()?
+        .wait_retain()?;
+        let p1_slot = 1 - pre_slot;
+        let anchor_tensor = ps.loop_anchor.as_ref().ok_or_else(|| anyhow::anyhow!("loop anchor scratch missing"))?;
+        let anchor = adapter.read_hidden(anchor_tensor, ps.m)?;
+        // The P1 layer-limited pass leaves its final core output in `hyper`.
+        let mut previous = adapter.read_hidden(&ps.hyper, ps.m)?;
+        let mut active = vec![true; ps.m];
+        let mut committed = None;
+
+        for replay in 0..adapter.replay_count() {
+            if !adapter.update_active(&previous, replay, &mut active) {
+                break;
+            }
+            if committed.is_none() {
+                committed = Some((
+                    LoopRecurrentSnapshot::capture(ctx, state, core.clone(), p1_slot)?,
+                    LoopAttentionTail::capture(ctx, state, core.clone(), state.pos, ps.m, self.config.indexer.compress_ratio)?,
+                ));
+            }
+            pre_core.restore(ctx, state)?;
+            let entry = adapter.workspace_entry(&anchor, &previous, replay)?;
+            adapter.write_hidden(&ps.hyper, ps.m, &entry)?;
+            drop(entry);
+            let mut cursor = core.start;
+            for layer in adapter.mixer_layers() {
+                self.encode_loop_layer_group(ctx, state, s, ps, cursor..layer, "qwen4.loop.replay")?;
+                let mut hidden = adapter.read_hidden(&ps.hyper, ps.m)?;
+                adapter.mix(&mut hidden, &previous, replay, layer)?;
+                adapter.write_hidden(&ps.hyper, ps.m, &hidden)?;
+                cursor = layer;
+            }
+            self.encode_loop_layer_group(ctx, state, s, ps, cursor..core.end, "qwen4.loop.replay")?;
+            let mut next = adapter.read_hidden(&ps.hyper, ps.m)?;
+            for (row, is_active) in active.iter().copied().enumerate() {
+                if !is_active {
+                    let range = row * self.config.hc_width()..(row + 1) * self.config.hc_width();
+                    next[range.clone()].copy_from_slice(&previous[range]);
+                }
+            }
+            adapter.write_hidden(&ps.hyper, ps.m, &next)?;
+            previous = adapter.read_hidden(&ps.hyper, ps.m)?;
+        }
+
+        if let Some((snapshot, tail)) = committed {
+            snapshot.restore(ctx, state)?;
+            tail.restore(ctx)?;
+        }
+        self.encode_loop_layer_group(ctx, state, s, ps, suffix, "qwen4.loop.suffix")?;
+        self.encode_loop_head(ctx, s, ps, draw)
+    }
+
+    fn encode_loop_layer_group(
+        &self,
+        ctx: &MetalContext,
+        state: &DecodeState,
+        s: &Scratch,
+        ps: &PrefillScratch,
+        layers: Range<usize>,
+        label: &'static str,
+    ) -> Result<()> {
+        if layers.is_empty() {
+            return Ok(());
+        }
+        let pass = self.begin_batched(ctx, ps.m)?;
+        pass.set_label(label);
+        for layer_index in layers {
+            let layer = self.weights.layers.get(layer_index).ok_or_else(|| anyhow::anyhow!("loop layer index"))?;
+            let lstate = state.layers.get(layer_index).ok_or_else(|| anyhow::anyhow!("loop state index"))?;
+            self.block_batched(
+                ctx,
+                &pass,
+                layer_index,
+                layer,
+                lstate,
+                &ps.hyper,
+                state.pos,
+                state.conv_slot,
+                s,
+                ps,
+                None,
+                None,
+                None,
+                None,
+                false,
+                Rope::Delta(state.rope_delta),
+            )?;
+        }
+        pass.end()?.commit()?.wait_retain()?;
+        Ok(())
+    }
+
+    fn encode_loop_head<'a>(
+        &self,
+        ctx: &'a MetalContext,
+        s: &Scratch,
+        ps: &PrefillScratch,
+        draw: Option<Draw<'_>>,
+    ) -> Result<EncodedPass<'a>> {
+        let pass = self.begin_batched(ctx, ps.m)?;
+        pass.set_label("qwen4.loop.head");
+        if let Some(draw) = draw {
+            gather_row_bf16(ctx, &pass, &ps.hyper, &s.hyper, ps.m - 1)?;
+            pass.level_barrier(&[&s.hyper])?;
+            if self.config.qwen4_moe() && ps.m > 1 {
+                self.hc_read_batched(ctx, &pass, &self.weights.final_mixer, &ps.hyper, s, ps)?;
+                gather_row_bf16(ctx, &pass, &ps.hc.mixed, &s.hc.mixed, ps.m - 1)?;
+                pass.level_barrier(&[&s.hc.mixed])?;
+            } else {
+                self.hc_read_decode(ctx, &pass, &self.weights.final_mixer, s)?;
+            }
+            quant::gemv_quant_logits(
+                ctx,
+                &pass,
+                &self.weights.lm_head,
+                &s.hc.mixed,
+                &s.logits,
+                self.config.bf16_head_values(),
+            )?;
+            pass.level_barrier(&[&s.logits])?;
+            let out = s.next_token.view(0, &[1])?;
+            sample_f32(ctx, &pass, &s.logits, &s.sampler, draw.params, draw.step, &out)?;
+            pass.level_barrier(&[&s.next_token])?;
         }
         s.sync.signal_done(&pass)?;
         pass.end()
@@ -6685,3 +7025,6 @@ pub use shared_decode::{BatchDecodeRow, BatchDecodeState, SharedBatchDecoder};
 #[cfg(test)]
 #[path = "official_gdn_state_lifecycle_tests.rs"]
 mod official_gdn_state_lifecycle_tests;
+#[cfg(test)]
+#[path = "loop_state_lifecycle_tests.rs"]
+mod loop_state_lifecycle_tests;

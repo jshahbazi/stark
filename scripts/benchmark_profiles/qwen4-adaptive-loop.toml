@@ -1,0 +1,36 @@
+schema = "stark-benchmark-profile-v1"
+key = "qwen4-adaptive-loop"
+title = "Adaptive Looped Qwen4-35B-A3B 4-bit"
+# The matched Rapid-MLX reference adapter and natural-text quality run are pending.
+status = "draft"
+
+[source]
+repo = "rapid-mlx/Adaptive-Looped-Qwen4-35B-A3B-4bit-MLX"
+revision = "94b68597b3085984977f986cbcf6bb1167dbe59b"
+
+[client]
+reasoning = "off"
+cache_tag_base = "qwen4loop"
+
+[stark]
+served_model_id = "qwen4-adaptive-loop"
+model_type = "qwen4_moe"
+vocab_size = 248320
+chat_adapter = "think-tags-v1"
+template_sha256 = "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0"
+image_capable = false
+drafting = "engine-default"
+default_artifact = "adaptive-4bit"
+
+[stark.context]
+minimum = 8192
+maximum = 34816
+burst = 2048
+
+[stark.artifacts.adaptive-4bit]
+description = "Matched 4-bit text weights with the three-pass adaptive adapter and pass-one cache commit"
+quantization = "MLX affine 4-bit"
+match = "rapid-adaptive-loop-4bit"
+path = "models/qwen4-adaptive-loop"
+repo = "rapid-mlx/Adaptive-Looped-Qwen4-35B-A3B-4bit-MLX"
+revision = "94b68597b3085984977f986cbcf6bb1167dbe59b"

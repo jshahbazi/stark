@@ -161,6 +161,29 @@ stark-convert [SOURCE] [options]
 
 The command prints one JSON object on success and `{"status":"error","error_category":...}` on failure. See [errors](#errors).
 
+## Adaptive Looped Qwen4 preparation
+
+`qwen4-adaptive-loop` prepares the pinned Rapid-MLX text checkpoint from a local
+snapshot. Stark preserves the packed 4-bit weights and rearranges the per-head
+PLE table for the native loader. The adaptive runtime executes up to three
+middle-core passes and commits only the first pass's core cache. The source
+contains no vision or MTP weights. [Pinned checkpoint](https://huggingface.co/rapid-mlx/Adaptive-Looped-Qwen4-35B-A3B-4bit-MLX/tree/94b68597b3085984977f986cbcf6bb1167dbe59b)
+
+```sh
+hf download rapid-mlx/Adaptive-Looped-Qwen4-35B-A3B-4bit-MLX \
+  --revision 94b68597b3085984977f986cbcf6bb1167dbe59b \
+  --local-dir models/qwen4-adaptive-loop-source
+uv run --project tools/converter --locked --python 3.13.13 \
+  python -m stark_convert.hybrid_prepare qwen4-adaptive-loop \
+  --source-dir models/qwen4-adaptive-loop-source --output models/qwen4-adaptive-loop
+cargo +1.98.1 build --locked --release -p stark-generate -p stark-template
+./scripts/stark chat --model-path models/qwen4-adaptive-loop
+```
+
+The importer verifies the source shard digests, writes a separate artifact and
+records both identities in `native-source.json`. Allow disk space for both
+copies during preparation. [Native preflight](../../docs/model-experiments/2026-12-10-qwen4-adaptive-loop-preflight.md) · [Draft benchmark profile](../../scripts/benchmark_profiles/qwen4-adaptive-loop.toml)
+
 ## Native Ripple preparation
 
 Ripple-65B Preview uses its own native Rust architecture. Prepare the pinned

@@ -643,6 +643,16 @@ pub fn load_checkpoint(
         ckpt.meta(&format!("{PREFIX}embed_tokens.weight")).is_some(),
         "unsupported canonical Qwen affine checkpoint layout"
     );
+    if config.adaptive_loop() {
+        let mtp = ckpt.names().filter(|name| name.starts_with(MTP_PREFIX)).count();
+        ensure!(mtp == 0, "adaptive-loop Qwen4 text pack unexpectedly contains {mtp} MTP tensors");
+        let vision = ckpt.names().filter(|name| name.starts_with(VISION_PREFIX)).count();
+        ensure!(vision == 0, "adaptive-loop Qwen4 text pack unexpectedly contains {vision} vision tensors");
+    }
+    if config.mtp.is_none() {
+        let stray = ckpt.names().filter(|name| name.starts_with(MTP_PREFIX)).count();
+        ensure!(stray == 0, "checkpoint holds {stray} MTP tensors but config.json declares no lily.mtp block");
+    }
     // The config must match the weights in both directions: a tower in the
     // files that config.json does not declare would otherwise be skipped
     // silently; a declared tower whose tensors are missing fails below.

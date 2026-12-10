@@ -1024,7 +1024,7 @@ impl LilyModel {
             model: &self.model,
             context: &self.context,
             state: &mut self.state,
-            scratch: &self.scratch,
+            scratch: &mut self.scratch,
             usable: &mut self.usable,
             vocab_size: self.vocab_size,
             max_context: self.max_context,
@@ -1068,7 +1068,7 @@ impl LilyModel {
             model: &self.model,
             context: &self.context,
             state: &mut self.state,
-            scratch: &self.scratch,
+            scratch: &mut self.scratch,
             usable: &mut self.usable,
             vocab_size: self.vocab_size,
             max_context: self.max_context,
@@ -1197,7 +1197,7 @@ impl LilyModel {
                     self.usable = true;
                     return Err(error);
                 }
-                self.forward_decode_admitted(token, expected_position, held_draw)?;
+                let slot = self.forward_decode_admitted(token, expected_position, held_draw)?;
                 if self.state.pos != expected_position {
                     return Err(Error::Invalid("mixed precision prefill position"));
                 }
@@ -1206,7 +1206,7 @@ impl LilyModel {
                 // admitted span if either phase fails and reset must drain it.
                 self.pending.clear();
                 self.usable = true;
-                Ok(1)
+                Ok(slot)
             } else {
                 // Preserve legacy/reference execution and cold N1 prefill.
                 self.prefill_pending(self.pending.len(), Some(draw), before_pass)?;
@@ -1221,12 +1221,12 @@ impl LilyModel {
         } else {
             let _scope = profile::Scope::new("qwen.mixed.decode");
             self.usable = false;
-            self.forward_decode_admitted(token, expected_position, draw)?;
+            let slot = self.forward_decode_admitted(token, expected_position, draw)?;
             self.usable = true;
             if self.state.pos != expected_position {
                 return Err(Error::Invalid("mixed precision decode position"));
             }
-            Ok(1)
+            Ok(slot)
         }
     }
 
@@ -1367,10 +1367,16 @@ impl LilyModel {
         token: u32,
         expected_position: usize,
         draw: Draw<'_>,
-    ) -> Result<()> {
+    ) -> Result<usize> {
         self.state
             .ensure_capacity(&self.context, expected_position)
             .map_err(|_| Error::Invalid("mixed precision context growth failed"))?;
+        if self.model.config.adaptive_loop() {
+            self.model
+                .decode_step_looped(&self.context, &mut self.state, &mut self.scratch, token, draw)
+                .map_err(|_| Error::Invalid("Qwen4 adaptive decode failed"))?;
+            return Ok(0);
+        }
         // The caller may have sampled a different token from our last
         // greedy draw. Always overwrite the input before staging/encoding.
         {
@@ -1403,7 +1409,7 @@ impl LilyModel {
         }
         record_gpu_profile();
         self.state.advance(1);
-        Ok(())
+        Ok(1)
     }
 }
 
@@ -1726,7 +1732,7 @@ pub struct GreedyDecode<'a> {
     model: &'a Qwen4ExpModel,
     context: &'a MetalContext,
     state: &'a mut DecodeState,
-    scratch: &'a Scratch,
+    scratch: &'a mut Scratch,
     usable: &'a mut bool,
     vocab_size: usize,
     max_context: usize,
@@ -1826,11 +1832,15 @@ impl<'a> GreedyDecode<'a> {
             current.pass.wait_polled().map_err(|_| Error::Invalid("mixed precision greedy execution failed"))?;
         }
         record_gpu_profile();
+        self.read_draw(current.output_slot).map(|token| (token, current.output_slot))
+    }
+
+    fn read_draw(&self, slot: usize) -> Result<u32> {
         let values = {
             let _scope = profile::Scope::bytes("qwen.mixed.greedy_readback", 4);
             self.scratch
                 .next_token
-                .view(current.output_slot, &[1])
+                .view(slot, &[1])
                 .and_then(|slot| slot.to_u32())
                 .map_err(|_| Error::Invalid("mixed precision greedy readout failed"))?
         };
@@ -1838,13 +1848,24 @@ impl<'a> GreedyDecode<'a> {
         if token as usize >= self.vocab_size {
             return Err(Error::Invalid("mixed precision greedy token ID"));
         }
-        Ok((token, current.output_slot))
+        Ok(token)
     }
 
     fn next_draw(
         &mut self,
         batch: Option<&mut dyn Qwen4BatchDecode>,
     ) -> Result<u32> {
+        if self.model.config.adaptive_loop() {
+            run_adaptive_decode(self.model, self.context, self.state, self.scratch, self.start.token)?;
+            let token = self.read_draw(0)?;
+            self.start = GreedyReadout {
+                token,
+                slot: 0,
+                position: self.state.pos,
+            };
+            self.produced += 1;
+            return Ok(token);
+        }
         let wants_row = batch.as_ref().is_some_and(|batch| batch.wants_row());
         if self.current.is_none() {
             if let Some(batch) = batch.filter(|_| wants_row) {
@@ -1955,6 +1976,22 @@ impl Drop for GreedyDecode<'_> {
     }
 }
 
+fn run_adaptive_decode(
+    model: &Qwen4ExpModel,
+    context: &MetalContext,
+    state: &mut DecodeState,
+    scratch: &mut Scratch,
+    token: u32,
+) -> Result<()> {
+    let greedy = SamplingParams::greedy();
+    let draw = Draw { params: &greedy, step: state.pos };
+    model
+        .decode_step_looped(context, state, scratch, token, draw)
+        .map_err(|_| Error::Invalid("Qwen4 adaptive decode failed"))?;
+    record_gpu_profile();
+    Ok(())
+}
+
 enum SampledFailure {
     Forward(Error),
     Sampler(Error),
@@ -1976,7 +2013,7 @@ where
     model: &'a Qwen4ExpModel,
     context: &'a MetalContext,
     state: &'a mut DecodeState,
-    scratch: &'a Scratch,
+    scratch: &'a mut Scratch,
     usable: &'a mut bool,
     vocab_size: usize,
     max_context: usize,
@@ -2077,6 +2114,10 @@ where
             current.wait_polled().map_err(|_| Error::Invalid("mixed precision sampled execution failed"))?;
         }
         record_gpu_profile();
+        self.read_logits()
+    }
+
+    fn read_logits(&self) -> Result<Vec<f32>> {
         let logits = {
             let _scope = profile::Scope::bytes("qwen.mixed.logit_readback", self.vocab_size * 4);
             self.scratch.logits().to_f32().map_err(|_| Error::Invalid("mixed precision sampled readout failed"))?
@@ -2089,19 +2130,27 @@ where
     }
 
     fn next_draw(&mut self) -> std::result::Result<u32, SampledFailure> {
-        if self.current.is_none() {
-            let next = self.encode()?;
-            self.submit(next, self.first)?;
-            self.encode_ahead()?;
-        }
-        let logits = self.finish_current()?;
+        let looped = self.model.config.adaptive_loop();
+        let logits = if looped {
+            run_adaptive_decode(self.model, self.context, self.state, self.scratch, self.first)?;
+            self.read_logits()?
+        } else {
+            if self.current.is_none() {
+                let next = self.encode()?;
+                self.submit(next, self.first)?;
+                self.encode_ahead()?;
+            }
+            self.finish_current()?
+        };
         let token = (self.sample)(&logits).map_err(SampledFailure::Sampler)?;
         if token as usize >= self.vocab_size {
             return Err(SampledFailure::Sampler(Error::Invalid("mixed precision sampled token ID")));
         }
         drop(logits);
         self.produced += 1;
-        if self.produced < self.remaining {
+        if looped {
+            self.first = token;
+        } else if self.produced < self.remaining {
             let next = self.ahead.take().ok_or(Error::Invalid("mixed precision sampled encoding missing"))?;
             self.submit(next, token)?;
             self.encode_ahead()?;

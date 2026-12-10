@@ -166,7 +166,7 @@ impl Qwen4ExpModel {
             "invalid candidate verification state"
         );
         let ps = capacity.rows(rows)?;
-        let pass = self.encode_batch(ctx, state, s, &ps, BatchMode::VerifyHost)?;
+        let pass = self.encode_batch(ctx, state, s, &ps, BatchMode::VerifyHost, None)?;
         Ok(EncodedVerification {
             pass,
             rows,

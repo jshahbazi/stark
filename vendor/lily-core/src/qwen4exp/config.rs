@@ -512,6 +512,9 @@ pub const VISION_PREFIX: &str = "model.visual.";
 
 pub const FORMAT: &str = "qwen4_exp-affine-v1";
 pub const QWEN4_MOE_FORMAT: &str = "qwen4_moe-affine-v1";
+/// Adaptive-Looped Qwen4 retains the same trunk tensors but adds a separately
+/// versioned loop adapter and altered execution schedule.
+pub const QWEN4_ADAPTIVE_LOOP_FORMAT: &str = "qwen4_moe-adaptive-loop-affine-v1";
 
 /// Hex digits of [`checkpoint_identity`] kept in the disk tier's key.
 const CHECKPOINT_ID_HEX: usize = 12;
@@ -565,6 +568,10 @@ pub const MROPE_SECTION: &[usize] = &[11, 11, 10];
 /// The parsed, validated Qwen hybrid model configuration.
 #[derive(Clone, Debug)]
 pub struct Qwen4ExpConfig {
+    /// Runs the Rapid-MLX adaptive repeat schedule over the retained physical
+    /// Qwen4 block. This is selected by a distinct artifact format and requires
+    /// the sidecar adapter at model load.
+    pub adaptive_loop: bool,
     pub hidden_size: usize,
     pub num_hidden_layers: usize,
     pub layer_types: Vec<LayerType>,
@@ -1022,9 +1029,30 @@ mod official_mlx_tests {
         };
         let config = parse(&artifact).unwrap();
         assert!(config.qwen4_moe());
+        assert!(!config.adaptive_loop());
         assert_eq!(config.norm_weight_bias(), 1.0);
         assert_eq!(config.gdn_conv_channels(), 8192);
         assert_eq!(config.ple.unwrap().head_dim(), 128);
+
+        let mut adaptive = artifact.clone();
+        adaptive["lily"]["format"] = json!(QWEN4_ADAPTIVE_LOOP_FORMAT);
+        adaptive["lily"]["mtp"] = serde_json::Value::Null;
+        adaptive["lily"]["vision"] = serde_json::Value::Null;
+        adaptive["lily"]["quantization"]["q8_groups"] = json!([]);
+        adaptive["text_config"]["split_ngram_parts"] = json!(1);
+        adaptive.as_object_mut().unwrap().remove("vision_config");
+        let adaptive = parse(&adaptive).unwrap();
+        assert!(adaptive.qwen4_moe());
+        assert!(adaptive.adaptive_loop());
+        assert!(adaptive.mtp.is_none());
+        assert!(adaptive.vision.is_none());
+        assert!(adaptive.storage.q8_groups().is_empty());
+
+        // The regular release format still requires the original head and
+        // image tower contract; the text-only exception is artifact-specific.
+        let mut missing = artifact.clone();
+        missing["lily"]["mtp"] = serde_json::Value::Null;
+        assert!(parse(&missing).is_err());
         for (pointer, value) in [
             ("/lily/format", json!(FORMAT)),
             ("/qwen4_norm_convention", json!("folded")),
@@ -1066,11 +1094,18 @@ impl Qwen4ExpConfig {
         let wrapper: WrapperJson =
             serde_json::from_slice(bytes).context("parsing config.json")?;
         let released = wrapper.model_type == "qwen4_moe";
+        let adaptive_loop = released && wrapper.lily.format == QWEN4_ADAPTIVE_LOOP_FORMAT;
         ensure!(
             released || wrapper.model_type == "qwen4_exp",
             "unsupported Qwen model type"
         );
-        let expected_format = if released { QWEN4_MOE_FORMAT } else { FORMAT };
+        let expected_format = if adaptive_loop {
+            QWEN4_ADAPTIVE_LOOP_FORMAT
+        } else if released {
+            QWEN4_MOE_FORMAT
+        } else {
+            FORMAT
+        };
         ensure!(
             wrapper.lily.format == expected_format,
             "checkpoint format {:?} != {expected_format}",
@@ -1082,10 +1117,14 @@ impl Qwen4ExpConfig {
                     .pointer("/text_config/model_type")
                     .and_then(serde_json::Value::as_str)
                     == Some("qwen4_moe_text")
-                    && value
-                        .pointer("/vision_config/model_type")
-                        .and_then(serde_json::Value::as_str)
-                        == Some("qwen4_moe_vision")
+                    && (adaptive_loop
+                        && wrapper.lily.vision.is_none()
+                        && wrapper.vision_config.is_none()
+                        || !adaptive_loop
+                            && value
+                                .pointer("/vision_config/model_type")
+                                .and_then(serde_json::Value::as_str)
+                                == Some("qwen4_moe_vision"))
                     && value
                         .get("qwen4_norm_convention")
                         .and_then(serde_json::Value::as_str)
@@ -1240,6 +1279,7 @@ impl Qwen4ExpConfig {
         };
 
         let config = Self {
+            adaptive_loop,
             hidden_size: t.hidden_size,
             num_hidden_layers: t.num_hidden_layers,
             layer_types: t.layer_types,
@@ -1276,7 +1316,7 @@ impl Qwen4ExpConfig {
             mtp,
             vision,
         };
-        config.validate_geometry(released)?;
+        config.validate_geometry(released, adaptive_loop)?;
         config.validate_vision()?;
         Ok(config)
     }
@@ -1416,7 +1456,7 @@ impl Qwen4ExpConfig {
     }
 
     /// The affine graph is shared, with distinct admission for each geometry.
-    fn validate_geometry(&self, released: bool) -> Result<()> {
+    fn validate_geometry(&self, released: bool, adaptive_loop: bool) -> Result<()> {
         let layer_pattern = self.layer_types.iter().enumerate().all(|(i, ty)| {
             *ty == if i % 4 == 3 {
                 LayerType::FullAttention
@@ -1436,8 +1476,8 @@ impl Qwen4ExpConfig {
                 && self.hc_lowrank == 256
                 && self.gdn_gate == GateAct::Sigmoid
                 && self.norm_topk_prob
-                && self.mtp.is_some()
-                && self.vision.as_ref().is_some_and(|v| {
+                && (adaptive_loop || self.mtp.is_some())
+                && (adaptive_loop && self.vision.is_none() || self.vision.as_ref().is_some_and(|v| {
                     v.depth == 27
                         && v.hidden_size == 1152
                         && v.intermediate_size == 4304
@@ -1448,11 +1488,13 @@ impl Qwen4ExpConfig {
                         && v.video_token_id == 248_057
                         && v.vision_start_token_id == 248_053
                         && v.vision_end_token_id == 248_054
-                })
+                }))
                 && self.ple.as_ref().is_some_and(|p| {
-                    p.table_shards == 128 && p.ngram_size == 3 && p.heads_per_ngram == 8
+                    p.table_shards == if adaptive_loop { 1 } else { 128 }
+                        && p.ngram_size == 3
+                        && p.heads_per_ngram == 8
                 })
-                && self.storage.q8_groups().len() == Q8Group::ALL.len()
+                && (adaptive_loop || self.storage.q8_groups().len() == Q8Group::ALL.len())
                 && !self.storage.draft_head_copy()
         } else {
             self.hidden_size == 2560
@@ -1500,6 +1542,11 @@ impl Qwen4ExpConfig {
     /// The released 35B MoE is the only admitted variant at this width.
     pub fn qwen4_moe(&self) -> bool {
         self.hidden_size == 2048
+    }
+
+    /// Whether the dedicated Rapid-MLX adaptive loop schedule is required.
+    pub fn adaptive_loop(&self) -> bool {
+        self.adaptive_loop
     }
 
     /// Rotary dims of each attention head (the rest pass through unrotated).

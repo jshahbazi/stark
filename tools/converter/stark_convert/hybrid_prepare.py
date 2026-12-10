@@ -21,7 +21,7 @@ from pathlib import Path
 
 from huggingface_hub import snapshot_download
 
-from . import hy4_prepare, hy4_stq_preflight, inkling_prepare, qwen4_oq4e, qwen38_external
+from . import hy4_prepare, hy4_stq_preflight, inkling_prepare, qwen4_adaptive, qwen4_oq4e, qwen38_external
 from .cli import _publish
 from .progress import (
     FDProgressSink,
@@ -35,6 +35,29 @@ from .sources import SourceSnapshot, _verified_hashes, huggingface_repository
 from .streaming import ConversionError, UnsupportedConversion, load_checkpoint, read_safetensors_header
 
 SOURCES = {
+    qwen4_adaptive.CHOICE: {
+        "architecture": qwen4_adaptive.ARCHITECTURE,
+        "weights_repo": qwen4_adaptive.REPOSITORY,
+        "weights_revision": qwen4_adaptive.REVISION,
+        "weights_patterns": [
+            "config.json",
+            qwen4_adaptive.INDEX,
+            *qwen4_adaptive.WEIGHT_SHARDS,
+            *qwen4_adaptive.SIDECARS,
+            *qwen4_adaptive.METADATA,
+        ],
+        "weight_bytes": sum(size for size, _digest in qwen4_adaptive.SHARDS.values()),
+        "weight_shards": len(qwen4_adaptive.WEIGHT_SHARDS),
+        "weight_extension": ".safetensors",
+        "required_weight_files": list(qwen4_adaptive.WEIGHT_SHARDS),
+        "required_files": [
+            "config.json",
+            qwen4_adaptive.INDEX,
+            *qwen4_adaptive.SIDECARS,
+            *qwen4_adaptive.METADATA,
+        ],
+        "quantization": "MLX affine 4-bit group 64 with adaptive loop",
+    },
     # The default Inkling choice downloads the original, then publishes the
     # derived 8-bit artifact; the original stays available under its own name.
     inkling_prepare.CHOICE: inkling_prepare.AFFINE8_SOURCE,
@@ -558,6 +581,11 @@ def prepared_identity(directory: Path) -> dict | None:
     try:
         config_path = directory / "config.json"
         config = _json(config_path)
+        if (
+            config.get("model_type") == qwen4_adaptive.ARCHITECTURE
+            and config.get("lily", {}).get("format") == qwen4_adaptive.LAYOUT
+        ):
+            return qwen4_adaptive.prepared_identity(directory)
         if config.get("model_type") == "qwen4_moe":
             return qwen4_oq4e.prepared_identity(directory)
         if config.get("model_type") == inkling_prepare.FAMILY:
@@ -754,7 +782,17 @@ def prepare(
     offline: bool = False,
     progress: ProgressCallback | ProgressReporter | None = None,
     artifact_mode: str | None = None,
+    source_dir: Path | None = None,
 ) -> dict:
+    if choice == qwen4_adaptive.CHOICE:
+        if source_dir is None:
+            raise ValueError("adaptive-loop preparation requires --source-dir to avoid a second checkpoint download")
+        if artifact_mode not in (None, "text"):
+            raise ValueError("the pinned Adaptive-Looped Qwen4 artifact is text-only")
+        receipt = qwen4_adaptive.prepare(source_dir, output, progress=progress)
+        return {**receipt, "status": "prepared"}
+    if source_dir is not None:
+        raise ValueError("--source-dir is supported only for qwen4-adaptive-loop")
     inkling = choice in inkling_prepare.CHOICES
     stq = choice == hy4_stq_preflight.CHOICE
     qwen4 = choice == qwen4_oq4e.CHOICE
@@ -1092,6 +1130,9 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--artifact-mode", choices=("text", "vision-language"))
+    parser.add_argument(
+        "--source-dir", type=Path, help="Use a verified local checkpoint directory (adaptive-loop only)"
+    )
     parser.add_argument("--upgrade-images", action="store_true", help="Upgrade the existing --output folder in place")
     parser.add_argument(
         "--upgrade-8bit",
@@ -1115,6 +1156,8 @@ def main(argv=None):
             receipt = prepare_image_artifact(args.output, args.model)
         else:
             options = {"artifact_mode": args.artifact_mode} if args.artifact_mode is not None else {}
+            if args.source_dir is not None:
+                options["source_dir"] = args.source_dir
             receipt = prepare(args.model, args.output, offline=args.offline, progress=progress_sink, **options)
     except (Exception, KeyboardInterrupt) as error:
         if progress_sink is not None and not isinstance(error, KeyboardInterrupt):

@@ -764,6 +764,19 @@ def write_plan(
             if op.kind in mlx_operations:
                 validate_mlx_operation(op)
     for op in operations:
+        if op.kind == "fuse_pad":
+            if (
+                not op.sources
+                or len(op.shape) != 2
+                or op.dtype not in DTYPE_BYTES
+                or any(source.dtype != op.dtype or len(source.shape) != 2 for source in op.sources)
+                or len({source.shape[1] for source in op.sources}) != 1
+                or op.shape[1] != op.sources[0].shape[1]
+                or op.shape[0] < sum(source.shape[0] for source in op.sources)
+                or op.nbytes < sum(source.nbytes for source in op.sources)
+            ):
+                raise ConversionError("Invalid concatenated tensor operation")
+    for op in operations:
         if op.kind == "transpose_f32" and (
             len(op.sources) != 1
             or op.dtype != "F32"
@@ -813,6 +826,17 @@ def write_plan(
                     peak = max(peak, transpose_f32(op.sources[0], output, chunk_bytes))
                 elif op.kind == "vision_patch_transpose":
                     peak = max(peak, transpose_vision_patch(op, output, chunk_bytes))
+                elif op.kind == "fuse_pad":
+                    for source in op.sources:
+                        peak = max(peak, _copy(source, output, chunk_bytes))
+                    padding = op.nbytes - sum(source.nbytes for source in op.sources)
+                    if padding < 0:
+                        raise ConversionError("Concatenated tensor sources exceed the output shape")
+                    zero = bytes(min(chunk_bytes, 1024 * 1024))
+                    while padding:
+                        count = min(padding, len(zero))
+                        output.write(zero[:count])
+                        padding -= count
                 elif op.kind == "mlx_params":
                     from .compressed import write_mlx_params
 

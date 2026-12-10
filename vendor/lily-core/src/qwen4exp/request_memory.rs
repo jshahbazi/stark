@@ -236,6 +236,9 @@ fn scratch(
         return Some(s);
     }
     let m = rows as u128;
+    if c.adaptive_loop() {
+        s.add(&[m, wide], 2, 1)?;
+    }
     hc(&mut s, c, m)?;
     ple(&mut s, c, m)?;
     moe(&mut s, c, m, true)?;
@@ -269,12 +272,39 @@ fn scratch(
     Some(s)
 }
 
+fn loop_workspace(c: &Qwen4ExpConfig, format: KvFormat, rows: usize) -> Option<Inventory> {
+    let mut extra = Inventory::default();
+    if !c.adaptive_loop() {
+        return Some(extra);
+    }
+    let core = c.layer_types.get(crate::qwen4exp::loop_adapter::CORE_LAYERS)?;
+    let gdn = core.iter().filter(|layer| **layer == LayerType::LinearAttention).count() as u128;
+    let attn = core.iter().filter(|layer| **layer == LayerType::FullAttention).count() as u128;
+    let m = rows as u128;
+    let width = c.hc_width() as u128;
+    let heads = c.num_key_value_heads as u128;
+    let key_bytes = kv_row_bytes(format, c.head_dim as u128)?;
+    // The historical prefix is read in place. Only the current values,
+    // affine planes and indexer rows written by pass one are copied.
+    extra.add(&[heads, m, key_bytes], 1, 2 * attn)?;
+    extra.add(&[m, INDEXER_D as u128], 2, attn)?;
+    extra.add(&[m.div_ceil(c.indexer.compress_ratio as u128), INDEXER_D as u128], 2, attn)?;
+    // The core retains one snapshot before and one snapshot after pass one.
+    extra.add(&[c.linear_num_value_heads as u128, GDN_HEAD_DIM as u128, GDN_HEAD_DIM as u128], 4, 2 * gdn)?;
+    extra.add(&[c.gdn_conv_channels() as u128, c.linear_conv_kernel_dim.checked_sub(1)? as u128], 2, 2 * gdn)?;
+    // Synchronized F32 activations and Accelerate projection intermediates.
+    extra.add(&[m, width], 4, 6)?;
+    extra.add(&[m, width], 2, 1)?;
+    extra.add(&[m, 128], 4, 1)?;
+    Some(extra)
+}
+
 impl Qwen4ExpModel {
     /// One coordinator's scratch for any admitted Qwen4 lane. This excludes
     /// weights and request states, already owned and budgeted by the lanes.
     pub fn shared_batch_scratch_bytes(&self, context: &MetalContext) -> Option<usize> {
         let c = &self.config;
-        if !c.qwen4_moe() {
+        if !c.qwen4_moe() || c.adaptive_loop() {
             return None;
         }
         let rows = crate::qwen4exp::QWEN4_MAX_BATCH_ROWS;
@@ -460,7 +490,8 @@ fn additional_request_memory(
         caches
             .checked_add(scratch_bytes)?
             .checked_add(snapshots)?
-            .checked_add(workspace)?,
+            .checked_add(workspace)?
+            .checked_add(loop_workspace(c, format, rows)?.bytes)?,
     )
     .ok()
 }
@@ -595,6 +626,7 @@ fn request_inventory(
         .checked_next_power_of_two()?
         .min(prefill_chunk);
     let scratch = scratch(c, kv_format, capacity, rows, mtp)?;
+    let loop_extra = loop_workspace(c, kv_format, rows)?;
     // Growth may keep old/new cache and scratch owners alive together.
     let bytes = state
         .bytes
@@ -603,10 +635,11 @@ fn request_inventory(
         .checked_add((input_tokens as u128).checked_mul(16)?)?
         .checked_add((capacity as u128).checked_mul(16)?)?
         .checked_add((c.vocab_size as u128).checked_mul(64)?)?
-        .checked_add(8 * 1024 * 1024)?;
+        .checked_add(8 * 1024 * 1024)?
+        .checked_add(loop_extra.bytes)?;
     Some((
         usize::try_from(bytes).ok()?,
-        usize::try_from(state.max_buffer.max(scratch.max_buffer)).ok()?,
+        usize::try_from(state.max_buffer.max(scratch.max_buffer).max(loop_extra.max_buffer)).ok()?,
     ))
 }
 
@@ -641,6 +674,7 @@ mod tests {
 
     fn geometry() -> Qwen4ExpConfig {
         Qwen4ExpConfig {
+            adaptive_loop: false,
             hidden_size: 2560,
             num_hidden_layers: 2,
             layer_types: vec![LayerType::LinearAttention, LayerType::FullAttention],

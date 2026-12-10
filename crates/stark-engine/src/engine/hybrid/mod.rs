@@ -367,7 +367,10 @@ fn glm_exl3_checkpoint(config: &Value) -> bool {
 fn released_qwen_checkpoint(config: &Value) -> bool {
     config.get("model_type").and_then(Value::as_str) == Some("qwen4_moe")
         && config.pointer("/text_config/model_type").and_then(Value::as_str) == Some("qwen4_moe_text")
-        && config.pointer("/lily/format").and_then(Value::as_str) == Some("qwen4_moe-affine-v1")
+        && matches!(
+            config.pointer("/lily/format").and_then(Value::as_str),
+            Some("qwen4_moe-affine-v1" | "qwen4_moe-adaptive-loop-affine-v1")
+        )
 }
 
 fn mixed_precision_checkpoint(config: &Value) -> bool {
@@ -1825,6 +1828,9 @@ mod tests {
         });
         assert!(released_qwen_checkpoint(&prepared));
         assert!(mixed_precision_checkpoint(&prepared));
+        let mut looped = prepared.clone();
+        looped["lily"]["format"] = serde_json::json!("qwen4_moe-adaptive-loop-affine-v1");
+        assert!(mixed_precision_checkpoint(&looped));
         for (pointer, replacement) in [
             ("/lily", serde_json::Value::Null),
             ("/lily/format", serde_json::json!("qwen4_exp-affine-v1")),

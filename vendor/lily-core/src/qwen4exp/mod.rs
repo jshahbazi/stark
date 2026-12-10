@@ -8,6 +8,7 @@ mod numerical_trace;
 #[cfg(debug_assertions)]
 pub use numerical_trace::{NumericalDifference, NumericalTrace};
 pub mod model;
+mod loop_adapter;
 pub mod ngram;
 pub mod positions;
 mod spec;

@@ -46,6 +46,13 @@ handles admitted M5 Max K/V and output-projection shapes.
 The dispatch scope follows [MLX 0.32.5](https://github.com/ml-explore/mlx/blob/v0.32.5/mlx/backend/metal/quantized.cpp#L2066-L2136).
 See [NOTICE](NOTICE) for the MLX-VLM MIT notice.
 
+Adaptive Looped Qwen4 follows the workspace, cross-pass mixer, syndrome gate
+and pass-one cache rules from [Rapid-MLX 36eff315](https://github.com/raullenchai/Rapid-MLX/blob/36eff31560bf619b04000fa2939ea0b215b7c664/rapid_mlx/models/qwen4_loop.py),
+distributed under Apache-2.0. Stark implements those operations over synchronized
+BF16 Metal residual buffers, with F32 adapter math and Accelerate projections.
+The admitted sidecar is pinned to the [Adaptive Looped MLX checkpoint revision](https://huggingface.co/rapid-mlx/Adaptive-Looped-Qwen4-35B-A3B-4bit-MLX/tree/94b68597b3085984977f986cbcf6bb1167dbe59b).
+[Artifact and cache preflight](../../docs/model-experiments/2026-12-10-qwen4-adaptive-loop-preflight.md)
+
 Stark maintains the draft head during ordinary single-token decode in
 `src/qwen4exp/model.rs`. It reuses the existing prefill catch-up with views of
 the exact decode residual and input token before drawing. This covers the

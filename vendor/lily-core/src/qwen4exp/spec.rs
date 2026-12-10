@@ -149,7 +149,7 @@ impl Qwen4ExpModel {
         let pos_before = state.pos;
         let hist_before = state.ple.as_ref().map(|p| p.hist);
         let committed = self
-            .encode_batch(ctx, state, s, &ps, BatchMode::Verify { params, step0 })?
+            .encode_batch(ctx, state, s, &ps, BatchMode::Verify { params, step0 }, None)?
             .commit()?;
         // Same bookkeeping as a prefill chunk; the draft pass rolls it back.
         // Done before the draft pass is encoded: it sees the state as the

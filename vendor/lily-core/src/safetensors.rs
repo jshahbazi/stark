@@ -210,6 +210,12 @@ impl Checkpoint {
         Ok(Self { tensors })
     }
 
+    /// Opens an explicitly named, independently indexed adapter shard.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn open_shard(path: &Path) -> Result<Self> {
+        Ok(Self { tensors: parse_shard_header(path)? })
+    }
+
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.tensors.keys().map(String::as_str)
     }

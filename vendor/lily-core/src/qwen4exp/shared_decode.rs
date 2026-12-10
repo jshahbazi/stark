@@ -83,6 +83,10 @@ pub struct SharedBatchDecoder {
 impl SharedBatchDecoder {
     pub fn new(weights: SharedTextWeights) -> Result<Self> {
         let (context, mut model) = weights.into_model()?;
+        ensure!(
+            !model.config.adaptive_loop(),
+            "adaptive-loop Qwen4 does not support shared batch decode"
+        );
         model.set_qwen4_batch_capacity(QWEN4_MAX_BATCH_ROWS)?;
         model.set_mtp_enabled(false)?;
         let mut scratch = model.new_scratch_with_capacity(&context, 1)?;
