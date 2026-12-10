@@ -190,9 +190,12 @@ pub struct SessionContext {
 /// fused stack (q|k|v, the GDN `in_proj_*`, the shared gate|up) is one width:
 /// every base must be in the same group, and the loader's row concatenation
 /// rejects slices of different packed widths anyway.
-fn expected_bits(storage: StoragePolicy, qwen4_moe: bool, bases: &[&str]) -> usize {
+fn expected_bits(storage: StoragePolicy, qwen4_moe: bool, adaptive_loop: bool, bases: &[&str]) -> usize {
     if qwen4_moe && bases.len() == 1 && bases[0].ends_with(".mlp.gate") {
         return 16;
+    }
+    if adaptive_loop {
+        return 4;
     }
     if storage.external_mlx()
         && bases.len() == 1
@@ -227,6 +230,26 @@ fn expected_bits(storage: StoragePolicy, qwen4_moe: bool, bases: &[&str]) -> usi
             }
         }
         _ => 4,
+    }
+}
+
+#[cfg(test)]
+mod adaptive_storage_tests {
+    use super::*;
+
+    #[test]
+    fn adaptive_pack_keeps_source_q4_and_the_bf16_router() {
+        for projection in [
+            "model.language_model.hyper_connection_mixer.input_mix_weight_down",
+            "model.language_model.layers.1.ple.key_proj",
+            "model.language_model.layers.3.self_attn.indexer.index_qk_proj",
+            "model.language_model.layers.0.mlp.shared_expert_gate",
+        ] {
+            assert_eq!(expected_bits(StoragePolicy::Q4, true, true, &[projection]), 4);
+            assert_eq!(expected_bits(StoragePolicy::Q4, true, false, &[projection]), 8);
+        }
+        let router = ["model.language_model.layers.0.mlp.gate"];
+        assert_eq!(expected_bits(StoragePolicy::Q4, true, true, &router), 16);
     }
 }
 
@@ -673,12 +696,13 @@ pub fn load_checkpoint(
     };
     let policy = config.storage;
     let qwen4_moe = config.qwen4_moe();
+    let adaptive_loop = config.adaptive_loop();
     let loader = Loader::new(
         ctx,
         ckpt,
         config.quantization,
         skip,
-        Box::new(move |bases| expected_bits(policy, qwen4_moe, bases)),
+        Box::new(move |bases| expected_bits(policy, qwen4_moe, adaptive_loop, bases)),
     );
     // Older exports can store copies of the PLE hashing controls. They must
     // agree exactly with the typed architecture; kernels use the validated

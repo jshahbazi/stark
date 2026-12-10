@@ -3868,7 +3868,8 @@ impl Qwen4ExpModel {
             official_hc_up_mix_q8(ctx, pass, &hc.up, &out.act, &out.hn, &out.mixed)?;
             return pass.level_barrier(&[&out.mixed]);
         }
-        let qwen4_singletons = qwen4_moe && (decode_exact || m == 1);
+        let qwen4_q8 = qwen4_moe && !cfg.adaptive_loop();
+        let qwen4_singletons = qwen4_q8 && (decode_exact || m == 1);
         let project = |input, weights, output| {
             if qwen4_singletons {
                 crate::kernels::official_q8_projection::gemv_qwen4_hc_rows(
@@ -3877,7 +3878,7 @@ impl Qwen4ExpModel {
             } else if decode_exact {
                 project_mat_decode_exact(ctx, pass, input, weights, output)
             } else {
-                if qwen4_moe && (
+                if qwen4_q8 && (
                     crate::kernels::official_q8_projection::qwen4_hc_prefill_wide_rows(
                         ctx, pass, weights, input, output,
                     )? || crate::kernels::qwen4_qmm::qwen4_q8_qmm(
@@ -3891,7 +3892,7 @@ impl Qwen4ExpModel {
         };
         project(&out.hn, &hc.down, &out.down)?;
         if let Some(inject) = &hc.inject {
-            if qwen4_moe {
+            if qwen4_q8 {
                 crate::kernels::official_q8_projection::gemv_qwen4_hc_rows(
                     ctx, pass, inject, &out.hn, &out.inj, !qwen4_singletons,
                 )?;
@@ -4619,8 +4620,9 @@ impl Qwen4ExpModel {
         let (nq, hd) = (cfg.num_attention_heads, cfg.head_dim);
         let pos = at.pos;
         let source_prep = self.source_attention_prep(theta);
+        let qwen4_q8 = cfg.qwen4_moe() && !cfg.adaptive_loop();
 
-        if cfg.qwen4_moe() && m == 1 {
+        if qwen4_q8 && m == 1 {
             self.source_decode_attention_projections(ctx, pass, w, ps)?;
         } else {
             if self.source_prefill_kv(ctx, pass, w, ps, &s.dequant)? {
@@ -4888,10 +4890,10 @@ impl Qwen4ExpModel {
             self.source_attention_gate(),
         )?;
         pass.level_barrier(&[&ps.attn_gated])?;
-        if cfg.qwen4_moe() && m == 1 {
+        if qwen4_q8 && m == 1 {
             return qwen4_q8_qmv_rows(ctx, pass, &w.o_proj, &ps.attn_gated, &ps.branch_out);
         }
-        if cfg.qwen4_moe()
+        if qwen4_q8
             && (qwen4_q8_qmv_nax(ctx, pass, &w.o_proj, &ps.attn_gated, &ps.branch_out)?
                 || qwen4_q8_qmm(ctx, pass, &w.o_proj, &ps.attn_gated, &ps.branch_out, &s.dequant)?)
         {
@@ -4990,7 +4992,7 @@ impl Qwen4ExpModel {
         &self, ctx: &MetalContext, pass: &ComputePass<'_>, w: &AttnWeights,
         ps: &PrefillScratch, scratch: &Tensor,
     ) -> Result<bool> {
-        if !self.config.qwen4_moe() {
+        if !self.config.qwen4_moe() || self.config.adaptive_loop() {
             return Ok(false);
         }
         // On the M5, MLX dispatches packed affine QMV at widths 17–31.

@@ -484,6 +484,9 @@ fn project_qwen4_shared_rows(
     dequant: &Tensor,
     layout: SharedExpertRows,
 ) -> Result<bool> {
+    if weights.bits != 8 || weights.group_size != 64 {
+        return Ok(false);
+    }
     let rows = input.shape()[0];
     if layout == SharedExpertRows::IndependentDecode || rows == 1 {
         official_q8_projection::qwen4_shared_decode_rows(
@@ -643,7 +646,7 @@ pub(crate) fn prefill_moe(
             project_mat(ctx, pass, io.x, weights, output, io.dequant)?;
         }
     }
-    if dims.qwen4_source_router {
+    if dims.qwen4_source_router && moe_w.shared_gate.bits == 8 && moe_w.shared_gate.group_size == 64 {
         official_q8_projection::qwen4_shared_gate_rows(
             ctx,
             pass,
