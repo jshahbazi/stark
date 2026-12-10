@@ -79,6 +79,7 @@ kernel void qwen4_rmsnorm_grouped_bf16(
     device bfloat* out [[buffer(2)]],
     constant uint& groups [[buffer(3)]],
     constant float& eps [[buffer(4)]],
+    constant float& norm_bias [[buffer(5)]],
     uint segment [[threadgroup_position_in_grid]],
     uint tid [[thread_index_in_threadgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
@@ -101,7 +102,7 @@ kernel void qwen4_rmsnorm_grouped_bf16(
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     const float4 weights = float4(*(device const bfloat4*)(w + gain + first));
-    *(device bfloat4*)(out + base + first) = bfloat4((values * inv_rms) * (1.0f + weights));
+    *(device bfloat4*)(out + base + first) = bfloat4((values * inv_rms) * (norm_bias + weights));
 }
 
 template <bool Primitive>

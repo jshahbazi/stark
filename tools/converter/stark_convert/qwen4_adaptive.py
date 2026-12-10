@@ -34,6 +34,7 @@ from .streaming import (
 CHOICE = "qwen4-adaptive-loop"
 ARCHITECTURE = "qwen4_moe"
 LAYOUT = "qwen4_moe-adaptive-loop-affine-v1"
+NORM_CONVENTION = "folded"
 REPOSITORY = "rapid-mlx/Adaptive-Looped-Qwen4-35B-A3B-4bit-MLX"
 REVISION = "94b68597b3085984977f986cbcf6bb1167dbe59b"
 EXPECTED_CONFIG_SHA256 = "6c98d643d765f5629cde25220040d47a4deced089c567901e10e6a0b3f575f45"
@@ -320,7 +321,9 @@ def _prepared_config(config: dict, ple: dict, template: str) -> dict:
     text = result["text_config"]
     text["model_type"] = "qwen4_moe_text"
     text["split_ngram_parts"] = 1
-    result["qwen4_norm_convention"] = "delta"
+    # This pinned source stores direct gamma for all zero-centered RMSNorm
+    # modules. Preserve those BF16 gains and let the engine apply them directly.
+    result["qwen4_norm_convention"] = NORM_CONVENTION
     result["lily"] = {
         "format": LAYOUT,
         "quantization": {
@@ -441,6 +444,7 @@ def prepared_identity(directory: Path, *, verify_payload: bool = False) -> dict 
         if (
             config.get("model_type") != ARCHITECTURE
             or config.get("lily", {}).get("format") != LAYOUT
+            or config.get("qwen4_norm_convention") != NORM_CONVENTION
             or config.get("stark_native_hybrid") != {"schema_version": 1, "source": REPOSITORY, "revision": REVISION}
             or receipt.get("layout") != LAYOUT
             or receipt.get("weights_source") != {"repo": REPOSITORY, "revision": REVISION}

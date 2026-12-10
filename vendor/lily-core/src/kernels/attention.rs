@@ -953,6 +953,7 @@ pub(crate) fn qwen4_attention_prep<'t>(
     base: impl Into<Pos<'t>>,
     rope: Rope<'_>,
     eps: f32,
+    norm_bias: f32,
 ) -> Result<()> {
     let base = base.into();
     let pair = matches!(output, Qwen4AttentionOutput::Query { .. });
@@ -1025,6 +1026,7 @@ pub(crate) fn qwen4_attention_prep<'t>(
             Param::U32(position_rows),
             Param::Bytes(&position_base_or_delta.to_ne_bytes()),
             Param::F32(eps),
+            Param::F32(norm_bias),
         ],
         Grid::Threadgroups { groups: (heads, rows, 1), threadgroup: (32, 1, 1) },
     )

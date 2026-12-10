@@ -1041,9 +1041,13 @@ mod official_mlx_tests {
         adaptive["lily"]["quantization"]["q8_groups"] = json!([]);
         adaptive["text_config"]["split_ngram_parts"] = json!(1);
         adaptive.as_object_mut().unwrap().remove("vision_config");
+        // The pinned adaptive checkpoint stores direct BF16 RMSNorm gains.
+        assert!(parse(&adaptive).is_err());
+        adaptive["qwen4_norm_convention"] = json!("folded");
         let adaptive = parse(&adaptive).unwrap();
         assert!(adaptive.qwen4_moe());
         assert!(adaptive.adaptive_loop());
+        assert_eq!(adaptive.norm_weight_bias(), 0.0);
         assert!(adaptive.mtp.is_none());
         assert!(adaptive.vision.is_none());
         assert!(adaptive.storage.q8_groups().is_empty());
@@ -1112,6 +1116,7 @@ impl Qwen4ExpConfig {
             wrapper.lily.format
         );
         if released {
+            let norm_convention = if adaptive_loop { "folded" } else { "delta" };
             ensure!(
                 value
                     .pointer("/text_config/model_type")
@@ -1128,7 +1133,7 @@ impl Qwen4ExpConfig {
                     && value
                         .get("qwen4_norm_convention")
                         .and_then(serde_json::Value::as_str)
-                        == Some("delta"),
+                        == Some(norm_convention),
                 "unsupported Qwen4 MoE architecture or norm convention"
             );
         }
@@ -1332,11 +1337,10 @@ impl Qwen4ExpConfig {
         self.official_mlx_rounding() || self.qwen4_moe()
     }
 
-    /// Lily and indexed affine exports store zero-centered deltas; the
-    /// official external-table pack stores already-folded gains
-    /// (MLX-Serve v26.10.3 model.zig).
+    /// The adaptive pack and the official external-table pack store direct
+    /// RMSNorm gains. Lily and indexed affine exports store deltas from one.
     pub fn norm_weight_bias(&self) -> f32 {
-        if self.storage.external_mlx() && !self.storage.indexed_mlx() {
+        if self.adaptive_loop() || (self.storage.external_mlx() && !self.storage.indexed_mlx()) {
             0.0
         } else {
             1.0

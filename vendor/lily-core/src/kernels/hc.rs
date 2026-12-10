@@ -94,7 +94,7 @@ pub fn rmsnorm_grouped_bf16_with_rounding(
     )
 }
 
-/// Grouped delta-gain normalization for the admitted Qwen4 H2048 graph.
+/// Grouped normalization for the admitted Qwen4 H2048 graph.
 pub(crate) fn qwen4_rmsnorm_grouped_bf16(
     ctx: &MetalContext,
     pass: &ComputePass<'_>,
@@ -103,6 +103,7 @@ pub(crate) fn qwen4_rmsnorm_grouped_bf16(
     output: &Tensor,
     groups: usize,
     eps: f32,
+    norm_bias: f32,
 ) -> Result<()> {
     ensure!(groups == 4, "Qwen4 grouped RMS geometry");
     let width = 2048 * groups;
@@ -120,7 +121,7 @@ pub(crate) fn qwen4_rmsnorm_grouped_bf16(
     pass.dispatch_at(
         &pipeline,
         &[input.binding(), gain.binding(), output.binding()],
-        &[&u32_bytes(groups), &eps.to_ne_bytes()],
+        &[&u32_bytes(groups), &eps.to_ne_bytes(), &norm_bias.to_ne_bytes()],
         Grid::Threadgroups { groups: (rows * groups, 1, 1), threadgroup: (512, 1, 1) },
     )
 }

@@ -30,10 +30,10 @@ static inline float qwen4_attention_rms(device const bfloat* values, uint lane, 
     return precise::rsqrt(simd_sum(sum) / 256.0f + eps);
 }
 
-static inline bfloat qwen4_attention_normalize(bfloat value, bfloat weight, float inv_rms) {
+static inline bfloat qwen4_attention_normalize(bfloat value, bfloat weight, float inv_rms, float norm_bias) {
 #pragma METAL fp contract(off)
     const float scaled = float(value) * inv_rms;
-    return bfloat(scaled * (1.0f + float(weight)));
+    return bfloat(scaled * (norm_bias + float(weight)));
 }
 
 kernel void qwen4_attention_prep(
@@ -49,6 +49,7 @@ kernel void qwen4_attention_prep(
     constant uint& position_rows [[buffer(9)]],
     constant int& position_base_or_delta [[buffer(10)]],
     constant float& eps [[buffer(11)]],
+    constant float& norm_bias [[buffer(12)]],
     uint2 at [[threadgroup_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]]
 ) {
@@ -62,8 +63,8 @@ kernel void qwen4_attention_prep(
     const float inv_rms = qwen4_attention_rms(values, lane, eps);
 
     // Normalization rounds before the FP32 rotary pair products.
-    const float low = float(qwen4_attention_normalize(values[lane], norm[lane], inv_rms));
-    const float high = float(qwen4_attention_normalize(values[lane + half_rot], norm[lane + half_rot], inv_rms));
+    const float low = float(qwen4_attention_normalize(values[lane], norm[lane], inv_rms, norm_bias));
+    const float high = float(qwen4_attention_normalize(values[lane + half_rot], norm[lane + half_rot], inv_rms, norm_bias));
     // Interleaved section lengths 11, 11, 10 cover all 32 rotary pairs.
     const uint axis = lane % 3;
     const float pos = position_rows
@@ -75,7 +76,7 @@ kernel void qwen4_attention_prep(
     output[out_offset + lane] = bfloat(low * c - high * s);
     output[out_offset + lane + half_rot] = bfloat(high * c + low * s);
     for (uint j = 2 * half_rot + lane; j < d; j += half_rot) {
-        output[out_offset + j] = qwen4_attention_normalize(values[j], norm[j], inv_rms);
+        output[out_offset + j] = qwen4_attention_normalize(values[j], norm[j], inv_rms, norm_bias);
     }
     if (split_gate != 0) {
         for (uint j = lane; j < d; j += half_rot) {

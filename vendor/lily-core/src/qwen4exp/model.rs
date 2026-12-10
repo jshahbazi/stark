@@ -2091,6 +2091,7 @@ impl Qwen4ExpModel {
         if cfg.qwen4_moe() {
             return crate::kernels::hc::qwen4_rmsnorm_grouped_bf16(
                 ctx, pass, input, gain, output, cfg.hc_count, cfg.rms_norm_eps,
+                cfg.norm_weight_bias(),
             );
         }
         rmsnorm_grouped_bf16(
@@ -4366,11 +4367,11 @@ impl Qwen4ExpModel {
             qwen4_attention_prep(
                 ctx, pass, &ps.qg, &w.q_norm,
                 Qwen4AttentionOutput::Query { values: &ps.q, gate: &ps.gate },
-                nq, pos, Rope::Delta(delta), eps,
+                nq, pos, Rope::Delta(delta), eps, cfg.norm_weight_bias(),
             )?;
             qwen4_attention_prep(
                 ctx, pass, &ps.k_new, &w.k_norm, Qwen4AttentionOutput::KeyCache(&k_cache.values),
-                cfg.num_key_value_heads, pos, Rope::Delta(delta), eps,
+                cfg.num_key_value_heads, pos, Rope::Delta(delta), eps, cfg.norm_weight_bias(),
             )?;
         } else if cfg.official_mlx_rounding() {
             // These are independent positions: retain the ordinary stock
@@ -4650,11 +4651,11 @@ impl Qwen4ExpModel {
             qwen4_attention_prep(
                 ctx, pass, &ps.qg, &w.q_norm,
                 Qwen4AttentionOutput::Query { values: &ps.q, gate: &ps.gate },
-                nq, pos, rope, eps,
+                nq, pos, rope, eps, cfg.norm_weight_bias(),
             )?;
             qwen4_attention_prep(
                 ctx, pass, &ps.k_new, &w.k_norm, Qwen4AttentionOutput::Key(&ps.k_new),
-                cfg.num_key_value_heads, pos, rope, eps,
+                cfg.num_key_value_heads, pos, rope, eps, cfg.norm_weight_bias(),
             )?;
         } else {
             split_q_gate(ctx, pass, &ps.qg, &ps.q, &ps.gate)?;
@@ -4956,7 +4957,7 @@ impl Qwen4ExpModel {
         if source_prep {
             qwen4_attention_prep(
                 ctx, pass, input, weight, Qwen4AttentionOutput::Query { values: query, gate },
-                cfg.num_attention_heads, pos, Rope::Delta(delta), cfg.rms_norm_eps,
+                cfg.num_attention_heads, pos, Rope::Delta(delta), cfg.rms_norm_eps, cfg.norm_weight_bias(),
             )
         } else {
             q_norm_rope_split_decode_with_bias(
@@ -4976,7 +4977,7 @@ impl Qwen4ExpModel {
         if source_prep {
             qwen4_attention_prep(
                 ctx, pass, input, weight, Qwen4AttentionOutput::KeyCache(&cache.values),
-                cfg.num_key_value_heads, pos, Rope::Delta(delta), cfg.rms_norm_eps,
+                cfg.num_key_value_heads, pos, Rope::Delta(delta), cfg.rms_norm_eps, cfg.norm_weight_bias(),
             )
         } else {
             k_norm_rope_scatter_decode_with_bias(
@@ -5333,7 +5334,7 @@ impl Qwen4ExpModel {
         if source_prep {
             qwen4_attention_prep(
                 ctx, pass, &ps.k_new, &w.k_norm, Qwen4AttentionOutput::Key(&ps.k_new),
-                cfg.num_key_value_heads, pos, rope, eps,
+                cfg.num_key_value_heads, pos, rope, eps, cfg.norm_weight_bias(),
             )?;
         } else {
             rmsnorm_bf16(

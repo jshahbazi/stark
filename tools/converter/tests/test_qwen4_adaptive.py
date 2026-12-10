@@ -52,6 +52,7 @@ def test_prepared_config_declares_text_only_adaptive_artifact():
     result = _prepared_config(source, ple, "{{ messages }}")
 
     assert result["model_type"] == ARCHITECTURE
+    assert result["qwen4_norm_convention"] == "folded"
     assert result["lily"]["format"] == LAYOUT
     assert result["lily"]["mtp"] is None
     assert result["lily"]["vision"] is None
