@@ -32,6 +32,7 @@ For before/after results, use the [family speed histories](../MODEL_RESEARCH.md)
 
 ## Qwen4-35B-A3B
 
+- [Adaptive Looped Qwen4 4-bit native preflight](2026-12-10-qwen4-adaptive-loop-preflight.md) · Source headers, sidecar component checks and native requirements, 2026-12-10
 - [Concurrent decode in Stark Desktop](2026-12-04-qwen4-desktop-batching.md) · Production scheduling, resource admission and public chat qualification, 2026-12-04
 - [Qwen4-35B-A3B oQ4e-MTP standard benchmark](../benchmarks/2026-12-04-qwen4-standard.md) · Benchmark, 2026-12-04
 - [Qwen4-35B-A3B oQ4e-MTP on the Stark API](../benchmarks/2026-12-04-qwen4-quick-server.md) · Server diagnostic, 2026-12-04

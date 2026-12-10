@@ -1,5 +1,7 @@
 # Model change and experiment ledger
 
+- [20261210-QWEN4-LOOP-01 · Adaptive Looped Qwen4 native preflight](2026-12-10-qwen4-adaptive-loop-preflight.md) verifies the seven-shard inventory and real sidecar components on Metal, and identifies the pending native import and execution work.
+
 - [20261204-QWEN4-DESKTOP-01 through -04 · Concurrent Qwen4 decode in Desktop](2026-12-04-qwen4-desktop-batching.md) records the public chat controls, fitted native widths, memory admission, retry after a peer reservation releases and request lifecycle checks.
 - [20261204-QWEN4-BURST-03 · Qwen4 sixteen-row decode](../benchmarks/2026-12-04-qwen4-standard.md#qwen4-sixteen-row-decode) tests a single decode step across all 16 burst requests against the archived four-row, four-slot and serial controls.
 - [20261204-QWEN4-BURST-02 · Qwen4 cross-request batched decode](../benchmarks/2026-12-04-qwen4-standard.md#qwen4-four-row-decode) measures four requests per model step on the same burst, with exact full-output checks against both Stark controls.
