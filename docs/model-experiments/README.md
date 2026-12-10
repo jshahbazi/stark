@@ -1,5 +1,7 @@
 # Model change and experiment ledger
 
+- [20261210-QWEN4-LOOP-02 and -03 · Adaptive Looped Qwen4 native generation](2026-12-10-qwen4-adaptive-loop-native.md) records the Q4 admission and direct-gain fixes, actual checkpoint generation, matched Rapid-MLX checks, four active slots and prefix restoration.
+
 - [20261210-QWEN4-LOOP-01 · Adaptive Looped Qwen4 native preflight](2026-12-10-qwen4-adaptive-loop-preflight.md) verifies the seven-shard inventory and real sidecar components on Metal, and identifies the pending native import and execution work.
 
 - [20261204-QWEN4-DESKTOP-01 through -04 · Concurrent Qwen4 decode in Desktop](2026-12-04-qwen4-desktop-batching.md) records the public chat controls, fitted native widths, memory admission, retry after a peer reservation releases and request lifecycle checks.

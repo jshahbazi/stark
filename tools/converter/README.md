@@ -182,7 +182,7 @@ cargo +1.98.1 build --locked --release -p stark-generate -p stark-template
 
 The importer verifies the source shard digests, writes a separate artifact and
 records both identities in `native-source.json`. Allow disk space for both
-copies during preparation. [Native preflight](../../docs/model-experiments/2026-12-10-qwen4-adaptive-loop-preflight.md) · [Draft benchmark profile](../../scripts/benchmark_profiles/qwen4-adaptive-loop.toml)
+copies during preparation. [Native worker verification](../../docs/model-experiments/2026-12-10-qwen4-adaptive-loop-native.md) · [Draft benchmark profile](../../scripts/benchmark_profiles/qwen4-adaptive-loop.toml)
 
 ## Native Ripple preparation
 
