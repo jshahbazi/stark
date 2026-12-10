@@ -7,11 +7,9 @@ their group-64 affine parameters into equivalent group-32 pairs.
 
 from __future__ import annotations
 
-import errno
 import hashlib
 import json
 import math
-import errno
 import shutil
 import tempfile
 from dataclasses import replace
@@ -389,9 +387,6 @@ def prepare(source: Path, output: Path, progress=None) -> dict:
     template = read_regular_bytes(authorize_source_path(source, source / "chat_template.jinja")).decode("utf-8")
     target_config = _prepared_config(source_config, ple, template)
     output.parent.mkdir(parents=True, exist_ok=True)
-    required_bytes = sum(operation.nbytes for operation in plan.operations) + 64 * 1024 * 1024
-    if shutil.disk_usage(output.parent).free < required_bytes + 4 * 1024**3:
-        raise OSError(errno.ENOSPC, "insufficient disk space for the prepared Adaptive Qwen4 artifact")
     with tempfile.TemporaryDirectory(prefix=".qwen4-adaptive-prepare-", dir=output.parent) as temporary:
         stage = Path(temporary)
         stats = write_plan(plan, stage / "model.safetensors")
