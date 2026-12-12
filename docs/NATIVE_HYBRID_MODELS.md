@@ -13,8 +13,9 @@ Ripple-65B Preview uses a separate custom `ricursive` native text path. Its
 preparation, precision policy and artifact-specific qualification are described
 in [Ripple setup and limits](RIPPLE.md).
 
-For the released Qwen4-35B-A3B, select **Qwen4-35B-A3B** with the
-**MLX Community oQ4e-MTP** quantization in Model Catalog. The prepared weights
+In **Model Catalog → Qwen4**, select **Qwen4-35B-A3B** with
+**MLX Community oQ4e-MTP** or [**Swift-Qwen4-35B-A3B**](model-experiments/2026-12-12-swift-qwen4-mtp.md)
+with **Scott Lowry oQ4e-MTP**. The prepared weights
 retain the vision tower and the native draft head. With an admitted head, text
 generation defaults to two drafts. Use the
 native worker's `mtp_drafts` field for an explicit depth up to four. Image

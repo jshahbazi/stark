@@ -1443,26 +1443,41 @@ def test_hy4_sushi_is_the_only_catalog_and_search_choice():
     assert catalog.search_catalog("Hy4-flash Sushi", offline=True)["items"] == [{**sushi, "family_id": HY4_FAMILY_ID}]
 
 
-def test_qwen4_catalog_pins_the_vision_and_mtp_pack(monkeypatch):
-    from stark_convert.native_catalog import QWEN4_CHOICE, QWEN4_FAMILY_ID, QWEN_FAMILY_ID, source_choice
+def test_qwen4_catalog_pins_both_vision_and_mtp_packs(monkeypatch):
+    from stark_convert.native_catalog import QWEN4_FAMILY_ID, QWEN_FAMILY_ID, family_definition, source_choice
+    from stark_convert.qwen4_oq4e import CHOICE, SWIFT_CHOICE
 
     monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
-    report = catalog.family_catalog(QWEN4_FAMILY_ID, limit=1)
-    (item,) = report["items"]
-    assert report["next_offset"] is None
-    assert item["name"] == "Qwen4-35B-A3B"
-    assert item["quantization"] == "oQ4e MLX affine 4/6/8-bit"
-    assert item["quantization_name"] == "MLX Community oQ4e-MTP"
-    assert item["repo"] == "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
-    assert item["revision"] == "1818a053e7a73515b84be7661dd628c4db7e375f"
-    assert item["artifact_modes"] == ["vision-language"]
-    assert item["default_artifact_mode"] == "vision-language"
-    assert source_choice(QWEN4_FAMILY_ID, item) == QWEN4_CHOICE
-    assert source_choice(QWEN4_FAMILY_ID, {**item, "quantization_name": "Alternate label"}) == QWEN4_CHOICE
-    assert source_choice(QWEN_FAMILY_ID, item) is None
-    assert catalog.search_catalog("Qwen4-35B-A3B", offline=True)["items"] == [{**item, "family_id": QWEN4_FAMILY_ID}]
-    assert catalog.search_catalog("MLX Community oQ4e-MTP", offline=True)["items"] == [
-        {**item, "family_id": QWEN4_FAMILY_ID}
+    first = catalog.family_catalog(QWEN4_FAMILY_ID, limit=1)
+    assert first["next_offset"] == 1
+    second = catalog.family_catalog(QWEN4_FAMILY_ID, offset=first["next_offset"], limit=1)
+    assert second["next_offset"] is None
+    (base,), (swift,) = first["items"], second["items"]
+    assert base["id"] != swift["id"]
+    assert base["name"] == "Qwen4-35B-A3B"
+    assert base["quantization_name"] == "MLX Community oQ4e-MTP"
+    assert base["repo"] == "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
+    assert base["revision"] == "1818a053e7a73515b84be7661dd628c4db7e375f"
+    assert swift["name"] == "Swift-Qwen4-35B-A3B"
+    assert swift["quantization_name"] == "Scott Lowry oQ4e-MTP"
+    assert swift["repo"] == "scottlowry/Swift-Qwen4-35B-A3B-oQ4e-mtp"
+    assert swift["revision"] == "33f1e0ec6880b953805afc36c9c398e16abce16f"
+    assert family_definition(QWEN4_FAMILY_ID)["conversion"]["source_formats"] == ["oQ4e MLX affine 4/6/8-bit"]
+    for item, choice in ((base, CHOICE), (swift, SWIFT_CHOICE)):
+        assert item["downloadable"] and item["size_label"] == "35B"
+        assert item["weight_bytes"] == 35_215_477_491
+        assert item["quantization"] == "oQ4e MLX affine 4/6/8-bit"
+        assert item["artifact_modes"] == ["vision-language"]
+        assert item["default_artifact_mode"] == "vision-language"
+        assert source_choice(QWEN4_FAMILY_ID, item) == choice
+        assert source_choice(QWEN4_FAMILY_ID, {**item, "quantization_name": "Alternate label"}) == choice
+        assert source_choice(QWEN_FAMILY_ID, item) is None
+        assert catalog.search_catalog(item["quantization_name"], offline=True)["items"] == [
+            {**item, "family_id": QWEN4_FAMILY_ID}
+        ]
+    assert source_choice(QWEN4_FAMILY_ID, {**swift, "revision": base["revision"]}) is None
+    assert catalog.search_catalog("Qwen4-35B-A3B", offline=True)["items"] == [
+        {**item, "family_id": QWEN4_FAMILY_ID} for item in (base, swift)
     ]
 
 

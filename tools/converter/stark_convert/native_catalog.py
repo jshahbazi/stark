@@ -7,13 +7,14 @@ import hashlib
 from .inkling_prepare import CHOICE as INKLING_CHOICE
 from .inkling_prepare import DOWNLOAD_REVISION as INKLING_DOWNLOAD_REVISION
 from .inkling_prepare import FAMILY as INKLING_FAMILY_ID
+from .qwen4_oq4e import ARCHITECTURE as QWEN4_FAMILY_ID
+from .qwen4_oq4e import CHOICE as QWEN4_CHOICE
+from .qwen4_oq4e import SWIFT_CHOICE as SWIFT_QWEN4_CHOICE
 
 FAMILY_ID = "glm5_next"
 CHOICE = "glm53-q2"
 QWEN_FAMILY_ID = "qwen4_exp"
 QWEN_CHOICE = "qwen38-mixed"
-QWEN4_FAMILY_ID = "qwen4_moe"
-QWEN4_CHOICE = "qwen4-35b-a3b-oq4e-mtp"
 FLINT_FAMILY_ID = "flint"
 FLINT_CHOICE = "flint-int4"
 RIPPLE_FAMILY_ID = "ricursive"
@@ -23,7 +24,7 @@ HY4_CHOICE = "hy4-sushi-stq"
 _NATIVE_CHOICES = {
     FAMILY_ID: (CHOICE,),
     QWEN_FAMILY_ID: (QWEN_CHOICE, "qwen38-lily-q4-xl", "qwen38-mlx-serve-mixed"),
-    QWEN4_FAMILY_ID: (QWEN4_CHOICE,),
+    QWEN4_FAMILY_ID: (QWEN4_CHOICE, SWIFT_QWEN4_CHOICE),
     FLINT_FAMILY_ID: (FLINT_CHOICE,),
     RIPPLE_FAMILY_ID: ("ripple-q8", "ripple-q4-k-m"),
     HY4_FAMILY_ID: (HY4_CHOICE,),
@@ -33,7 +34,7 @@ _NATIVE_CHOICES = {
     INKLING_FAMILY_ID: (INKLING_CHOICE,),
 }
 _VISION_ONLY_FAMILIES = {INKLING_FAMILY_ID, HY4_FAMILY_ID, QWEN4_FAMILY_ID}
-_VISION_ONLY_CHOICES = {INKLING_CHOICE, HY4_CHOICE, QWEN4_CHOICE}
+_VISION_ONLY_CHOICES = {choice for family in _VISION_ONLY_FAMILIES for choice in _NATIVE_CHOICES[family]}
 
 
 def source_for(choice: str) -> dict | None:
@@ -76,7 +77,9 @@ def family_definition(family: str = FAMILY_ID) -> dict:
         "conversion": {
             "status": "implemented",
             "containers": [".safetensors"] if family in {FLINT_FAMILY_ID, *_VISION_ONLY_FAMILIES} else [".gguf"],
-            "source_formats": [source_for(choice)["quantization"] for choice in _NATIVE_CHOICES[family]]
+            "source_formats": list(
+                dict.fromkeys(source_for(choice)["quantization"] for choice in _NATIVE_CHOICES[family])
+            )
             if family in {RIPPLE_FAMILY_ID, *_VISION_ONLY_FAMILIES}
             else ["MLX affine INT4"]
             if family == FLINT_FAMILY_ID
@@ -100,7 +103,7 @@ def family_definition(family: str = FAMILY_ID) -> dict:
                 if family == INKLING_FAMILY_ID
                 else "Hy4-flash includes its BF16 image projector."
                 if family == HY4_FAMILY_ID
-                else "The pinned Qwen4 oQ4e artifact retains its BF16 vision tower and MTP head."
+                else "Both Qwen4 oQ4e models retain their BF16 vision tower and MTP head."
                 if family == QWEN4_FAMILY_ID
                 else "Image input is not supported for this model family.",
                 "caveats": ["local_image_checks_required"] if family in _VISION_ONLY_FAMILIES else [],
@@ -131,8 +134,9 @@ def catalog_item(choice: str = CHOICE) -> dict:
         name = "Qwen3.8-Flash-Next-MLX-Serve-mixed-4-8bit"
     elif choice == INKLING_CHOICE:
         name = "Inkling 2 Mini"
-    elif choice == QWEN4_CHOICE:
-        name = source["metadata_repo"].rsplit("/", 1)[-1]
+    elif choice in _NATIVE_CHOICES[QWEN4_FAMILY_ID]:
+        # The base and Swift packs use the same official tokenizer repository.
+        name = repo.rsplit("/", 1)[-1].removesuffix("-oQ4e-mtp")
     else:
         raise ValueError("unknown native catalog choice")
     return {
@@ -144,7 +148,7 @@ def catalog_item(choice: str = CHOICE) -> dict:
         "size_label": "65B"
         if choice in _NATIVE_CHOICES[RIPPLE_FAMILY_ID]
         else "35B"
-        if choice == QWEN4_CHOICE
+        if choice in _NATIVE_CHOICES[QWEN4_FAMILY_ID]
         else None,
         "parameter_count": 64_782_689_360 if source["architecture"] == RIPPLE_FAMILY_ID else None,
         "weight_bytes": source["weight_bytes"],

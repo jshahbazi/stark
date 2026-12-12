@@ -1,6 +1,6 @@
 # Performance playbook
 
-Use this guide when adding a model or improving its performance. The family speed histories answer “what happened on this artifact?” This page answers “what should I measure or try next?” Each comparison belongs to the build, workload and host in its dated report. Updated 2026-11-27.
+Use this guide when adding a model or improving its performance. The family speed histories answer “what happened on this artifact?” This page answers “what should I measure or try next?” Each comparison belongs to the build, workload and host in its dated report. Updated 2026-12-12.
 
 ## Choose a performance experiment
 
@@ -821,6 +821,8 @@ The [Swift Qwen4 check](model-experiments/2026-12-12-swift-qwen4-mtp.md) found t
 
 On [Swift oQ4e-MTP](benchmarks/2026-12-12-swift-qwen4-standard.md), the two-draft Stark server led the same-weight MLX-VLM reference on initial coding (181.9 vs 59.4 client tokens/s) and prose (102.8 vs 61.0) across three blocks. Exact cold prefill at 8,800 IDs remains unresolved. With drafting off, the 16-client burst reached 110.9 vs 352.1 aggregate tokens/s through Stark’s serialized gateway and MLX-VLM’s batched server respectively. Measure the four-slot API separately before choosing a concurrent serving configuration.
 
+Check both `worker_slots` and `qwen4_batch_rows` before comparing concurrency. [Swift's Desktop catalog check](model-experiments/2026-12-12-swift-qwen4-mtp.md#20261212-swiftq4-05--manual-catalog-installation) admitted four independent streams with two drafts each. The four 192-token responses matched serial controls and completed in 3.47 seconds in one client-timed diagnostic. The 16-client draft-free comparison remains open for this path.
+
 For a new Qwen4 pack, compare routed-expert and n-gram bit widths separately against the packed kernels. Record whether repacking preserves the source working-set advantage. On the 35B-A3B oQ4e-MTP pack the whole import grew by 0.13 GB. Widening the routed experts in oQ3e-MTP alone would cost about 4 GB. [Verified preparation and estimates](model-experiments/2026-12-03-qwen4-35b-a3b.md)
 
 Match the reference's prompt-forward and cached decode schedule when qualifying Qwen4. On oQ4e-MTP, upstream MLX-VLM itself agreed on only 52 of 57 confident rows when the same natural tokens were scored in one forward versus prefill and incremental decode. For router changes, compare ordered expert IDs and weights after the BF16 softmax and normalization. A test of raw gate logits alone misses changes at the eighth expert. [Reference control and operator comparisons](model-experiments/2026-12-03-qwen4-35b-a3b.md)
@@ -1120,6 +1122,7 @@ The [experiment selection table](#choose-a-performance-experiment) links the GLM
 | 2026-11-27 | [Hy4 STQ two-slot preview](model-experiments/2026-11-27-hy4-stq-dual-slot.md) | Matched serial and two-slot OpenCode dispatch, first-delta and fan-out measurements |
 | 2026-11-27 | [Hy4 STQ four-slot default](model-experiments/2026-11-27-hy4-stq-four-slots.md) | Four agent requests, shared scratch, fitted context, solo decode and state isolation |
 | 2026-11-27 | [Shared generation slots](model-experiments/2026-11-27-shared-generation-slots.md) · [Lily follow-up](model-experiments/2026-11-27-lily-shared-generation-slots.md) | Separate artifact evidence for shared weights, context, vision, MTP and solo performance |
+| 2026-12-12 | [Swift Qwen4 catalog and serving](model-experiments/2026-12-12-swift-qwen4-mtp.md#20261212-swiftq4-05--manual-catalog-installation) | Four independent text streams, MTP with vision loaded, context overflow recovery and single-slot fallback |
 
 The 2026-11-17 branch records are not in this tree. They are on `codex/flashnext-speed-review-20261117` at commit `2e3058d1`, and the links above point there.
 
