@@ -1,5 +1,7 @@
 # Model change and experiment ledger
 
+- [20261212-SWIFTQ4-04 · Swift Qwen4 server benchmark](../benchmarks/2026-12-12-swift-qwen4-standard.md) compares Stark and MLX-VLM on the same Swift oQ4e-MTP source and binds the natural-text agreement check.
+
 - [20261212-SWIFTQ4-01 through -03 · Swift Qwen4 oQ4e-MTP](2026-12-12-swift-qwen4-mtp.md) covers the separate weight pins, native generation, prefix reuse, four slots and comparison with the Swift MLX source.
 
 - [20261204-QWEN4-DESKTOP-01 through -04 · Concurrent Qwen4 decode in Desktop](2026-12-04-qwen4-desktop-batching.md) records the public chat controls, fitted native widths, memory admission, retry after a peer reservation releases and request lifecycle checks.

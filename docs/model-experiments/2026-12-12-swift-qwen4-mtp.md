@@ -155,3 +155,5 @@ All 99 adapter and standard benchmark tests passed on the final code.
 
 Keep Swift opt-in. The installed application, Guided setup, source-specific
 large-context limits and sixteen-row batching require separate qualification.
+See [20261212-SWIFTQ4-04](../benchmarks/2026-12-12-swift-qwen4-standard.md)
+for measured server performance on this worker.
