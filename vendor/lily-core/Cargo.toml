@@ -18,7 +18,7 @@ anyhow = { version = "=1.0.103", features = [] }
 bytemuck = { version = "=1.25.0", features = ["extern_crate_alloc"] }
 half = { version = "=2.7.1", features = ["bytemuck"] }
 serde = { version = "=1.0.228", features = ["derive"] }
-serde_json = { version = "=1.0.150", features = ["preserve_order"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "=0.6.2"

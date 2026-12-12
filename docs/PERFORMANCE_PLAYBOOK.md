@@ -817,6 +817,10 @@ These rules are for optimization work on one engine. To compare engines, or to s
 
 ## Checklist for a new family
 
+The [Swift Qwen4 check](model-experiments/2026-12-12-swift-qwen4-mtp.md) found that all 3,260 source headers and the index matched base oQ4e-MTP while five of seven shard digests differed. Pin the original and repacked payloads for each checkpoint, then compare against that checkpoint’s cached MLX forward pass. A shared index alone cannot identify a fine-tune.
+
+On [Swift oQ4e-MTP](benchmarks/2026-12-12-swift-qwen4-standard.md), the two-draft Stark server led the same-weight MLX-VLM reference on initial coding (181.9 vs 59.4 client tokens/s) and prose (102.8 vs 61.0) across three blocks. Exact cold prefill at 8,800 IDs remains unresolved. With drafting off, the 16-client burst reached 110.9 vs 352.1 aggregate tokens/s through Stark’s serialized gateway and MLX-VLM’s batched server respectively. Measure the four-slot API separately before choosing a concurrent serving configuration.
+
 For a new Qwen4 pack, compare routed-expert and n-gram bit widths separately against the packed kernels. Record whether repacking preserves the source working-set advantage. On the 35B-A3B oQ4e-MTP pack the whole import grew by 0.13 GB. Widening the routed experts in oQ3e-MTP alone would cost about 4 GB. [Verified preparation and estimates](model-experiments/2026-12-03-qwen4-35b-a3b.md)
 
 Match the reference's prompt-forward and cached decode schedule when qualifying Qwen4. On oQ4e-MTP, upstream MLX-VLM itself agreed on only 52 of 57 confident rows when the same natural tokens were scored in one forward versus prefill and incremental decode. For router changes, compare ordered expert IDs and weights after the BF16 softmax and normalization. A test of raw gate logits alone misses changes at the eighth expert. [Reference control and operator comparisons](model-experiments/2026-12-03-qwen4-35b-a3b.md)

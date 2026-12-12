@@ -1,0 +1,73 @@
+# Swift Qwen4 oQ4e-MTP. The quantizer links this parent. Its precise
+# training revision is unknown. Both arms use the pinned pack below.
+schema = "stark-benchmark-profile-v1"
+key = "swift-qwen4-35b-a3b"
+title = "Swift Qwen4-35B-A3B MLX oQ4e MTP"
+status = "complete"
+reference_arm = "mlxvlm-swift-oq4e-mtp"
+
+[source]
+repo = "ukisai/Swift-Qwen4-35B-A3B"
+revision = "b4be5d497ee6c2ac6312aa32f88fdfead364422e"
+
+[client]
+reasoning = "off"
+cache_tag_base = "swiftqwen4"
+
+[stark]
+# Prepared config and native readiness in 20261212-SWIFTQ4-01 and -02.
+served_model_id = "swift-qwen4-35b-a3b-oq4e-mtp"
+model_type = "qwen4_moe"
+vocab_size = 248320
+chat_adapter = "think-tags-v1"
+template_sha256 = "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0"
+image_capable = true
+drafting = "engine-default"
+default_artifact = "swift-oq4e-mtp"
+
+[stark.context]
+# Standard Qwen4 planning bracket. The worker checks actual admission.
+minimum = 8192
+maximum = 34816
+burst = 2048
+
+[stark.artifacts.swift-oq4e-mtp]
+description = "scottlowry Swift Qwen4 oQ4e checkpoint with MTP and vision weights"
+quantization = "oQ4e MLX affine 4/6/8-bit"
+match = "swift-oq4e-mtp"
+path = "models/swift-qwen4-35b-a3b-oq4e-mtp"
+repo = "scottlowry/Swift-Qwen4-35B-A3B-oQ4e-mtp"
+revision = "33f1e0ec6880b953805afc36c9c398e16abce16f"
+record = "docs/model-experiments/2026-12-12-swift-qwen4-mtp.md"
+
+[[reference]]
+# Verify the matching config and remove the selector before the MLX-VLM CLI.
+engine = "mlx-vlm"
+flags = ["--swift-qwen4"]
+label = "MLX-VLM"
+arm_prefix = "mlxvlm"
+binary = "runtime/qwen4-reference-env/bin/mlx_vlm.server"
+version = "0.8.2 (bb224121e7f5a88ba727635a2f1ae7a4a9b0ccb1)"
+
+[reference.artifacts.swift-oq4e-mtp]
+description = "Original Swift Qwen4 oQ4e checkpoint with the verified compatible tokenizer"
+quantization = "oQ4e MLX affine 4/6/8-bit"
+match = "swift-oq4e-mtp"
+path = "runtime/swift-qwen4-mlx-vlm-http-reference/model"
+repo = "scottlowry/Swift-Qwen4-35B-A3B-oQ4e-mtp"
+revision = "33f1e0ec6880b953805afc36c9c398e16abce16f"
+record = "docs/model-experiments/2026-12-12-swift-qwen4-mtp.md"
+
+[quality]
+reference_artifact = "swift-oq4e-mtp"
+reference_path = "mlx-vlm"
+probe = "qwen4_quality"
+probe_format = "stark-benchmark-quality-v1"
+probe_command = [
+  "env", "PYTHONPATH=tools/converter", "runtime/qwen4-reference-env/bin/python", "scripts/qwen4_quality.py",
+  "--example", "target/release/examples/hybrid_prefill_readouts",
+  "--model", "models/swift-qwen4-35b-a3b-oq4e-mtp",
+  "--source", "models/swift-qwen4-source",
+  "--pack", "swift-qwen4-35b-a3b-oq4e-mtp",
+  "--corpus", "<natural-text-file>", "--output", "<new-quality-report>",
+]

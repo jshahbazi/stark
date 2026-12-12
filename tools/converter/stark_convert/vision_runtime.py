@@ -325,10 +325,10 @@ def family_image_input_contract(value: object) -> bool:
     ):
         return False
     if profile == QWEN4_FAMILY_PROFILE:
-        from .qwen4_oq4e import SOURCE
+        from .qwen4_oq4e import pack_for_source
 
         if (
-            (source, revision) != (SOURCE["weights_repo"], SOURCE["weights_revision"])
+            pack_for_source(source, revision) is None
             or value.get("tokenizer_sha256") != QWEN4_TOKENIZER_SHA256
             or value.get("template_sha256") != QWEN4_TEMPLATE_SHA256
             or value.get("processor_sha256") != "87f21cf5bc2c54d3932ae6f9c1a7a7bae4fa08f622a78b92242ff291f1aaad3b"

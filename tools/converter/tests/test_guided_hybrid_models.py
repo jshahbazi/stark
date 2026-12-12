@@ -19,7 +19,7 @@ from stark_convert import desktop as module
 from stark_convert import guided_memory as memory
 from stark_convert import guided_models as guided
 from stark_convert import hybrid_prepare as hybrid
-from stark_convert import model_catalog, native_catalog
+from stark_convert import model_catalog, native_catalog, qwen4_oq4e
 from stark_convert.desktop import Desktop
 
 GIB = guided.GIB
@@ -48,7 +48,8 @@ def test_fixed_native_sources_have_a_bound_plan_or_explicit_exclusion():
     # performance and resident-memory profile are being qualified; the original
     # is a preparation choice for reference work. Hy4 STQ has a manual catalog
     # entry and Q3_K has a local preparation route. Both lack a guided plan.
-    # Qwen4 has a pinned Model Catalog entry while its guided workflow is unqualified.
+    # Base Qwen4 is in the catalog and Swift is opt-in. Neither has a
+    # source-bound Guided setup memory profile.
     unprofiled = {
         "ripple-q8",
         "ripple-q4-k-m",
@@ -58,6 +59,7 @@ def test_fixed_native_sources_have_a_bound_plan_or_explicit_exclusion():
         native_catalog.HY4_CHOICE,
         "hy4-q3-k",
         native_catalog.QWEN4_CHOICE,
+        qwen4_oq4e.SWIFT_CHOICE,
     }
     assert unprofiled <= set(hybrid.SOURCES)
     assert {recipe.native_choice for recipe in recipes} == set(hybrid.SOURCES) - unprofiled

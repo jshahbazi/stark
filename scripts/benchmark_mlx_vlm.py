@@ -1,14 +1,12 @@
-#!/usr/bin/env python3
 """Loopback benchmark routes for the pinned MLX-VLM server."""
 
 import hashlib
 import importlib.metadata
 import json
 import os
-from pathlib import Path
 import sys
+from pathlib import Path
 from threading import Lock
-
 
 REVISION = "bb224121e7f5a88ba727635a2f1ae7a4a9b0ccb1"
 SOURCE_SHA256 = "b54cd03f675656c701b3b3d4afecfd1659806a46512702cf4167127cf864e7e6"
@@ -24,14 +22,30 @@ TOKENIZER = {
 PREFILL_METRIC = "vllm:request_prefill_time_seconds_sum"
 
 
+def source_digests(swift):
+    if not swift:
+        return METADATA
+    # Swift and base have identical shard names, sizes and index. Use the
+    # converter's payload pins in the separate MLX-VLM environment too.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools/converter"))
+    try:
+        from stark_convert.qwen4_oq4e import PACKS, SWIFT_CHOICE
+    finally:
+        sys.path.pop(0)
+    pack = PACKS[SWIFT_CHOICE]
+    return pack.source_metadata | pack.shards
+
+
 def verify_metadata(directory, digests):
     for name, expected in digests.items():
-        if hashlib.sha256((directory / name).read_bytes()).hexdigest() != expected:
+        with (directory / name).open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if digest != expected:
             raise ValueError("reference_metadata_mismatch")
 
 
-def stage(source, tokenizer, output):
-    verify_metadata(source, METADATA)
+def stage(source, tokenizer, output, *, swift=False):
+    verify_metadata(source, source_digests(swift))
     verify_metadata(tokenizer, TOKENIZER)
     files = {path.name: path for path in source.iterdir() if path.is_file()}
     files.update({name: tokenizer / name for name in TOKENIZER})
@@ -189,7 +203,7 @@ def install_routes(server, model):
                     "prompt_tokens_details": {"cached_tokens": cached},
                 }})
                 yield "data: [DONE]\n\n"
-            except Exception:
+            except Exception:  # noqa: BLE001 - keep engine errors out of the stream
                 yield event({"error": "reference_generation_failed"})
             finally:
                 if iterator is not None:
@@ -203,14 +217,19 @@ def event(data):
 
 
 def main():
+    # Consume the Stark profile flag before invoking the stock server CLI.
+    swift = "--swift-qwen4" in sys.argv
+    if swift:
+        sys.argv.remove("--swift-qwen4")
     if len(sys.argv) == 5 and sys.argv[1] == "--stage":
-        stage(*(Path(value) for value in sys.argv[2:]))
+        stage(*(Path(value) for value in sys.argv[2:]), swift=swift)
         return
     model = sys.argv[sys.argv.index("--model") + 1]
+    model_path = Path(model)
     if sys.argv[sys.argv.index("--host") + 1] != "127.0.0.1":
         raise ValueError("reference_loopback_required")
     verify_distribution()
-    verify_metadata(Path(model), METADATA | TOKENIZER)
+    verify_metadata(model_path, source_digests(swift) | TOKENIZER)
     for name in tuple(os.environ):
         if name.startswith(("APC_", "MLX_VLM_", "KV_", "MLX_TRUST_REMOTE_CODE", "QUANTIZED_KV_")):
             del os.environ[name]
@@ -226,6 +245,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except Exception:
+    except Exception:  # noqa: BLE001 - report only the fixed startup failure code
         print("mlx_vlm_reference_startup_failed", file=sys.stderr)
         sys.exit(1)

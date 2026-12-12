@@ -380,18 +380,21 @@ def test_llama_cpp_metrics_name_the_same_phase_boundaries(monkeypatch):
     }
 
 
-def test_native_prefill_requires_real_prefill_even_without_a_decode_counter(monkeypatch):
+def test_native_prefill_requires_real_prefill_even_without_a_decode_counter(
+    monkeypatch,
+):
     def reply(metric):
         return io.BytesIO(f"{metric} 1.2\n".encode())
 
     monkeypatch.setattr(bench, "http_request", lambda *_: reply(bench.PREFILL_METRIC))
-    assert bench.native_metrics(1234, native_decode_metric=False) == {bench.PREFILL_METRIC: 1.2}
+    assert bench.native_metrics(1234, native_decode_metric=False) == {
+        bench.PREFILL_METRIC: 1.2
+    }
     with pytest.raises(bench.BenchError, match="native_metrics_missing"):
         bench.native_metrics(1234)
     monkeypatch.setattr(bench, "http_request", lambda *_: reply(bench.DECODE_METRIC))
     with pytest.raises(bench.BenchError, match="native_metrics_missing"):
         bench.native_metrics(1234, native_decode_metric=False)
-
 
 
 @pytest.mark.parametrize(
@@ -1157,6 +1160,9 @@ def test_mlx_serve_launch_and_console_events_come_from_the_profile(layout):
 
 class FakeEngine(ThreadingHTTPServer):
     daemon_threads = True
+    # The burst releases every client together. Queue the whole group even
+    # when the accept loop has not scheduled its first handler yet.
+    request_queue_size = bench.BURST_WIDTH
 
     def __init__(self):
         self.lock = threading.Lock()

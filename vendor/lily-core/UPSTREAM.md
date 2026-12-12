@@ -7,6 +7,11 @@
 
 ## Extraction and local changes
 
+Stark pins `serde_json` 1.0.157 in the vendored manifest and in both
+Cargo lockfiles to address RUSTSEC-2026-0649, RUSTSEC-2026-0650 and
+RUSTSEC-2026-0659. The upstream source revision and enabled features
+are unchanged.
+
 Stark additionally admits indexed affine Flash Next exports whose declared
 per-projection precision matches the implemented Q4/group-64 experts, Q8/group-64
 ordinary projections, Q8/group-128 trunk shared experts and Q4/group-32 PLE

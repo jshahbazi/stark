@@ -18,15 +18,19 @@ def test_family_contract_accepts_immutable_or_local_source_identity(revision):
     assert vision_runtime.family_image_input_contract(value) is True
 
 
-def test_qwen4_image_protocol_requires_its_pinned_artifact_metadata():
-    from stark_convert.qwen4_oq4e import OFFICIAL_FILES, WEIGHTS_SOURCE
+@pytest.mark.parametrize("swift", [False, True])
+def test_qwen4_image_protocol_requires_its_pinned_artifact_metadata(swift):
+    from stark_convert.qwen4_oq4e import CHOICE, OFFICIAL_FILES, PACKS, SWIFT_CHOICE
+
+    weights = PACKS[SWIFT_CHOICE if swift else CHOICE].weights_source
+    other = PACKS[CHOICE if swift else SWIFT_CHOICE].weights_source
 
     value = family_contract(
         family_profile=vision_runtime.QWEN4_FAMILY_PROFILE,
         family_version=1,
         artifact_schema_version=6,
-        model_source=WEIGHTS_SOURCE["repo"],
-        model_revision=WEIGHTS_SOURCE["revision"],
+        model_source=weights["repo"],
+        model_revision=weights["revision"],
         tokenizer_sha256=OFFICIAL_FILES["tokenizer-compat/tokenizer.json"],
         template_sha256=OFFICIAL_FILES["tokenizer-compat/chat_template.jinja"],
         processor_sha256=OFFICIAL_FILES["preprocessor_config.json"],
@@ -35,6 +39,7 @@ def test_qwen4_image_protocol_requires_its_pinned_artifact_metadata():
         max_image_tokens=16_384,
     )
     assert vision_runtime.image_input_contract(value) == value
+    assert vision_runtime.image_input_contract({**value, "model_revision": other["revision"]}) is None
     assert vision_runtime.image_input_contract({**value, "artifact_schema_version": 7}) is None
     assert vision_runtime.image_input_contract({**value, "model_revision": "a" * 40}) is None
     assert vision_runtime.image_input_contract({**value, "tokenizer_sha256": "a" * 64}) is None

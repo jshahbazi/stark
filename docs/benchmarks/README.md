@@ -28,6 +28,8 @@ engine diagnostic) and is not a standard result. Reports dated before
 
 ## Current result
 
+- [Swift Qwen4 oQ4e-MTP on Stark and MLX-VLM](2026-12-12-swift-qwen4-standard.md) covers streaming generation, cold prefill and concurrent serving on the Swift fine-tune.
+
 - [Qwen4-35B-A3B oQ4e-MTP standard benchmark](2026-12-04-qwen4-standard.md) compares the two-draft Stark server and MLX-VLM on the same weights. It covers the context ladder, exact prefill and a 16-request burst with drafting off. The [four-slot follow-up](2026-12-04-qwen4-standard.md#qwen4-four-slot-burst) measures the same burst through Stark Desktop’s shared-weight scheduler. The [batched-decode experiment](2026-12-04-qwen4-standard.md#qwen4-four-row-decode) advances four independent requests in each model step. The [16-row experiment](2026-12-04-qwen4-standard.md#qwen4-sixteen-row-decode) runs all 16 requests in one decode step. The [Desktop follow-up](../model-experiments/2026-12-04-qwen4-desktop-batching.md) verifies live batching through the normal chat endpoint and repeats the raw burst on its native lanes.
 
 - [Qwen4-35B-A3B oQ4e streaming API benchmark](2026-12-04-qwen4-quick-server.md) measures cold time to first text and streaming decode for code and prose on an M5 Max.
