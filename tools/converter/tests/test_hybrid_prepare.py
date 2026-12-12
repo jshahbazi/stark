@@ -87,15 +87,16 @@ def test_metadata_keeps_architecture_and_unions_checkpoint_stops(tmp_path):
     assert receipt["weights_source"]["revision"] == hybrid.SOURCES["glm53-q2"]["weights_revision"]
 
 
-def test_qwen4_cli_prepares_the_catalog_choice_with_separate_pinned_metadata(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("swift", [False, True])
+def test_qwen4_cli_prepares_separate_pinned_metadata(tmp_path, monkeypatch, capsys, swift):
     from stark_convert import qwen4_oq4e
     from stark_convert.model_catalog import family_catalog
     from stark_convert.native_catalog import source_choice
 
     monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
     (item,) = family_catalog("qwen4_moe")["items"]
-    choice = source_choice("qwen4_moe", item)
-    assert choice == qwen4_oq4e.CHOICE
+    assert source_choice("qwen4_moe", item) == qwen4_oq4e.CHOICE
+    choice = qwen4_oq4e.SWIFT_CHOICE if swift else qwen4_oq4e.CHOICE
     source = hybrid.SOURCES[choice]
     monkeypatch.setitem(source, "weight_bytes", len(qwen4_oq4e.SHARDS))
     downloads = []
@@ -107,7 +108,8 @@ def test_qwen4_cli_prepares_the_catalog_choice_with_separate_pinned_metadata(tmp
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"x")
 
-    def prepare(raw, output, *, tokenizer_dir, progress):
+    def prepare(raw, output, *, tokenizer_dir, choice, progress):
+        assert qwen4_oq4e.PACKS[choice].weights_source["repo"] == downloads[0][0]
         assert raw == downloads[0][3]
         assert tokenizer_dir == raw / "qwen4-metadata" == downloads[1][3]
         assert (raw / "config.json").is_file()

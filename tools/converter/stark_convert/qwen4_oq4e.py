@@ -13,7 +13,7 @@ import json
 import math
 import struct
 import tempfile
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .adapters.qwen38 import describe_text_weights, text_architecture
@@ -33,6 +33,7 @@ from .streaming import (
 )
 
 CHOICE = "qwen4-35b-a3b-oq4e-mtp"
+SWIFT_CHOICE = "swift-qwen4-35b-a3b-oq4e-mtp"
 ARCHITECTURE = "qwen4_moe"
 LAYOUT = "qwen4_moe-affine-v1"
 PROFILE = "qwen4-retained-bf16-vision-v1"
@@ -92,18 +93,90 @@ OUTPUT_SHARDS = {
 }
 OUTPUT_CONFIG_SHA256 = "38b34f9aa96d815d3c21f089b92e5b6c327225238d38fbf0928dba218101e54b"
 OUTPUT_INDEX_SHA256 = "1a89a8c064d5ea9538ce8f3c6063e7c6123fafbe95b284b748e6f6fb10df8648"
-SOURCE = {
-    "architecture": ARCHITECTURE,
-    "quantization": QUANTIZATION,
-    "quantization_name": QUANTIZATION_NAME,
-    "weights_repo": WEIGHTS_SOURCE["repo"],
-    "weights_revision": WEIGHTS_SOURCE["revision"],
-    "weights_patterns": [*SOURCE_METADATA, *SHARDS],
-    "metadata_repo": METADATA_SOURCE["repo"],
-    "metadata_revision": METADATA_SOURCE["revision"],
-    "metadata_patterns": list(OFFICIAL_FILES),
-    "weight_bytes": 35_215_477_491,
+
+
+@dataclass(frozen=True)
+class Pack:
+    weights_source: dict[str, str]
+    quantization_name: str
+    source_metadata: dict[str, str]
+    shards: dict[str, str]
+    output_config_sha256: str
+    output_shards: dict[str, dict]
+    weight_bytes: int = 35_215_477_491
+
+    def download_source(self) -> dict:
+        return {
+            "architecture": ARCHITECTURE,
+            "quantization": QUANTIZATION,
+            "quantization_name": self.quantization_name,
+            "weights_repo": self.weights_source["repo"],
+            "weights_revision": self.weights_source["revision"],
+            "weights_patterns": [*self.source_metadata, *self.shards],
+            "metadata_repo": METADATA_SOURCE["repo"],
+            "metadata_revision": METADATA_SOURCE["revision"],
+            "metadata_patterns": list(OFFICIAL_FILES),
+            "weight_bytes": self.weight_bytes,
+        }
+
+
+# Both snapshots have the same tensor index, shard sizes and first two PLE
+# shards. Pin the other five payloads independently before and after repacking.
+PACKS = {
+    CHOICE: Pack(WEIGHTS_SOURCE, QUANTIZATION_NAME, SOURCE_METADATA, SHARDS, OUTPUT_CONFIG_SHA256, OUTPUT_SHARDS),
+    SWIFT_CHOICE: Pack(
+        weights_source={
+            "repo": "scottlowry/Swift-Qwen4-35B-A3B-oQ4e-mtp",
+            "revision": "33f1e0ec6880b953805afc36c9c398e16abce16f",
+        },
+        quantization_name="Scott Lowry oQ4e-MTP",
+        source_metadata={
+            "config.json": "5942db5c48c103891112187b40d1dc2294e2557f21103239d0b8f5ab138a5e08",
+            INDEX: SOURCE_METADATA[INDEX],
+        },
+        shards={
+            **SHARDS,
+            "model-00003-of-00007.safetensors": "20ed6d384c112da14839e6163c4cd63c3a9061a6721f23b188d5a5630ef26a05",
+            "model-00004-of-00007.safetensors": "4cd2fe4779d9333bfa3d2d21de23f618153c3098079626e886f6cc64253e7801",
+            "model-00005-of-00007.safetensors": "a26455f0290e7850d1a8b4d83794b955577fd906fc3a1241501f8cdda9917ccc",
+            "model-00006-of-00007.safetensors": "3a3708be769201264f02f34425bcde8d2da78be5552321bb0344b0830000ee5f",
+            "model-00007-of-00007.safetensors": "01afc25512cf9fc97e60d520c55df9ea95edd317233d0b6ad02864ef5a969e81",
+        },
+        output_config_sha256="e8d63dd611b17cd87c0c555a9e7b7103bdad1068395edfafbab2b8589740bc0d",
+        output_shards={
+            **OUTPUT_SHARDS,
+            "model-00003-of-00007.safetensors": {
+                "size": 5_143_023_584,
+                "sha256": "1b536af9bd5e024044c4499d79b0c6e9ecce2f26503b24adf8ce803fa9660438",
+            },
+            "model-00004-of-00007.safetensors": {
+                "size": 5_103_839_704,
+                "sha256": "dc5e716b13f30ed54becedfdb3949c540393ebc84c068119576f67cd996a3944",
+            },
+            "model-00005-of-00007.safetensors": {
+                "size": 5_133_842_952,
+                "sha256": "a57d151a405baf13f5b4f97d723b859cf7c097c973770dc7f8d238132eff1f0e",
+            },
+            "model-00006-of-00007.safetensors": {
+                "size": 5_133_842_976,
+                "sha256": "6f65ceabe5a9bb47e0606a03ee72de434371f9a444adbf034925b270a48f2c52",
+            },
+            "model-00007-of-00007.safetensors": {
+                "size": 4_831_852_048,
+                "sha256": "a622203319d0287ccf671dc11d83ca5c10539c19a29a3b041c5dd3724aaacb53",
+            },
+        },
+    ),
 }
+
+
+def pack_for_source(repo: str, revision: str) -> Pack | None:
+    for pack in PACKS.values():
+        if pack.weights_source == {"repo": repo, "revision": revision}:
+            return pack
+    return None
+
+
 PLE_PREFIX = "model.language_model.layers.1.ple.ple_embedding."
 PLE_FIELDS = {"layer_multipliers": 3, "ngram_heads_vocab_sizes": 16, "ngram_heads_offsets": 16}
 NGRAM_SCALE = PLE_PREFIX + "ngram_embedding.weight_scale"
@@ -254,14 +327,14 @@ def _write_json(path, value):
     return hashlib.sha256(payload).hexdigest()
 
 
-def _receipt_fields(config_hash, weight_bytes):
+def _receipt_fields(pack, config_hash, weight_bytes):
     return {
         "schema_version": 1,
         "artifact_mode": "vision-language",
         "architecture": ARCHITECTURE,
         "layout": LAYOUT,
         "quantization": QUANTIZATION,
-        "weights_source": WEIGHTS_SOURCE,
+        "weights_source": pack.weights_source,
         "metadata_source": METADATA_SOURCE,
         "config_sha256": config_hash,
         "weight_bytes": weight_bytes,
@@ -280,8 +353,8 @@ def _image_descriptor(receipt, records, index_hash):
         "schema_version": 6,
         "family_profile": PROFILE,
         "family_version": 1,
-        "model_source": WEIGHTS_SOURCE["repo"],
-        "model_revision": WEIGHTS_SOURCE["revision"],
+        "model_source": receipt["weights_source"]["repo"],
+        "model_revision": receipt["weights_source"]["revision"],
         "config_sha256": receipt["config_sha256"],
         "artifact_sha256": digest.hexdigest(),
         "tokenizer_sha256": OFFICIAL_FILES["tokenizer-compat/tokenizer.json"],
@@ -292,7 +365,7 @@ def _image_descriptor(receipt, records, index_hash):
     }
 
 
-def prepare(source: Path, output: Path, *, tokenizer_dir: Path, progress=None) -> dict:
+def prepare(source: Path, output: Path, *, tokenizer_dir: Path, choice: str = CHOICE, progress=None) -> dict:
     """Prepare the local pinned HF snapshots and atomically publish the artifact."""
     from .cli import _publish
     from .sources import _verified_hashes
@@ -301,23 +374,26 @@ def prepare(source: Path, output: Path, *, tokenizer_dir: Path, progress=None) -
     output = output.absolute()
     if output.exists() or output.is_symlink():
         raise ConversionError("Qwen4 output already exists")
-    config = json.loads(_pinned_bytes(source, "config.json", SOURCE_METADATA["config.json"], 1048576))
-    _pinned_bytes(source, INDEX, SOURCE_METADATA[INDEX], 1048576)
+    pack = PACKS[choice]
+    config = json.loads(_pinned_bytes(source, "config.json", pack.source_metadata["config.json"], 1048576))
+    _pinned_bytes(source, INDEX, pack.source_metadata[INDEX], 1048576)
     metadata = {
         Path(name).name: _pinned_bytes(tokenizer_dir, name, digest, 32 * 1024 * 1024)
         for name, digest in OFFICIAL_FILES.items()
     }
-    shard_paths = {name: authorize_source_path(source, source / name) for name in SHARDS}
-    if sum(path.stat().st_size for path in shard_paths.values()) != SOURCE["weight_bytes"]:
+    shard_paths = {name: authorize_source_path(source, source / name) for name in pack.shards}
+    if sum(path.stat().st_size for path in shard_paths.values()) != pack.weight_bytes:
         raise ConversionError("Pinned Qwen4 source weight size changed")
     tensors = load_checkpoint(source)
     signatures = {info.path.name: info.file_signature for info in tensors.values()}
-    _, hashes = _verified_hashes(list(shard_paths.values()), expected_signatures=[signatures[name] for name in SHARDS])
-    if list(SHARDS.values()) != hashes:
+    _, hashes = _verified_hashes(
+        list(shard_paths.values()), expected_signatures=[signatures[name] for name in pack.shards]
+    )
+    if list(pack.shards.values()) != hashes:
         raise ConversionError("Pinned Qwen4 source weight digest changed")
     ple = _read_ple(tensors)
     operations = build_plan(config, tensors, ple)
-    outputs = {name: [] for name in SHARDS}
+    outputs = {name: [] for name in pack.shards}
     for operation in operations:
         outputs[operation.sources[0].path.name].append(operation)
 
@@ -339,8 +415,8 @@ def prepare(source: Path, output: Path, *, tokenizer_dir: Path, progress=None) -
     }
     config["stark_native_hybrid"] = {
         "schema_version": 1,
-        "source": WEIGHTS_SOURCE["repo"],
-        "revision": WEIGHTS_SOURCE["revision"],
+        "source": pack.weights_source["repo"],
+        "revision": pack.weights_source["revision"],
     }
     config["token_codec_config"] = {
         "type": "ChatCodecConfig",
@@ -389,10 +465,10 @@ def prepare(source: Path, output: Path, *, tokenizer_dir: Path, progress=None) -
         for name, payload in metadata.items():
             (stage / name).write_bytes(payload)
         receipt = {
-            **_receipt_fields(config_hash, weight_bytes),
+            **_receipt_fields(pack, config_hash, weight_bytes),
             "weight_files": records,
             "weight_index_sha256": index_hash,
-            "source_weight_files": SHARDS,
+            "source_weight_files": pack.shards,
         }
         _write_json(stage / RECEIPT, receipt)
         descriptor_hash = _write_json(stage / MANIFEST, _image_descriptor(receipt, records, index_hash))
@@ -416,17 +492,23 @@ def prepared_identity(directory: Path, *, verify_payload: bool = False) -> dict 
     try:
         config_bytes = _read(directory / "config.json", 1048576)
         config_hash = hashlib.sha256(config_bytes).hexdigest()
-        if config_hash != OUTPUT_CONFIG_SHA256:
+        pack = next((item for item in PACKS.values() if item.output_config_sha256 == config_hash), None)
+        if pack is None:
             return None
         config = json.loads(config_bytes)
         if config.get("model_type") != ARCHITECTURE or config.get("lily", {}).get("format") != LAYOUT:
             return None
-        marker = {"schema_version": 1, "source": WEIGHTS_SOURCE["repo"], "revision": WEIGHTS_SOURCE["revision"]}
+        marker = {
+            "schema_version": 1,
+            "source": pack.weights_source["repo"],
+            "revision": pack.weights_source["revision"],
+        }
         if config.get("stark_native_hybrid") != marker:
             return None
         receipt = json.loads(_read(directory / RECEIPT, 262144), object_pairs_hook=_unique_object)
         records = receipt["weight_files"]
-        if records != OUTPUT_SHARDS or set(path.name for path in directory.glob("*.safetensors")) != set(SHARDS):
+        names = {path.name for path in directory.glob("*.safetensors")}
+        if records != pack.output_shards or names != set(pack.shards):
             return None
         total = 0
         for name, record in records.items():
@@ -452,10 +534,10 @@ def prepared_identity(directory: Path, *, verify_payload: bool = False) -> dict 
         if index_hash != OUTPUT_INDEX_SHA256:
             return None
         expected = {
-            **_receipt_fields(config_hash, total),
+            **_receipt_fields(pack, config_hash, total),
             "weight_files": records,
             "weight_index_sha256": index_hash,
-            "source_weight_files": SHARDS,
+            "source_weight_files": pack.shards,
         }
         if receipt != expected or set(json.loads(index_bytes)["weight_map"].values()) != set(records):
             return None
@@ -463,10 +545,15 @@ def prepared_identity(directory: Path, *, verify_payload: bool = False) -> dict 
         if descriptor != _image_descriptor(expected, records, index_hash):
             return None
         if verify_payload:
-            _, hashes = _verified_hashes([directory / name for name in OUTPUT_SHARDS])
-            if hashes != [record["sha256"] for record in OUTPUT_SHARDS.values()]:
+            _, hashes = _verified_hashes([directory / name for name in pack.output_shards])
+            if hashes != [record["sha256"] for record in pack.output_shards.values()]:
                 return None
-        return {**WEIGHTS_SOURCE, "architecture": ARCHITECTURE, "weight_bytes": total, "quantization": QUANTIZATION}
+        return {
+            **pack.weights_source,
+            "architecture": ARCHITECTURE,
+            "weight_bytes": total,
+            "quantization": QUANTIZATION,
+        }
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, ConversionError):
         return None
 
@@ -476,9 +563,11 @@ def main():
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--tokenizer-dir", type=Path, required=True)
+    parser.add_argument("--choice", choices=tuple(PACKS), default=CHOICE)
     args = parser.parse_args()
     try:
-        print(json.dumps(prepare(args.source, args.output, tokenizer_dir=args.tokenizer_dir), indent=2))
+        receipt = prepare(args.source, args.output, tokenizer_dir=args.tokenizer_dir, choice=args.choice)
+        print(json.dumps(receipt, indent=2))
     except (ConversionError, UnsupportedConversion, OSError) as error:
         parser.exit(1, f"Qwen4 preparation failed: {error}\n")
 

@@ -3,6 +3,7 @@
 import hashlib
 import json
 import struct
+from dataclasses import replace
 
 import pytest
 
@@ -65,9 +66,11 @@ def test_qwen4_ple_rejects_nonunit_ngram_scalar(tmp_path):
         qwen4_oq4e._read_ple({qwen4_oq4e._source_name(qwen4_oq4e.NGRAM_SCALE): scale})
 
 
-def test_qwen4_preparation_checks_pins_and_retries_atomic_failure(tmp_path, monkeypatch):
-    assert len(qwen4_oq4e.SHARDS) == 7
-    assert all(len(bytes.fromhex(digest)) == 32 for digest in qwen4_oq4e.SHARDS.values())
+@pytest.mark.parametrize("choice", list(qwen4_oq4e.PACKS))
+def test_qwen4_preparation_checks_pins_and_retries_atomic_failure(tmp_path, monkeypatch, choice):
+    pack = qwen4_oq4e.PACKS[choice]
+    assert len(pack.shards) == 7
+    assert all(len(bytes.fromhex(digest)) == 32 for digest in pack.shards.values())
     source, official, output = (tmp_path / name for name in ("source", "official", "output"))
     source.mkdir()
     (official / "tokenizer-compat").mkdir(parents=True)
@@ -79,12 +82,11 @@ def test_qwen4_preparation_checks_pins_and_retries_atomic_failure(tmp_path, monk
     raw = _source(tmp_path / "payload", b"\x80\x3f", "BF16", (1,))
     operations = (TensorOperation("tensor", (raw,), raw.dtype, raw.shape),)
     stats = write_plan(ConversionPlan({}, operations, {}, raw.nbytes, 1), source / "model.safetensors")
-    monkeypatch.setattr(qwen4_oq4e, "SHARDS", {"model.safetensors": stats["output_sha256"]})
-    monkeypatch.setitem(qwen4_oq4e.SOURCE, "weight_bytes", stats["output_bytes"])
-    monkeypatch.setattr(
-        qwen4_oq4e,
-        "SOURCE_METADATA",
-        {
+    pack = replace(
+        pack,
+        shards={"model.safetensors": stats["output_sha256"]},
+        weight_bytes=stats["output_bytes"],
+        source_metadata={
             "config.json": write(
                 source,
                 "config.json",
@@ -100,6 +102,7 @@ def test_qwen4_preparation_checks_pins_and_retries_atomic_failure(tmp_path, monk
             qwen4_oq4e.INDEX: write(source, qwen4_oq4e.INDEX, b'{"weight_map":{"tensor":"model.safetensors"}}'),
         },
     )
+    monkeypatch.setitem(qwen4_oq4e.PACKS, choice, pack)
     monkeypatch.setattr(
         qwen4_oq4e,
         "OFFICIAL_FILES",
@@ -122,7 +125,7 @@ def test_qwen4_preparation_checks_pins_and_retries_atomic_failure(tmp_path, monk
     with monkeypatch.context() as patch:
         patch.setattr(qwen4_oq4e, "write_plan", interrupted)
         with pytest.raises(ConversionError, match="interrupted output"):
-            qwen4_oq4e.prepare(source, output, tokenizer_dir=official)
+            qwen4_oq4e.prepare(source, output, tokenizer_dir=official, choice=choice)
     assert not output.exists()
     assert not list(tmp_path.glob(".qwen4-prepare-*"))
 
@@ -130,24 +133,28 @@ def test_qwen4_preparation_checks_pins_and_retries_atomic_failure(tmp_path, monk
 
     def pin_test_output(stage):
         receipt = json.loads((stage / qwen4_oq4e.RECEIPT).read_bytes())
-        monkeypatch.setattr(qwen4_oq4e, "OUTPUT_SHARDS", receipt["weight_files"])
-        monkeypatch.setattr(qwen4_oq4e, "OUTPUT_CONFIG_SHA256", receipt["config_sha256"])
+        pinned = replace(pack, output_shards=receipt["weight_files"], output_config_sha256=receipt["config_sha256"])
+        monkeypatch.setitem(qwen4_oq4e.PACKS, choice, pinned)
         monkeypatch.setattr(qwen4_oq4e, "OUTPUT_INDEX_SHA256", receipt["weight_index_sha256"])
         return prepared_identity(stage)
 
     with monkeypatch.context() as patch:
         patch.setattr(qwen4_oq4e, "prepared_identity", pin_test_output)
-        artifact = qwen4_oq4e.prepare(source, output, tokenizer_dir=official)
-    assert artifact["weights_source"] == qwen4_oq4e.WEIGHTS_SOURCE
+        artifact = qwen4_oq4e.prepare(source, output, tokenizer_dir=official, choice=choice)
+    assert artifact["weights_source"] == pack.weights_source
     assert prepared_identity(output, verify_payload=True)["weight_bytes"] == artifact["weight_bytes"]
 
-    installed = {"id": "saved-qwen4", "name": qwen4_oq4e.CHOICE, "path": str(output), "source": f"local:{output}"}
+    installed = {"id": "saved-qwen4", "name": choice, "path": str(output), "source": f"local:{output}"}
     display = model_display(installed)
-    assert display["group_name"] == "Qwen4-35B-A3B"
+    assert display["group_name"] == ("Swift-Qwen4-35B-A3B" if choice == qwen4_oq4e.SWIFT_CHOICE else "Qwen4-35B-A3B")
     assert display["quantization"] == "oQ4e MLX affine 4/6/8-bit"
-    assert display["quantization_name"] == "MLX Community oQ4e-MTP"
-    assert display["group_id"] == "repo:" + qwen4_oq4e.WEIGHTS_SOURCE["repo"]
-    assert api_model_id(installed) == "qwen4-35b-a3b-oq4e-mtp"
+    assert display["quantization_name"] == pack.quantization_name
+    assert display["group_id"] == "repo:" + pack.weights_source["repo"]
+    assert api_model_id(installed) == choice
+
+    other = next(name for name in qwen4_oq4e.PACKS if name != choice)
+    with pytest.raises(ConversionError, match="Pinned Qwen4 source file changed"):
+        qwen4_oq4e.prepare(source, tmp_path / "wrong-model", tokenizer_dir=official, choice=other)
 
     prepared_shard = output / "model.safetensors"
     original = prepared_shard.read_bytes()
@@ -170,5 +177,5 @@ def test_qwen4_preparation_checks_pins_and_retries_atomic_failure(tmp_path, monk
     shard.write_bytes(shard.read_bytes()[:-1] + b"\x40")
     rejected = tmp_path / "rejected"
     with pytest.raises(ConversionError, match="Pinned Qwen4 source weight digest changed"):
-        qwen4_oq4e.prepare(source, rejected, tokenizer_dir=official)
+        qwen4_oq4e.prepare(source, rejected, tokenizer_dir=official, choice=choice)
     assert not rejected.exists()

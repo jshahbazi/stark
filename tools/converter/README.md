@@ -161,6 +161,26 @@ stark-convert [SOURCE] [options]
 
 The command prints one JSON object on success and `{"status":"error","error_category":...}` on failure. See [errors](#errors).
 
+## Native Swift Qwen4 preparation
+
+From the repository root, build the worker and template helper once. Use
+an empty destination for the pinned Swift oQ4e-MTP pack. Allow about 76 GB
+of free disk during preparation for the source, repacked weights and margin.
+
+```sh
+cargo +1.98.1 build --release --locked -p stark-generate -p stark-template
+uv run --project tools/converter --locked --python 3.13.13 python -m stark_convert.hybrid_prepare \
+  swift-qwen4-35b-a3b-oq4e-mtp --output models/swift-qwen4-35b-a3b-oq4e-mtp
+./scripts/stark chat --model-path models/swift-qwen4-35b-a3b-oq4e-mtp
+```
+
+This opt-in recipe repacks `scottlowry/Swift-Qwen4-35B-A3B-oQ4e-mtp`
+with the official Qwen4 compatibility tokenizer and image processor.
+It preserves the vision tower and the draft head. Text chat defaults to
+two drafts. Use `--no-mtp` for a control. Image requests disable drafting.
+The base Qwen4 recipe and the Desktop catalog are unchanged.
+See the [Swift validation record](../../docs/model-experiments/2026-12-12-swift-qwen4-mtp.md).
+
 ## Native Ripple preparation
 
 Ripple-65B Preview uses its own native Rust architecture. Prepare the pinned

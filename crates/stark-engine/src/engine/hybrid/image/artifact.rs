@@ -26,6 +26,10 @@ const QWEN4_METADATA: (&str, &str) = ("Qwen/Qwen4-35B-A3B", "c06f0c19d9411aba77f
 const QWEN4_ARTIFACT_SHA256: &str = "7b70b5c74947e9500a2cbb0327634ce26955a7d28ac7308409948c959cd917eb";
 const QWEN4_CONFIG_SHA256: &str = "38b34f9aa96d815d3c21f089b92e5b6c327225238d38fbf0928dba218101e54b";
 const QWEN4_INDEX_SHA256: &str = "1a89a8c064d5ea9538ce8f3c6063e7c6123fafbe95b284b748e6f6fb10df8648";
+const QWEN4_SWIFT_WEIGHTS: (&str, &str) =
+    ("scottlowry/Swift-Qwen4-35B-A3B-oQ4e-mtp", "33f1e0ec6880b953805afc36c9c398e16abce16f");
+const QWEN4_SWIFT_ARTIFACT_SHA256: &str = "7b52fc0e6b18ef9af95b4e07c8f9bfd33bd21fdee489c640d60eb273e85c7fae";
+const QWEN4_SWIFT_CONFIG_SHA256: &str = "e8d63dd611b17cd87c0c555a9e7b7103bdad1068395edfafbab2b8589740bc0d";
 // Keep validation bounded while allowing independent shards to use the disk's
 // bandwidth. Each verifier owns an 8 MiB read buffer and no model state.
 const HASH_WORKERS: usize = 4;
@@ -270,7 +274,9 @@ fn source_identity_matches(
     let architecture = config["model_type"].as_str();
     let (metadata_source, metadata_revision) = match architecture {
         Some("qwen4_exp") => (source, revision),
-        Some("qwen4_moe") if (source, revision) == QWEN4_WEIGHTS && super::super::released_qwen_checkpoint(config) => {
+        Some("qwen4_moe")
+            if qwen4_artifact_pin(source, revision).is_some() && super::super::released_qwen_checkpoint(config) =>
+        {
             QWEN4_METADATA
         },
         _ => return false,
@@ -297,6 +303,23 @@ fn source_identity_matches(
         && receipt["metadata_source"]["revision"] == metadata_revision
 }
 
+fn qwen4_artifact_pin(
+    source: &str,
+    revision: &str,
+) -> Option<(&'static str, &'static str)> {
+    match (source, revision) {
+        QWEN4_WEIGHTS => Some((QWEN4_ARTIFACT_SHA256, QWEN4_CONFIG_SHA256)),
+        QWEN4_SWIFT_WEIGHTS => Some((QWEN4_SWIFT_ARTIFACT_SHA256, QWEN4_SWIFT_CONFIG_SHA256)),
+        _ => None,
+    }
+}
+
+fn qwen4_manifest_identity_matches(manifest: &Manifest) -> bool {
+    manifest.index_sha256 == QWEN4_INDEX_SHA256
+        && qwen4_artifact_pin(&manifest.model_source, &manifest.model_revision)
+            == Some((manifest.artifact_sha256.as_str(), manifest.config_sha256.as_str()))
+}
+
 impl ImageArtifact {
     pub fn admit(path: &Path) -> Result<Self> {
         let path = path.canonicalize()?;
@@ -312,10 +335,7 @@ impl ImageArtifact {
         if manifest.schema_version != 6
             || manifest.family_version != 1
             || !(1..=256).contains(&manifest.weight_files.len())
-            || (profile == QWEN4_PROFILE
-                && (manifest.artifact_sha256 != QWEN4_ARTIFACT_SHA256
-                    || manifest.config_sha256 != QWEN4_CONFIG_SHA256
-                    || manifest.index_sha256 != QWEN4_INDEX_SHA256))
+            || (profile == QWEN4_PROFILE && !qwen4_manifest_identity_matches(&manifest))
         {
             return Err(Error::Invalid("retained image artifact profile"));
         }
@@ -634,5 +654,33 @@ mod tests {
         assert!(!source_identity_matches(official_source, official_revision, &config, &receipt, &digest));
         receipt["metadata_source"]["revision"] = serde_json::json!(revision);
         assert!(!source_identity_matches(source, revision, &config, &receipt, &digest));
+    }
+
+    #[stark_test]
+    fn swift_qwen4_image_source_is_bound_to_its_own_pinned_artifact() {
+        let (source, revision) = QWEN4_SWIFT_WEIGHTS;
+        assert!(qwen4_artifact_pin(source, QWEN4_WEIGHTS.1).is_none());
+        assert!(qwen4_artifact_pin(QWEN4_WEIGHTS.0, revision).is_none());
+        let mut manifest = Manifest {
+            kind: "Qwen4RetainedVisionArtifact".into(),
+            schema_version: 6,
+            family_profile: QWEN4_PROFILE.into(),
+            family_version: 1,
+            model_source: source.into(),
+            model_revision: revision.into(),
+            config_sha256: QWEN4_SWIFT_CONFIG_SHA256.into(),
+            artifact_sha256: QWEN4_SWIFT_ARTIFACT_SHA256.into(),
+            tokenizer_sha256: "a".repeat(64),
+            processor_sha256: QWEN4_PROCESSOR.into(),
+            template_sha256: "a".repeat(64),
+            index_sha256: QWEN4_INDEX_SHA256.into(),
+            weight_files: BTreeMap::new(),
+        };
+        assert!(qwen4_manifest_identity_matches(&manifest));
+        manifest.artifact_sha256 = QWEN4_ARTIFACT_SHA256.into();
+        assert!(!qwen4_manifest_identity_matches(&manifest));
+        manifest.artifact_sha256 = QWEN4_SWIFT_ARTIFACT_SHA256.into();
+        manifest.config_sha256 = QWEN4_CONFIG_SHA256.into();
+        assert!(!qwen4_manifest_identity_matches(&manifest));
     }
 }

@@ -39,7 +39,7 @@ SOURCES = {
     # derived 8-bit artifact; the original stays available under its own name.
     inkling_prepare.CHOICE: inkling_prepare.AFFINE8_SOURCE,
     inkling_prepare.ORIGINAL_CHOICE: inkling_prepare.SOURCE,
-    qwen4_oq4e.CHOICE: qwen4_oq4e.SOURCE,
+    **{choice: pack.download_source() for choice, pack in qwen4_oq4e.PACKS.items()},
     "ripple-q4-k-m": {
         "architecture": "ricursive",
         "weights_repo": "AtomicChat/Ripple-65B-Preview-GGUF",
@@ -757,7 +757,7 @@ def prepare(
 ) -> dict:
     inkling = choice in inkling_prepare.CHOICES
     stq = choice == hy4_stq_preflight.CHOICE
-    qwen4 = choice == qwen4_oq4e.CHOICE
+    qwen4 = choice in qwen4_oq4e.PACKS
     if artifact_mode is None:
         artifact_mode = "vision-language" if qwen4 else "text"
     if qwen4 and artifact_mode != "vision-language":
@@ -930,7 +930,7 @@ def prepare(
         progress.emit("download", "complete", weight_bytes, weight_bytes, force=True)
         progress.emit("conversion", "running", force=True)
     if qwen4:
-        receipt = qwen4_oq4e.prepare(stage, output, tokenizer_dir=tokenizer_dir, progress=progress)
+        receipt = qwen4_oq4e.prepare(stage, output, tokenizer_dir=tokenizer_dir, choice=choice, progress=progress)
         shutil.rmtree(stage)
         return {**receipt, "status": "prepared"}
     if choice == "hy4-q3-k":

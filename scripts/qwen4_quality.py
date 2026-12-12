@@ -19,7 +19,7 @@ import mlx.core as mx
 import numpy as np
 from compare_glm_prefill_readouts import run_arm, sha
 from mlx_vlm.utils import load_model
-from stark_convert.qwen4_oq4e import SHARDS, SOURCE_METADATA, prepared_identity
+from stark_convert.qwen4_oq4e import PACKS, prepared_identity
 from tokenizers import Tokenizer
 
 LENGTHS = tuple(range(10, 161, 10))
@@ -69,13 +69,32 @@ def reference_rows(model, tokens, reference_mode):
     return groups
 
 
-def evaluate(args):
-    reference_source = reference_identity()
-    if prepared_identity(args.model, verify_payload=True) is None or any(
-        sha(args.source / name) != digest
-        for name, digest in {**SHARDS, **SOURCE_METADATA}.items()
+def selected_pack(args):
+    pack = PACKS.get(args.pack)
+    if pack is None:
+        raise ValueError("unknown_pack")
+    return pack
+
+
+def verify_pack(args, pack):
+    identity = prepared_identity(args.model, verify_payload=True)
+    if (
+        identity is None
+        or identity.get("repo") != pack.weights_source["repo"]
+        or identity.get("revision") != pack.weights_source["revision"]
+        or sha(args.model / "config.json") != pack.output_config_sha256
     ):
         raise ValueError("artifact_identity")
+    for name, digest in {**pack.shards, **pack.source_metadata}.items():
+        if sha(args.source / name) != digest:
+            raise ValueError("artifact_identity")
+    return identity
+
+
+def evaluate(args):
+    pack = selected_pack(args)
+    reference_source = reference_identity()
+    artifact_identity = verify_pack(args, pack)
     corpus = args.corpus.read_text(encoding="utf8")
     tokenizer = Tokenizer.from_file(str(args.model / "tokenizer.json"))
     samples = []
@@ -177,10 +196,15 @@ def evaluate(args):
         "reference": {
             "path": "mlx-vlm",
             "schedule": args.reference_mode,
+            "artifact": dict(pack.weights_source),
             **reference_source,
         },
         "candidate": {
             "path": "image-loaded-serial",
+            "source": {
+                "repo": artifact_identity["repo"],
+                "revision": artifact_identity["revision"],
+            },
             "binary_sha256": sha(args.example),
             "config_sha256": sha(args.model / "config.json"),
             "index_sha256": sha(args.model / "model.safetensors.index.json"),
@@ -206,6 +230,12 @@ def main():
     for name in ("model", "source", "example", "corpus", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--excerpts", type=int, choices=range(1, 17), default=12)
+    parser.add_argument(
+        "--pack",
+        choices=tuple(PACKS),
+        default="qwen4-35b-a3b-oq4e-mtp",
+        help="Pinned Qwen4 pack choice used to verify the prepared and reference artifacts.",
+    )
     parser.add_argument(
         "--reference-mode",
         choices=("matched", "full"),

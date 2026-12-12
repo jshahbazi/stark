@@ -78,16 +78,13 @@ def test_staging_links_original_weights_and_verified_tokenizer(tmp_path, monkeyp
         ("METADATA", source, adapter.METADATA),
         ("TOKENIZER", tokenizer, ("tokenizer.json",)),
     ):
-        monkeypatch.setattr(
-            adapter,
-            name,
-            {
-                filename: hashlib.sha256(
-                    (directory / filename).read_bytes()
-                ).hexdigest()
-                for filename in files
-            },
-        )
+        digests = {
+            filename: hashlib.sha256((directory / filename).read_bytes()).hexdigest()
+            for filename in files
+        }
+        monkeypatch.setattr(adapter, name, digests)
+    with pytest.raises(ValueError, match="reference_metadata_mismatch"):
+        adapter.stage(source, tokenizer, output, swift=True)
     adapter.stage(source, tokenizer, output)
     assert (output / "weights.safetensors").is_symlink()
     assert (output / "weights.safetensors").samefile(source / "weights.safetensors")
@@ -112,3 +109,25 @@ def test_qwen4_reference_profile_uses_pinned_stock_launcher(tmp_path):
     assert "--draft-model" not in probe and "--draft-model" not in burst
     assert engine.native_decode_metric is False
     assert "benchmark_mlx_vlm.py" in bench.harness_files(config)
+    swift = bench.load_profile("swift-qwen4-35b-a3b")
+    assert "--swift-qwen4" not in probe
+    config.profile = swift
+    assert "--swift-qwen4" in engine.command(config, arm, 1234, "probe")
+    assert swift.status == "complete"
+    assert swift.artifacts[0].repo == "scottlowry/Swift-Qwen4-35B-A3B-oQ4e-mtp"
+    assert swift.artifacts[0].revision == "33f1e0ec6880b953805afc36c9c398e16abce16f"
+    assert swift.references[0].artifacts[0].path == (
+        "runtime/swift-qwen4-mlx-vlm-http-reference/model"
+    )
+    assert swift.source == {
+        "repo": "ukisai/Swift-Qwen4-35B-A3B",
+        "revision": "b4be5d497ee6c2ac6312aa32f88fdfead364422e",
+    }
+    digests = adapter.source_digests(True)
+    assert digests["config.json"] == (
+        "5942db5c48c103891112187b40d1dc2294e2557f21103239d0b8f5ab138a5e08"
+    )
+    assert sum(name.endswith(".safetensors") for name in digests) == 7
+    assert digests["model-00003-of-00007.safetensors"] == (
+        "20ed6d384c112da14839e6163c4cd63c3a9061a6721f23b188d5a5630ef26a05"
+    )
