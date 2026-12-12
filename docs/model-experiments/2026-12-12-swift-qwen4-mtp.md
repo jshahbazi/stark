@@ -4,7 +4,9 @@ Registered and executed on 2026-12-12 by Codex. The [ledger](README.md)
 tracks this opt-in checkpoint separately from [base Qwen4](2026-12-03-qwen4-35b-a3b.md).
 The branch adds a preparation recipe, native artifact admission and a
 [benchmark profile](../../scripts/benchmark_profiles/swift-qwen4-35b-a3b.toml).
-The installed application and default catalog are unchanged.
+The original preparation work left the catalog unchanged. The
+[catalog follow-up](#20261212-swiftq4-05--manual-catalog-installation)
+adds Swift alongside the base pack.
 
 ## 20261212-SWIFTQ4-01 · Import and provenance
 
@@ -157,3 +159,78 @@ Keep Swift opt-in. The installed application, Guided setup, source-specific
 large-context limits and sixteen-row batching require separate qualification.
 See [20261212-SWIFTQ4-04](../benchmarks/2026-12-12-swift-qwen4-standard.md)
 for measured server performance on this worker.
+
+## 20261212-SWIFTQ4-05 · Manual catalog installation
+
+Follow-up on Stark `5419bf0ec` with the catalog changes, using the same
+Swift artifact and M5 Max as above. The question is whether users can
+select Swift separately from base Qwen4 and run it with the existing
+vision and text MTP defaults. Keep the two source pins distinct in family
+browsing, search, installation and the Installed list. Check the pinned
+download plan and exercise the Desktop installer with a private copy of
+the prepared pack, including the local image checks and duplicate detection.
+
+Use the locked Rust 1.98.1 release build with `hy4`. Require the live
+budget test to reduce admission to one slot, reduce the context under a
+smaller request budget and recover the same output after a busy reservation.
+Compare four overlapping Desktop streams with one-slot controls on the same
+inputs. Require identical input and output hashes, lengths and stops, active
+drafting, four admitted requests and recovery after a failed request.
+Record first text, useful decode, time to all completions and sampled Metal
+allocations as serving diagnostics. The prior paired solo controls and
+standard benchmark retain their original build identities.
+
+**Passed on the tested configuration.** Anonymous metadata requests reached
+all 15 files at the two pinned revisions. The seven shard sizes totalled
+35,215,477,491 bytes and their Hub digests matched the source pins. The
+installer reused an APFS clone of the prepared model in an empty temporary
+library, verified its payload and ran the local image checks. Search found
+the installed entry and selecting it again reused that entry. Base Qwen4
+remained available separately. This covered the completed-download path.
+The full source transfer and repack belong to -01.
+
+The Metal test limited startup to 7,715,493,120 bytes against a cold-slot
+estimate of 5,143,662,080 bytes. The worker admitted only the primary.
+A 1,149,317,408-byte request budget fitted 32,768 of 131,072 requested
+tokens. An explicit oversized request returned `inference_slot_memory_limit`.
+A peer reservation produced `inference_memory_busy`. After release, all 16
+output tokens matched the control. Three short auxiliary requests also
+matched, with zero, six and six draft rounds respectively.
+
+The Desktop HTTP diagnostic used the first four standard burst inputs,
+greedy decoding, thinking off, 8,192 context and 192 outputs per request.
+Each load had one 24-output warmup. One and four slots took 2.63 and
+2.73 seconds to load. The worker advertised a 1,048,576-token ceiling,
+an eight-request queue and zero batched rows. All four live streams kept
+two drafts and matched the serial input and output hashes, lengths and
+stops. The group took 3.47 seconds from barrier release to final completion.
+First text arrived in 0.40–0.59 seconds. Individual streams delivered
+64.33–66.81 useful tokens/s, measured as 191 divided by client seconds
+from first text through stream completion. Sampled four-slot Metal memory
+was 18.27 GiB after warmup and 22.95 GiB at peak and after the group.
+This single diagnostic has no cross-engine speed verdict.
+
+A context overflow while three peers ran left all three outputs and the
+retry identical to controls. A real image used zero drafts and zero prefix
+reuse. Text after the image matched the initial control.
+
+The ad hoc development app passed strict signature verification. Its bundled
+Python runtime read a temporary registry containing an existing local Swift
+import. It listed both rows and marked only Swift downloaded. Selecting it
+again skipped installation. The installed app and registry were unchanged.
+
+| SHA-256 input or receipt | Digest |
+| --- | --- |
+| Native catalog | `2059ce36c368b10d63e091f8fa2a11e3a5d4277d06f2a486e1ef78507ec5c01f` |
+| Cargo.lock | `ef4640202e09d7d900a74f50a2170ade34ac424177168b8bac435e6e9ef691e7` |
+| Worker | `9e8779bc861b72650b3489f10a2eccaf279b818f3d2959ae16b1678ba15ca42d` |
+| Template helper | `917692a813c87600e410ad45673139cee4f0d37d4554965a2b1a42916f517c3b` |
+| Release test binary | `b3db6bde0c88747cced7555188ef81f4cc3d7643ad4c2a8c2814f0c8f8321e7f` |
+| Desktop driver | `e769de921dc26906eb86b3836b4810fb49548be1f54d59d9a0ee8839feca150d` |
+| Aggregate receipt | `4dfb6951a9bc67e2ff2f44db47f9cc925961605ab5dbe7e904339a3bc193aadf` |
+| Development app executable | `e07edb009b5006dfd959235f540361d98da0d45224219c190b47b571dc0bc78c` |
+| Bundled runtime check | `2433712be5fd8e669c85b3ff8fc4d3abff5eff2ad0e729153c2cbea923342c8a` |
+
+Offer Swift as a manual catalog choice. Keep the existing base model first,
+with Guided recommendations and sixteen-row batching outside Swift's scope.
+Comparative task quality and matched sixteen-client serving remain open.

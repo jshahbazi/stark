@@ -94,9 +94,9 @@ def test_qwen4_cli_prepares_separate_pinned_metadata(tmp_path, monkeypatch, caps
     from stark_convert.native_catalog import source_choice
 
     monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
-    (item,) = family_catalog("qwen4_moe")["items"]
-    assert source_choice("qwen4_moe", item) == qwen4_oq4e.CHOICE
-    choice = qwen4_oq4e.SWIFT_CHOICE if swift else qwen4_oq4e.CHOICE
+    base, fine_tune = family_catalog("qwen4_moe")["items"]
+    choice = source_choice("qwen4_moe", fine_tune if swift else base)
+    assert choice == (qwen4_oq4e.SWIFT_CHOICE if swift else qwen4_oq4e.CHOICE)
     source = hybrid.SOURCES[choice]
     monkeypatch.setitem(source, "weight_bytes", len(qwen4_oq4e.SHARDS))
     downloads = []

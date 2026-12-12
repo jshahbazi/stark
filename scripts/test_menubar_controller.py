@@ -1518,6 +1518,7 @@ extension EngineController {
             guard engine.headerModel?.id == local.id, engine.headerModelSubtitle == packName else { return false }
             engine.loadedID = other.id
             var rawItem = catalogItem()
+            rawItem["repo"] = "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
             rawItem["name"] = row.displayName
             rawItem["quantization"] = row.quantization
             rawItem["quantization_name"] = packName
@@ -1525,9 +1526,19 @@ extension EngineController {
                   let item = FamilyModelCatalog.Item(rawItem), item.quantizationLabel == packName
             else { return false }
             let filter = CatalogQuantizationFilter.quantization(item.quantization)
-            return CatalogQuantizationFilter.tabs(for: [item]) == [.all, filter] && filter.matches(item) &&
-                filter.title(in: [item]) == packName &&
-                CatalogBrowserInventory(items: [item], query: packName).groups.first?.name == row.displayName
+            var swift = rawItem
+            swift["id"] = "swift"
+            swift["repo"] = "scottlowry/Swift-Qwen4-35B-A3B-oQ4e-mtp"
+            swift["name"] = "Swift-Qwen4-35B-A3B"
+            swift["quantization_name"] = "Scott Lowry oQ4e-MTP"
+            guard let fineTune = FamilyModelCatalog.Item(swift) else { return false }
+            let both = [item, fineTune]
+            let groups = CatalogBrowserInventory(items: both, quantization: filter).groups
+            return CatalogQuantizationFilter.tabs(for: both) == [.all, filter] &&
+                filter.title(in: [item]) == packName && filter.title(in: both) == item.quantization &&
+                groups.map(\.name) == [row.displayName, "Swift-Qwen4-35B-A3B"] &&
+                CatalogBrowserInventory(items: both, query: packName).groups.first?.name == row.displayName &&
+                CatalogBrowserInventory(items: both, query: "Scott Lowry").groups.map(\.name) == [fineTune.name]
         case "models-display-malformed":
             let mutations: [(String, Any)] = [
                 ("schema_version", 2), ("schema_version", true), ("group_id", ""),

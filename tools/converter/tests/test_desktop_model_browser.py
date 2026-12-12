@@ -101,6 +101,40 @@ def test_inkling_family_publishes_its_installable_catalog_item(host, monkeypatch
     assert native_catalog.source_choice(family, host.catalog_entries[item["id"]]) == native_catalog.INKLING_CHOICE
 
 
+def test_qwen4_catalog_installs_swift_separately_from_an_installed_base(host, monkeypatch):
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    family = native_catalog.QWEN4_FAMILY_ID
+    base = native_catalog.catalog_item(native_catalog.QWEN4_CHOICE)
+    host.models = [{"id": "base"}]
+    display = {
+        "group_id": "repo:" + base["repo"],
+        "source_revision": base["revision"],
+        "artifact_mode": "vision-language",
+    }
+    monkeypatch.setattr(module, "model_display", lambda _: display)
+    host.catalog_request_id, host.catalog_family_id = "request", family
+    host.load_catalog(family, "request", host.catalog_generation)
+    installed, swift = events(host)[-1]["report"]["items"]
+    assert installed == {**base, "installed_ids": ["base"]}
+    assert swift["installed_ids"] == []
+    payload = {"catalog_request_id": "request", "entry_id": swift["id"], "support_request_id": "install"}
+    called = []
+    monkeypatch.setattr(host, "start", lambda *args, **kwargs: called.append(args[3:]))
+    with pytest.raises(DesktopError):
+        host.install_catalog({**payload, "artifact_mode": "text"})
+    host.install_catalog(payload)
+    assert called == [
+        (
+            "native",
+            native_catalog.SWIFT_QWEN4_CHOICE,
+            "vision-language",
+            "vision-language",
+            "install",
+            swift["revision"],
+        )
+    ]
+
+
 def test_stopping_catalogue_download_preserves_choices_and_fences_installation(host, monkeypatch):
     host.catalog_request_id, host.catalog_family_id = "request", "qwen3"
     monkeypatch.setattr(host, "run_catalog_check", lambda *_args: report())
