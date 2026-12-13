@@ -4008,6 +4008,8 @@ struct ModelsView: View {
     @State private var beginnerQuery = ""
     @State private var beginnerFilter = "all"
     @State private var beginnerSelection: String?
+    @State private var advancedFilter = "all"
+    @State private var inspectedModelID: String?
     @FocusState private var searchFocused: Bool
 
     init(engine: EngineController, navigation: ModelManagementState,
@@ -4110,10 +4112,17 @@ struct ModelsView: View {
                     ForEach(StarkInterfaceMode.allCases) { Text($0.title).tag($0) }
                 }.pickerStyle(.segmented).labelsHidden().frame(width: 180)
                     .accessibilityLabel("Beginner or Advanced models")
+                if mode == .advanced {
+                    Button { navigation.tab = .installModel } label: {
+                        Label("Add model", systemImage: "plus")
+                    }.buttonStyle(StarkButtonStyle(variant: .primary, small: true))
+                }
             }
             if mode == .beginner {
                 beginnerBody
             } else {
+            HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 10) {
             Picker("Models", selection: $navigation.tab) {
                 ForEach(ModelsSheetTab.allCases, id: \.self) { choice in
                     Text(choice.title(modelCount: engine.models.count)).tag(choice)
@@ -4142,6 +4151,16 @@ struct ModelsView: View {
                         }.labelsHidden().frame(width: 178).accessibilityLabel("Sort models")
                     }
                 }
+                if navigation.tab == .installed {
+                    HStack(spacing: 5) {
+                        advancedFilterChip("All", value: "all")
+                        advancedFilterChip("Installed", value: "installed")
+                        advancedFilterChip("Text", value: "text")
+                        advancedFilterChip("Vision", value: "vision")
+                        advancedFilterChip("Decision", value: "decision")
+                        advancedFilterChip("Tools", value: "tools")
+                    }
+                }
                 if hasUniversalSearch {
                     Text("Results from your installed models and a bounded Hugging Face catalog search.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -4167,20 +4186,22 @@ struct ModelsView: View {
                     else if let family = selectedFamily { catalogContent(family) }
                     else if navigation.tab == .topModels { topModelsContent(inventory.families) }
                     else if navigation.tab == .installed {
+                        let active = inventory.runningGroup.flatMap(filteredGroup)
+                        let others = inventory.otherGroups.compactMap(filteredGroup)
                         if engine.models.isEmpty { emptyState(navigation.tab) }
-                        else if inventory.groups.isEmpty { noSearchResults("No matching models") }
+                        else if active == nil && others.isEmpty { noSearchResults("No matching models") }
                         else {
                             LazyVStack(alignment: .leading, spacing: 4) {
-                                if let active = inventory.runningGroup {
+                                if let active {
                                     Text(engine.state == "loading" ? "Starting" : (engine.state == "stopping" ? "Stopping" : "Running"))
                                         .font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.bottom, 4)
                                     modelGroup(active)
-                                    if !inventory.otherGroups.isEmpty {
+                                    if !others.isEmpty {
                                         Divider().padding(.vertical, 10)
                                         Text("Other models").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.bottom, 4)
                                     }
                                 }
-                                ForEach(inventory.otherGroups) { group in modelGroup(group) }
+                                ForEach(others) { group in modelGroup(group) }
                             }
                         }
                     } else if let families = inventory.families {
@@ -4277,7 +4298,12 @@ struct ModelsView: View {
                 }
             }
             }
-        }.padding(24).frame(width: 640, height: 580).background(StarkTheme.bg)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            Rectangle().fill(StarkTheme.hairline).frame(width: 1)
+            advancedInspector.frame(width: 300)
+            }
+            }
+        }.padding(24).frame(width: 820, height: 610).background(StarkTheme.bg)
             .onAppear { selectedFamily = nil; catalogQuantization = .all }
             .onAppear { updateUniversalSearch(universalQuery) }
             .onAppear { if mode == .beginner { requestBeginnerRecommendations() } }
@@ -4313,6 +4339,139 @@ struct ModelsView: View {
 
     private func requestBeginnerRecommendations() {
         engine.requestBeginnerModels(task: "general", preference: "speed")
+    }
+
+    private func advancedFilterChip(_ title: String, value: String) -> some View {
+        Button { advancedFilter = value } label: {
+            Text(title).font(.system(size: 11, weight: advancedFilter == value ? .semibold : .regular))
+                .foregroundStyle(advancedFilter == value ? StarkTheme.surface : StarkTheme.muted)
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(advancedFilter == value ? StarkTheme.ink : .clear, in: Capsule())
+                .overlay(Capsule().strokeBorder(advancedFilter == value ? .clear : StarkTheme.hairline, lineWidth: 1))
+        }.buttonStyle(.plain)
+    }
+
+    private func matchesAdvancedFilter(_ model: ModelsInventory.Model) -> Bool {
+        switch advancedFilter {
+        case "text": return model.artifactMode == .text
+        case "vision": return model.artifactMode == .visionLanguage
+        case "decision": return model.artifactMode == .decision
+        case "tools": return model.toolSupport == .available
+        default: return true
+        }
+    }
+
+    private func filteredGroup(_ group: ModelsInventory.Group) -> ModelsInventory.Group? {
+        let models = group.models.filter(matchesAdvancedFilter)
+        guard !models.isEmpty else { return nil }
+        return ModelsInventory.Group(id: group.id, name: group.name, family: group.family, models: models)
+    }
+
+    private var inspectedModel: ModelsInventory.Model? {
+        if let id = inspectedModelID, let model = inventory.models.first(where: { $0.id == id }) { return model }
+        if let running = inventory.models.first(where: { $0.isRunning }) { return running }
+        return inventory.models.first
+    }
+
+    @ViewBuilder private var advancedInspector: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if navigation.tab == .installModel {
+                    StarkEyebrow(text: "Add a model")
+                    Text("Install a model").font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(StarkTheme.ink).padding(.top, 3)
+                    Text("Choose a model family or paste a Hugging Face repository. Stark checks compatibility before downloading weights.")
+                        .font(.system(size: 11.8)).foregroundStyle(StarkTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true).padding(.vertical, 9)
+                    StarkKeyValue(key: "Kind", value: navigation.installKind.capitalized)
+                    StarkKeyValue(key: "Conversion", value: navigation.visionConversion ? "Text + Image" : "Text")
+                    Text("Installed models and their memory estimates appear here when you select them.")
+                        .font(.system(size: 11)).foregroundStyle(StarkTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true).padding(.top, 12)
+                } else if let family = selectedFamily {
+                    StarkEyebrow(text: "Family")
+                    Text(family.name).font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(StarkTheme.ink).padding(.top, 3)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 5) {
+                        StarkBadge(text: "Catalog")
+                        if !catalogItems.isEmpty { StarkBadge(text: "\(catalogItems.count) models") }
+                    }.padding(.top, 6)
+                    Text("Choose a size and quantization on the left. Stark checks compatibility and memory before installing.")
+                        .font(.system(size: 11.8)).foregroundStyle(StarkTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true).padding(.vertical, 9)
+                    Toggle("Hide Unsupported", isOn: $hideUnsupported).toggleStyle(.checkbox)
+                    if let catalog = engine.catalog, catalog.familyID == family.id {
+                        StarkKeyValue(key: "Status", value: catalog.status.rawValue.capitalized)
+                    }
+                } else if let model = inspectedModel {
+                    modelInspector(model)
+                } else {
+                    StarkEyebrow(text: "Model")
+                    Text("No models yet").font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(StarkTheme.ink).padding(.top, 3)
+                    Text("Install a model to see its details, memory estimate and actions here.")
+                        .font(.system(size: 11.8)).foregroundStyle(StarkTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true).padding(.top, 6)
+                }
+            }.padding(16)
+        }
+    }
+
+    private func modelInspector(_ model: ModelsInventory.Model) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            StarkEyebrow(text: model.artifactMode?.title ?? "Model")
+            Text(model.displayName).font(.system(size: 16, weight: .bold))
+                .foregroundStyle(StarkTheme.ink).padding(.top, 3)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 5) {
+                if let mode = model.artifactMode { StarkBadge(text: mode.title) }
+                if model.toolSupport == .available { StarkBadge(text: "Tools") }
+                if model.isRunning { StarkBadge(text: "Running", tone: .running) }
+                else { StarkBadge(text: "Installed") }
+            }.padding(.top, 6)
+            Text(model.sourceName).font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(StarkTheme.muted).lineLimit(1).truncationMode(.middle)
+                .padding(.vertical, 9)
+            StarkKeyValue(key: "Quantization", value: model.quantizationName ?? model.quantization ?? "Default")
+            StarkKeyValue(key: "Weight size", value: model.weightBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "Unknown")
+            StarkKeyValue(key: "Tools", value: model.toolSupport.title)
+            if let revision = model.sourceRevision { StarkKeyValue(key: "Version", value: String(revision.prefix(7))) }
+            HStack(spacing: 6) {
+                if model.isRunning {
+                    Button("Stop") { engine.stopModel(id: model.id) }
+                        .buttonStyle(StarkButtonStyle(small: true))
+                        .disabled(!engine.canStopModel(id: model.id))
+                } else {
+                    Button(model.isAvailable ? "Run" : "Unavailable") { onRun(model.id) }
+                        .buttonStyle(StarkButtonStyle(variant: .primary, small: true))
+                        .disabled(engine.busy || !model.isAvailable)
+                }
+                if let repositoryURL = model.repositoryURL {
+                    Link("Source", destination: repositoryURL).font(.system(size: 11.5))
+                }
+                removalButton(model)
+            }.padding(.top, 12)
+            VStack(alignment: .leading, spacing: 6) {
+                StarkEyebrow(text: "Memory estimate")
+                HStack {
+                    Text("Weights").font(.system(size: 11)).foregroundStyle(StarkTheme.muted)
+                    Spacer()
+                    Text(model.weightBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "Unknown")
+                        .font(.system(size: 11, design: .monospaced)).foregroundStyle(StarkTheme.ink)
+                }
+                if let bytes = model.weightBytes {
+                    let budget = Double(ProcessInfo.processInfo.physicalMemory) / 100 * 85
+                    ProgressView(value: min(1, Double(bytes) / max(budget, 1)))
+                }
+                Text("Plus KV cache for the context you use. Stark checks available memory before loading.")
+                    .font(.system(size: 10.5)).foregroundStyle(StarkTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(10)
+            .background(StarkTheme.ink.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+            .padding(.top, 12)
+        }
     }
 
     @ViewBuilder private var beginnerBody: some View {
@@ -4708,7 +4867,13 @@ struct ModelsView: View {
     private func savedModelRow(_ model: ModelsInventory.Model, family: String?) -> some View {
         let variantLabel = model.variantLabel
         return HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
+            Image(systemName: "shippingbox").font(.system(size: 14))
+                .foregroundStyle(model.isRunning ? StarkTheme.accentStrong : StarkTheme.muted)
+                .frame(width: 30, height: 30)
+                .background(model.isRunning ? StarkTheme.accentSoft : StarkTheme.ink.opacity(0.07),
+                            in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
                 Group {
                     if model.id == engine.modelControlID {
                         savedModelName(model, variantLabel: variantLabel)
@@ -4725,22 +4890,12 @@ struct ModelsView: View {
                                 "This saved model is unavailable in this Stark build.")
                     }
                 }
-                if variantLabel == nil && model.artifactMode == .decision {
-                    Text("Decision and images").font(.caption).foregroundStyle(.secondary)
-                }
+                Text(savedModelSubtitle(model, family: family))
+                    .font(.system(size: 10.5)).foregroundStyle(StarkTheme.muted).lineLimit(1)
             }
-            .frame(minWidth: model.quantizationName == nil ? 100 : 150, idealWidth: 150,
-                   maxWidth: .infinity, alignment: .leading)
-            .layoutPriority(0)
-            Text(model.quantization ?? "—").font(.caption).foregroundStyle(.secondary)
-                .lineLimit(1).minimumScaleFactor(0.8).frame(width: 68, alignment: .leading)
-            Text(model.weightBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "—")
-                .font(.caption).foregroundStyle(.secondary).frame(width: 76, alignment: .leading)
-            Text(model.artifactMode == .decision ? "Not applicable" : model.toolSupport.title)
-                .font(.caption).foregroundStyle(.secondary)
-                .frame(width: 100, alignment: .leading)
-                .help(model.artifactMode == .decision ? "This model evaluates decisions and images." : model.toolSupport.help)
-            modelRepositoryLink(model).frame(width: 28, alignment: .leading)
+            Spacer(minLength: 0)
+            if model.isRunning { StarkBadge(text: "Running", tone: .running) }
+            else if !model.isAvailable { StarkBadge(text: "Unavailable") }
             Group {
                 if model.id == engine.modelControlID {
                     Button("Stop") { engine.stopModel(id: model.id) }
@@ -4751,12 +4906,28 @@ struct ModelsView: View {
                         .help(model.isAvailable ? "Run " + model.displayName :
                                 "This saved model is unavailable in this Stark build.")
                 }
-            }.controlSize(.small).frame(width: 44)
-            removalButton(model).frame(width: 22)
-        }.frame(minHeight: 32)
+            }.controlSize(.small)
+            removalButton(model)
+        }.padding(.horizontal, 9).padding(.vertical, 6)
+            .background(model.id == inspectedModelID ? StarkTheme.accentSoft : .clear,
+                        in: RoundedRectangle(cornerRadius: 9))
+            .contentShape(Rectangle())
+            .onTapGesture { inspectedModelID = model.id }
             .help(savedModelHelp(model, family: family))
             .accessibilityElement(children: .contain)
             .accessibilityLabel(variantLabel.map { model.displayName + ", " + $0 } ?? model.displayName)
+    }
+
+    private func savedModelSubtitle(_ model: ModelsInventory.Model, family: String?) -> String {
+        var parts: [String] = []
+        if let family { parts.append(family) }
+        if let quantization = model.quantization { parts.append(quantization) }
+        if let bytes = model.weightBytes {
+            parts.append(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+        }
+        if model.artifactMode == .decision { parts.append("Decision") }
+        else if model.toolSupport == .available { parts.append("Tools") }
+        return parts.isEmpty ? model.sourceName : parts.joined(separator: " · ")
     }
 
     private func savedModelName(_ model: ModelsInventory.Model, variantLabel: String?) -> some View {
@@ -4765,7 +4936,6 @@ struct ModelsView: View {
                 .font(.callout.weight(.medium))
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
             if let quantizationName = model.quantizationName {
                 ModelQuantizationCaption(name: quantizationName)
             } else if let variantLabel {
@@ -4781,13 +4951,6 @@ struct ModelsView: View {
         if model.artifactMode != .decision { details.append(model.toolSupport.help) }
         if let revision = model.sourceRevision { details.append("Version " + revision) }
         return details.joined(separator: "\n")
-    }
-
-    @ViewBuilder
-    private func modelRepositoryLink(_ model: ModelsInventory.Model) -> some View {
-        if let repositoryURL = model.repositoryURL {
-            Link("link", destination: repositoryURL).font(.caption).fixedSize().help(repositoryURL.absoluteString)
-        }
     }
 
     private func removalButton(_ model: ModelsInventory.Model) -> some View {

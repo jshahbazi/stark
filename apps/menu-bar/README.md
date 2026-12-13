@@ -480,10 +480,14 @@ The **Beginner** and **Advanced** tabs live inside the Models and Connections
 windows. The menu and Playground have no interface picker. Each window opens
 in Beginner: Models offers starting model recommendations plus the installed
 models, and **Guided setup** there opens the step-by-step flow described below.
-Advanced keeps the existing manager. Connections opens in Beginner, which
-assumes no prior knowledge and combines the app list and details in one pane,
-with OpenWork recommended first. Advanced retains the full Connections
-settings, including endpoints, credentials and the port controls.
+Advanced keeps the existing manager, laid out like the mockup as a model list
+with search, capability filters and the running/installed rows beside an
+inspector for the selected model's details, actions and memory estimate.
+Connections opens in Beginner, which assumes no prior knowledge and combines
+the app list and details in one pane, with OpenWork recommended first.
+Advanced presents the same apps as a selectable list beside an inspector that
+holds the chosen harness's settings, including endpoints, credentials and the
+port controls.
 
 Beginner’s **Guided Steps** flow offers **General Work** or **Coding**, then
 **Speed** or **Quality**, with Quality selected by default.
