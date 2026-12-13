@@ -5620,6 +5620,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var promptWindow: NSWindow?
     private var connectionWindow: NSWindow?
     private var settingsWindow: NSWindow?
+    private var welcomeWindow: NSWindow?
     private var beginnerWindow: NSWindow?
     private var beginnerChatWindow: NSWindow?
     private var windowParents: [ObjectIdentifier: NSWindow] = [:]
@@ -5711,6 +5712,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                                           name: NSWorkspace.didLaunchApplicationNotification, object: nil)
         engine.start()
         updater.startAutomaticChecks()
+        DispatchQueue.main.async { [weak self] in self?.showWelcomeIfNeeded() }
+    }
+
+    private func showWelcomeIfNeeded() {
+        let defaults = UserDefaults.standard
+        let key = "starkWelcomeCompleted"
+        guard !defaults.bool(forKey: key), welcomeWindow == nil else { return }
+        let view = WelcomeView { [weak self] mode in
+            guard let self else { return }
+            self.interface.select(mode)
+            defaults.set(true, forKey: key)
+            self.welcomeWindow?.close()
+            self.welcomeWindow = nil
+        }
+        let result = window(title: "Welcome to Stark", view: view, resizable: false, customChrome: true)
+        welcomeWindow = result
+        present(result)
     }
 
     @objc private func desktopAppLaunched(_ notification: Notification) {
@@ -5816,7 +5834,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                   onDone: { [weak self] in self?.finishManagingModels() },
                                   onRun: { [weak self] identifier in self?.runSavedModel(identifier) },
                                   guidedSetup: { [weak self] in self?.showBeginner(parent: self?.menuPanel) },
-                                  initialMode: .beginner)
+                                  initialMode: interface.mode)
             if let modelsWindow = modelsWindow {
                 modelsWindow.contentViewController = NSHostingController(rootView: view)
             } else {
@@ -5880,7 +5898,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         dismissMenu()
         let view = ConnectionDetailsView(engine: engine,
                                          manage: { [weak self] in self?.showModels() },
-                                         close: { [weak self] in self?.connectionWindow?.close() })
+                                         close: { [weak self] in self?.connectionWindow?.close() },
+                                         initialMode: interface.mode)
         if connectionWindow == nil {
             connectionWindow = window(title: "Stark — Connections", view: view, resizable: false, customChrome: true)
             connectionWindow?.delegate = self
@@ -5989,7 +6008,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private var navigationSource: NSWindow? {
         if menuPanel.isVisible { return menuPanel }
-        let managed = [modelsWindow, promptWindow, connectionWindow, settingsWindow, beginnerWindow, beginnerChatWindow].compactMap { $0 }
+        let managed = [modelsWindow, promptWindow, connectionWindow, settingsWindow, welcomeWindow, beginnerWindow, beginnerChatWindow].compactMap { $0 }
         return managed.first { $0 === NSApplication.shared.keyWindow && $0.isVisible }
             ?? managed.first { $0 === NSApplication.shared.mainWindow && $0.isVisible }
     }

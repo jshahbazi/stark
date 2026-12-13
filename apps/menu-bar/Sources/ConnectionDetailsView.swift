@@ -25,7 +25,8 @@ struct ConnectionDetailsView: View {
         case other = "Connect your own app"
     }
 
-    init(engine: EngineController, manage: @escaping () -> Void, close: @escaping () -> Void) {
+    init(engine: EngineController, manage: @escaping () -> Void, close: @escaping () -> Void,
+         initialMode: StarkInterfaceMode = .beginner) {
         self.engine = engine
         self.manage = manage
         self.close = close
@@ -33,6 +34,7 @@ struct ConnectionDetailsView: View {
         _openCode = ObservedObject(wrappedValue: engine.desktopConnections.openCode)
         _openWorker = ObservedObject(wrappedValue: engine.openWorkerConnection)
         _pi = ObservedObject(wrappedValue: engine.piConnection)
+        _mode = State(initialValue: initialMode)
     }
 
     private var canConnect: Bool { !engine.apiBaseURL.isEmpty && !engine.apiKey.isEmpty }
