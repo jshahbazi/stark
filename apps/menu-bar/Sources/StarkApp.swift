@@ -2012,6 +2012,14 @@ final class EngineController: ObservableObject {
         guard let bytes = gpuMemoryBytes else { return "GPU memory —" }
         return "GPU memory " + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .memory)
     }
+    // Compact "58 GB / 96 GB" for the menu-bar model card.
+    var gpuMemoryCompactText: String {
+        guard let bytes = gpuMemoryBytes else { return "—" }
+        let used = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .memory)
+        guard let budget = gpuMemoryBudgetBytes, budget > 0 else { return used }
+        let total = ByteCountFormatter.string(fromByteCount: Int64(clamping: budget), countStyle: .memory)
+        return used + " / " + total
+    }
     var gpuMemoryHelp: String {
         guard let bytes = gpuMemoryBytes else { return "GPU memory measurement unavailable." }
         let allocated = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .memory)
@@ -3679,55 +3687,241 @@ struct RunningModelLabel: View {
 struct MenuView: View {
     @ObservedObject var engine: EngineController
     @ObservedObject var updater: AppUpdateController
-    @ObservedObject var interface = StarkInterfacePreferences()
     let manage: () -> Void
     let console: () -> Void
     let connection: () -> Void
     var metricsLayoutChanged: () -> Void = {}
-    private var metricsSlotRows: Int {
-        interface.mode == .advanced && engine.usesGenerationSlotTable ? engine.activeGenerationSlots.count : 0
+    var settings: () -> Void = {}
+
+    private var statusLabel: String {
+        if engine.busy { return "Working" }
+        if !engine.loadedID.isEmpty { return engine.state == "generating" ? "Generating" : "Running" }
+        return "Idle"
     }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 10) {
-                if let art = Bundle.main.url(forResource: "Stark", withExtension: "jpg"), let image = NSImage(contentsOf: art) {
-                    Image(nsImage: image).resizable().scaledToFill().frame(width: 38, height: 38).clipShape(RoundedRectangle(cornerRadius: 8))
+    private var statusColor: Color {
+        if engine.busy { return .orange }
+        return engine.loadedID.isEmpty ? .secondary : .green
+    }
+    private var modelName: String { engine.headerModel?.displayName ?? engine.activeName }
+    private var modelLoaded: Bool { !engine.loadedID.isEmpty || engine.busy }
+    private var startStopTitle: String { modelLoaded ? "Stop model" : "Start model" }
+
+    @ViewBuilder private var metricsRow: some View {
+        TimelineView(.animation(minimumInterval: 0.5, paused: !engine.readoutIsLive)) { timeline in
+            let time = engine.readoutTime(at: timeline.date)?.detail
+                .replacingOccurrences(of: " of ~", with: " of ")
+            let parts = [
+                engine.readoutInputSpeed.map { Self.rate($0) + " tok/s in" },
+                engine.readoutOutputSpeed.map { Self.rate($0) + " tok/s out" },
+                time
+            ].compactMap { $0 }
+            Text(parts.isEmpty ? (modelLoaded ? "Ready" : "Stopped") : parts.joined(separator: " · "))
+                .font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityLabel("Model speed and time")
+        }
+    }
+
+    private static func rate(_ value: Double) -> String {
+        value.formatted(.number.precision(.fractionLength(0)))
+    }
+
+    private var modelCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button(action: manage) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(modelName).font(.system(size: 12.5, weight: .semibold))
+                        .lineLimit(1).truncationMode(.middle)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if let display = engine.headerModel?.display,
+                           let quantization = display.quantizationName ?? display.quantization {
+                            ModelQuantizationCaption(name: quantization)
+                        }
+                        Spacer(minLength: 0)
+                        if let bytes = engine.headerModel?.display?.weightBytes {
+                            Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                    HStack(spacing: 7) {
+                        Text("Memory").font(.system(size: 10)).foregroundStyle(.secondary)
+                        GeometryReader { proxy in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(.quaternary)
+                                if let fraction = engine.gpuMemoryFraction {
+                                    Capsule().fill(engine.gpuMemoryColor)
+                                        .frame(width: proxy.size.width * min(max(fraction, 0), 1))
+                                }
+                            }.frame(maxHeight: .infinity)
+                        }.frame(height: 4)
+                        Text(engine.gpuMemoryCompactText).font(.system(size: 10))
+                            .monospacedDigit().foregroundStyle(.secondary)
+                    }.padding(.top, 7).help(engine.gpuMemoryHelp)
+                    metricsRow.padding(.top, 4)
                 }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Stark").font(.headline)
-                    RunningModelLabel(engine: engine).font(.caption).foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Open Models")
+            Divider().padding(.top, 8)
+            HStack(spacing: 6) {
+                Button(startStopTitle) {
+                    if modelLoaded { engine.stop() } else { engine.startModel() }
                 }
-                Spacer()
-            }
-            StarkInterfacePicker(preferences: interface).frame(maxWidth: .infinity)
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                StatusLine(engine: engine)
-                if interface.mode == .advanced { GPUMemoryView(engine: engine) }
-            }
-            if let error = engine.errorMessage { Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
-            HStack(spacing: 8) {
-                Button(interface.mode == .beginner ? "Guided setup" : "Manage Models", action: manage)
+                .controlSize(.small)
+                .disabled(modelLoaded ? !engine.canStopCurrentModel : !engine.canStartModel)
+                .help(modelLoaded ? "Stop the running model" : (engine.startableModel.map {
+                    $0.isAvailable ? "Start " + $0.displayName : "This model is unavailable in this Stark build."
+                } ?? "Choose a model first"))
                 Spacer(minLength: 0)
-                Button("Start model", action: engine.startModel).disabled(!engine.canStartModel)
-                    .help(engine.startableModel.map {
-                        $0.isAvailable ? "Start " + $0.displayName : "This model is unavailable in this Stark build."
-                    } ?? "Choose a model first")
-                Button("Stop model", action: engine.stop).disabled(!engine.canStopCurrentModel)
+                Button("Change…", action: manage).controlSize(.small).buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+            }.padding(.top, 8)
+        }
+        .padding(10)
+        .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(.quaternary, lineWidth: 1))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 9) {
+                if let art = Bundle.main.url(forResource: "Stark", withExtension: "jpg"), let image = NSImage(contentsOf: art) {
+                    Image(nsImage: image).resizable().scaledToFill().frame(width: 30, height: 30)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Stark").font(.system(size: 14, weight: .semibold))
+                    Text("Local inference").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                HStack(spacing: 5) {
+                    Circle().fill(statusColor).frame(width: 6, height: 6)
+                    Text(statusLabel).font(.system(size: 10.5, weight: .semibold))
+                }
+                .foregroundStyle(statusColor)
+                .accessibilityElement(children: .combine)
+            }
+            modelCard
+            if let error = engine.errorMessage {
+                Text(error).font(.caption).foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true).lineLimit(2)
+            }
+            Button(action: manage) {
+                Label("Manage models", systemImage: "square.stack.3d.up")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            HStack(spacing: 7) {
+                Button(action: console) { Label("Open Playground", systemImage: "play.rectangle").frame(maxWidth: .infinity) }
+                Button(action: connection) { Label("Connect a harness", systemImage: "link").frame(maxWidth: .infinity) }
             }.controlSize(.small)
-            if interface.mode == .advanced { ModelMetricsView(engine: engine) }
             Divider()
-            QuickReconnectView(engine: engine,
-                               connectTitle: interface.mode == .beginner ? "Adjust Setup" : "Connect to...",
-                               changed: metricsLayoutChanged, connectToApps: connection)
-            AppUpdateView(updater: updater)
-            HStack {
-                Button(interface.mode == .beginner ? "Open chat" : "Open Playground", action: console).buttonStyle(.link)
-                Spacer()
-                Button("Quit") { NSApplication.shared.terminate(nil) }.buttonStyle(.link)
-            }.font(.caption)
-        }.padding(18).frame(width: metricsSlotRows > 0 ? 480 : 350)
-            .onChange(of: engine.showsDecisionMetrics) { metricsLayoutChanged() }
-            .onChange(of: metricsSlotRows) { metricsLayoutChanged() }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("HARNESSES").font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .tracking(0.8).foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    Button("Manage", action: connection).controlSize(.mini).buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                }.padding(.horizontal, 2)
+                HarnessListView(engine: engine, open: connection, changed: metricsLayoutChanged)
+            }
+            Divider()
+            HStack(spacing: 8) {
+                Button(action: settings) { Image(systemName: "gearshape") }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .help("Settings").accessibilityLabel("Settings")
+                Text(updater.versionLabel).font(.caption2).foregroundStyle(.secondary)
+                Button(updater.actionTitle, action: updater.performAction)
+                    .buttonStyle(.link).font(.caption2).disabled(updater.busy)
+                if updater.busy { ProgressView().controlSize(.mini) }
+                Spacer(minLength: 0)
+                Button("Quit") { NSApplication.shared.terminate(nil) }.buttonStyle(.link).font(.caption2)
+            }
+        }
+        .padding(14)
+        .frame(width: 358)
+        .onChange(of: engine.showsDecisionMetrics) { metricsLayoutChanged() }
+    }
+}
+
+struct HarnessListView: View {
+    @ObservedObject var engine: EngineController
+    @ObservedObject private var openWork: OpenWorkConnectionController
+    @ObservedObject private var openCode: OpenCodeConnectionController
+    @ObservedObject private var openWorker: OpenWorkerConnectionController
+    @ObservedObject private var pi: PiConnectionController
+    let open: () -> Void
+    var changed: () -> Void = {}
+
+    init(engine: EngineController, open: @escaping () -> Void, changed: @escaping () -> Void = {}) {
+        self.engine = engine
+        self.open = open
+        self.changed = changed
+        _openWork = ObservedObject(wrappedValue: engine.desktopConnections.openWork)
+        _openCode = ObservedObject(wrappedValue: engine.desktopConnections.openCode)
+        _openWorker = ObservedObject(wrappedValue: engine.openWorkerConnection)
+        _pi = ObservedObject(wrappedValue: engine.piConnection)
+    }
+
+    private struct Row: Identifiable {
+        let id: String
+        let name: String
+        let state: String
+        let active: Bool
+    }
+
+    private var rows: [Row] {
+        var result: [Row] = []
+        if openWork.approved {
+            result.append(Row(id: "openwork", name: "OpenWork",
+                              state: openWork.busy ? "Working…" : "Connected", active: true))
+        }
+        if openCode.approved {
+            result.append(Row(id: "opencode", name: "OpenCode Desktop",
+                              state: openCode.busy ? "Working…" : "Connected", active: true))
+        }
+        if openWorker.approved {
+            result.append(Row(id: "openworker", name: "OpenWorker",
+                              state: openWorker.busy ? "Working…" : "Connected", active: true))
+        }
+        if pi.hasSavedProfile {
+            result.append(Row(id: "pi", name: "Pi",
+                              state: pi.busy ? "Working…" : "Connected", active: true))
+        }
+        return result
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if rows.isEmpty {
+                Text("No harnesses connected yet.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).padding(.vertical, 6)
+            } else {
+                ForEach(rows) { row in
+                    Button(action: open) {
+                        HStack(spacing: 8) {
+                            Circle().fill(row.active ? Color.green : Color.secondary)
+                                .frame(width: 6, height: 6)
+                            Text(row.name).font(.system(size: 12))
+                            Spacer(minLength: 0)
+                            Text(row.state).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 5)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(row.name + ", " + row.state)
+                }
+            }
+        }
+        .onChange(of: openCode.approved) { changed() }
+        .onChange(of: openWork.approved) { changed() }
     }
 }
 
@@ -3792,6 +3986,7 @@ struct ModelsView: View {
     @ObservedObject var navigation: ModelManagementState
     let onDone: () -> Void
     let onRun: (String) -> Void
+    var guidedSetup: () -> Void = {}
     @State private var selectedFamily: ModelsInventory.Family?
     @State private var removalConfirmation: ModelRemovalConfirmation?
     @State private var universalQuery = ""
@@ -3803,6 +3998,7 @@ struct ModelsView: View {
     @State private var familiesSort = ModelBrowserPreferences.load(.families)
     @State private var catalogSort = ModelBrowserPreferences.load(.catalog)
     @State private var hideUnsupported = ModelBrowserPreferences.hidesUnsupported()
+    @State private var mode = StarkInterfaceMode.advanced
     @FocusState private var searchFocused: Bool
 
     private var inventory: ModelsInventory {
@@ -3889,7 +4085,14 @@ struct ModelsView: View {
                     Text(family.name).font(.title2.weight(.semibold))
                 } else { Text("Manage Models").font(.title2.weight(.semibold)) }
                 Spacer(minLength: 0)
+                Picker("Mode", selection: $mode) {
+                    ForEach(StarkInterfaceMode.allCases) { Text($0.title).tag($0) }
+                }.pickerStyle(.segmented).labelsHidden().frame(width: 180)
+                    .accessibilityLabel("Beginner or Advanced models")
             }
+            if mode == .beginner {
+                beginnerBody
+            } else {
             Picker("Models", selection: $navigation.tab) {
                 ForEach(ModelsSheetTab.allCases, id: \.self) { choice in
                     Text(choice.title(modelCount: engine.models.count)).tag(choice)
@@ -4052,9 +4255,15 @@ struct ModelsView: View {
                         .keyboardShortcut(.defaultAction)
                 }
             }
+            }
         }.padding(24).frame(width: 640, height: 580)
             .onAppear { selectedFamily = nil; catalogQuantization = .all }
             .onAppear { updateUniversalSearch(universalQuery) }
+            .onAppear { if mode == .beginner { requestBeginnerRecommendations() } }
+            .onChange(of: mode) { _, value in
+                if value == .beginner { requestBeginnerRecommendations() }
+                else { leaveFamily(); updateUniversalSearch(universalQuery) }
+            }
             .onChange(of: navigation.tab) {
                 leaveFamily()
                 updateUniversalSearch(universalQuery)
@@ -4077,6 +4286,122 @@ struct ModelsView: View {
                           engine.removeModel(id: confirmation.id, expectedAction: confirmation.action)
                       }, secondaryButton: .cancel())
             }
+    }
+
+    private static let beginnerLabels = ["Best first model", "Good alternative", "Another option"]
+
+    private func requestBeginnerRecommendations() {
+        engine.requestBeginnerModels(task: "general", preference: "speed")
+    }
+
+    @ViewBuilder private var beginnerBody: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text("Start with a model that fits this Mac. You can change it any time in Advanced.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button("Guided setup", action: guidedSetup).controlSize(.small)
+                }
+                if engine.beginnerChoicesLoading {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text("Checking models for this Mac…").foregroundStyle(.secondary)
+                    }.frame(maxWidth: .infinity, minHeight: 120)
+                } else if let report = engine.beginnerReport {
+                    ForEach(Array(report.items.prefix(3).enumerated()), id: \.element.id) { index, item in
+                        beginnerRecommendationCard(item, label: Self.beginnerLabels[min(index, 2)], report: report)
+                    }
+                } else if let error = engine.beginnerChoicesError {
+                    VStack(spacing: 8) {
+                        Text(error).font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Try again") { requestBeginnerRecommendations() }
+                    }.frame(maxWidth: .infinity, minHeight: 120)
+                } else {
+                    ProgressView().frame(maxWidth: .infinity, minHeight: 120)
+                }
+                if let device = engine.beginnerReport?.deviceSummary, !device.isEmpty {
+                    Label(device, systemImage: "laptopcomputer").font(.caption).foregroundStyle(.secondary)
+                }
+                Divider()
+                Text("Installed models").font(.headline)
+                if engine.models.isEmpty {
+                    Text("No models installed yet.").font(.callout).foregroundStyle(.secondary)
+                } else {
+                    ForEach(engine.models) { model in
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(model.displayName).font(.callout.weight(.medium))
+                                if let subtitle = model.display?.quantizationName ?? model.display?.quantization {
+                                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                            if model.id == engine.modelControlID {
+                                Button("Stop") { engine.stopModel(id: model.id) }.controlSize(.small)
+                                    .disabled(!engine.canStopModel(id: model.id))
+                            } else {
+                                Button("Run") { onRun(model.id) }.controlSize(.small)
+                                    .disabled(engine.busy || !model.isAvailable)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                        if model.id != engine.models.last?.id { Divider() }
+                    }
+                }
+                HStack {
+                    Spacer()
+                    Button("Done", action: onDone).keyboardShortcut(.defaultAction)
+                }
+            }
+        }
+    }
+
+    private func beginnerRecommendationCard(_ item: BeginnerModelReport.Item, label: String,
+                                           report: BeginnerModelReport) -> some View {
+        let installedID = item.installedIDs.first { id in engine.models.contains { $0.id == id } }
+        let installing = engine.beginnerInstallChoice?.id == item.id && engine.beginnerInstallState == "installing"
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(label).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(item.displayName).font(.headline).lineLimit(1)
+                Spacer(minLength: 0)
+                Text(item.quantization).font(.caption).foregroundStyle(.secondary)
+            }
+            Text(item.beginnerSummary(availableMemoryBytes: report.availableMemoryBytes))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let warning = item.diskSpaceWarning {
+                Label(warning, systemImage: "externaldrive.badge.exclamationmark")
+                    .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                if let installedID {
+                    Button(engine.loadedID == installedID ? "Running" : "Use this model") {
+                        _ = engine.startBeginnerModel(recipeID: item.id, modelID: installedID)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(engine.busy || engine.loadedID == installedID)
+                } else {
+                    Button(installing ? "Setting up…" : "Download and set up") {
+                        engine.installBeginnerModel(recipeID: item.id)
+                    }
+                    .buttonStyle(.borderedProminent).disabled(engine.busy || installing)
+                }
+                if installing, engine.downloadProgress.state == "running" {
+                    ProgressView(value: engine.downloadProgress.fraction).frame(width: 100)
+                }
+                if installing, engine.conversionProgress.state == "running" {
+                    ProgressView(value: engine.conversionProgress.fraction).frame(width: 100)
+                }
+            }
+            if installing, let error = engine.beginnerInstallError {
+                Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(12)
+        .background(.quaternary.opacity(0.2), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(.quaternary, lineWidth: 1))
     }
 
     private func emptyState(_ selection: ModelsSheetTab) -> some View {
@@ -4863,25 +5188,26 @@ struct PlaygroundView: View {
     let manage: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Stark").font(.title3.weight(.semibold))
-                Spacer()
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Text("Playground").font(.title3.weight(.semibold))
+                Spacer(minLength: 0)
                 PlaygroundModePicker(engine: engine)
             }
-            QuickReconnectView(engine: engine, connectTitle: "Connect to...", connectDisabled: engine.decisionModel,
-                               connectToApps: connection)
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                StatusLine(engine: engine)
-                GPUMemoryView(engine: engine)
-            }
-            HStack {
                 RunningModelLabel(engine: engine).font(.callout.weight(.medium))
                 Spacer(minLength: 0)
-                Button("Manage Models", action: manage).controlSize(.small).fixedSize()
+                GPUMemoryView(engine: engine)
+            }
+            StatusLine(engine: engine)
+            HStack(spacing: 8) {
                 if !engine.loadedID.isEmpty || engine.busy {
-                    Button("Stop", action: engine.stop).disabled(engine.state == "stopping")
+                    Button("Stop", action: engine.stop).controlSize(.small)
+                        .disabled(engine.state == "stopping")
                 }
+                Button("Change model…", action: manage).controlSize(.small)
+                Button("Connections…", action: connection).controlSize(.small)
+                Spacer(minLength: 0)
             }
             if let error = engine.errorMessage {
                 Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
@@ -4891,7 +5217,7 @@ struct PlaygroundView: View {
                 ModelMetricsView(engine: engine)
                 DecisionView(engine: engine)
             }
-        }.padding(20).frame(minWidth: 500, minHeight: 720)
+        }.padding(20).frame(minWidth: 500, minHeight: 640)
             .onChange(of: engine.selectedID) { engine.clearDecision() }
     }
 }
@@ -5127,6 +5453,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var modelsWindow: NSWindow?
     private var promptWindow: NSWindow?
     private var connectionWindow: NSWindow?
+    private var settingsWindow: NSWindow?
     private var beginnerWindow: NSWindow?
     private var beginnerChatWindow: NSWindow?
     private var windowParents: [ObjectIdentifier: NSWindow] = [:]
@@ -5149,9 +5476,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let installMenu = NSMenuItem(title: "Add from Source…", action: #selector(showInstall), keyEquivalent: "i")
         installMenu.target = self
         applicationMenu.addItem(installMenu)
-        let modelsMenu = NSMenuItem(title: "Manage Models", action: #selector(showModels), keyEquivalent: "")
+        let modelsMenu = NSMenuItem(title: "Manage Models", action: #selector(showModels), keyEquivalent: "m")
         modelsMenu.target = self
         applicationMenu.addItem(modelsMenu)
+        let playgroundMenu = NSMenuItem(title: "Playground", action: #selector(showPromptFromMenu), keyEquivalent: "p")
+        playgroundMenu.target = self
+        applicationMenu.addItem(playgroundMenu)
+        let connectionsMenu = NSMenuItem(title: "Connections", action: #selector(showConnectionFromMenu), keyEquivalent: "k")
+        connectionsMenu.target = self
+        applicationMenu.addItem(connectionsMenu)
+        let settingsMenu = NSMenuItem(title: "Settings…", action: #selector(showSettingsFromMenu), keyEquivalent: ",")
+        settingsMenu.target = self
+        applicationMenu.addItem(settingsMenu)
         applicationMenu.addItem(.separator())
         applicationMenu.addItem(withTitle: "Quit Stark", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         applicationItem.submenu = applicationMenu
@@ -5184,17 +5520,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menuPanel.collectionBehavior = [.transient, .moveToActiveSpace, .fullScreenAuxiliary]
         menuPanel.onEscape = { [weak self] in self?.dismissMenu() }
         menuPanel.contentViewController = NSHostingController(rootView: MenuView(
-            engine: engine, updater: updater, interface: interface,
+            engine: engine, updater: updater,
             manage: { [weak self] in self?.showModels() },
             console: { [weak self] in self?.showPrompt() },
             connection: { [weak self] in self?.showConnection() },
             metricsLayoutChanged: { [weak self] in
                 DispatchQueue.main.async { self?.resizeMenuForUpdate() }
-            })
-            .onChange(of: interface.mode) { [weak self] _, _ in
-                self?.interfaceDidChange()
-                DispatchQueue.main.async { self?.resizeMenuForUpdate() }
-            }
+            },
+            settings: { [weak self] in self?.showSettings() })
             .onChange(of: updater.message) { [weak self] _, _ in
                 DispatchQueue.main.async { self?.resizeMenuForUpdate() }
             }
@@ -5289,22 +5622,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         presentModels()
     }
 
+    @objc private func showPromptFromMenu() { showPrompt() }
+    @objc private func showConnectionFromMenu() { showConnection() }
+    @objc private func showSettingsFromMenu() { showSettings() }
+
     private func presentModels(tab: ModelsSheetTab? = nil, parent: NSWindow? = nil) {
         let origin = parent ?? navigationSource
         if tab != nil {
-            interface.select(.advanced)
             beginnerWindow?.orderOut(nil); beginnerChatWindow?.orderOut(nil)
         }
-        if interface.mode == .beginner, tab == nil { showBeginner(parent: origin); return }
         dismissMenu()
         if let tab = tab { modelManagement.tab = tab }
         else if modelsWindow?.isVisible != true { modelManagement.tab = .initial }
         engine.requestModelFamilies()
         if modelsWindow?.isVisible != true {
-            let view = AdvancedModelsHost(engine: engine, navigation: modelManagement, interface: interface,
-                                  selectInterface: { [weak self] in self?.selectInterface($0) },
-                                  close: { [weak self] in self?.finishManagingModels() },
-                                  run: { [weak self] identifier in self?.runSavedModel(identifier) })
+            let view = ModelsView(engine: engine, navigation: modelManagement,
+                                  onDone: { [weak self] in self?.finishManagingModels() },
+                                  onRun: { [weak self] identifier in self?.runSavedModel(identifier) },
+                                  guidedSetup: { [weak self] in self?.showBeginner(parent: self?.menuPanel) })
             if let modelsWindow = modelsWindow {
                 modelsWindow.contentViewController = NSHostingController(rootView: view)
             } else {
@@ -5349,7 +5684,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func showPrompt() {
-        if interface.mode == .beginner { showBeginnerChat(); return }
         let origin = navigationSource
         dismissMenu()
         if promptWindow == nil {
@@ -5366,14 +5700,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func showConnection() {
         let origin = navigationSource
-        if interface.mode == .beginner {
-            beginnerOpenWork.refresh(engine: engine)
-            if beginnerSession.stage == .task, beginnerSession.task != nil, engine.modelReady, engine.loadedMode == .chat {
-                beginnerSession.continueAfterModel(snapshot: beginnerHost.snapshot)
-            }
-            showBeginner(parent: origin)
-            return
-        }
         dismissMenu()
         let view = ConnectionDetailsView(engine: engine,
                                          manage: { [weak self] in self?.showModels() },
@@ -5386,6 +5712,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             connectionWindow?.contentViewController = NSHostingController(rootView: view)
         }
         present(connectionWindow, from: origin)
+    }
+
+    private func showSettings() {
+        let origin = navigationSource
+        dismissMenu()
+        if settingsWindow == nil {
+            let view = SettingsView(engine: engine, updater: updater,
+                                    close: { [weak self] in self?.settingsWindow?.close() })
+            settingsWindow = window(title: "Stark — Settings", view: view, resizable: false)
+            settingsWindow?.delegate = self
+        }
+        present(settingsWindow, from: origin)
     }
 
     private var beginnerHost: BeginnerSetupHost {
@@ -5468,7 +5806,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private var navigationSource: NSWindow? {
         if menuPanel.isVisible { return menuPanel }
-        let managed = [modelsWindow, promptWindow, connectionWindow, beginnerWindow, beginnerChatWindow].compactMap { $0 }
+        let managed = [modelsWindow, promptWindow, connectionWindow, settingsWindow, beginnerWindow, beginnerChatWindow].compactMap { $0 }
         return managed.first { $0 === NSApplication.shared.keyWindow && $0.isVisible }
             ?? managed.first { $0 === NSApplication.shared.mainWindow && $0.isVisible }
     }
