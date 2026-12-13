@@ -1010,7 +1010,10 @@ enum CatalogQuantizationFilter: Hashable {
 
     func title(in items: [FamilyModelCatalog.Item]) -> String {
         guard case .quantization(let value) = self else { return title }
-        return items.first { $0.quantization == value && $0.quantizationName != nil }?.quantizationLabel ?? value
+        // Different publishers can supply the same format. Keep their names on the individual rows.
+        let labels = Set(items.filter { matches($0) }.map(\.quantizationLabel))
+        if labels.count == 1, let label = labels.first { return label }
+        return value
     }
 }
 

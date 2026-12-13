@@ -1,5 +1,7 @@
 # Model change and experiment ledger
 
+- [20261212-SWIFTQ4-05 · Swift Qwen4 in Model Catalog](2026-12-12-swift-qwen4-mtp.md#20261212-swiftq4-05--manual-catalog-installation) covers the pinned download, prepared install, constrained memory and four active Desktop streams.
+
 - [20261212-SWIFTQ4-04 · Swift Qwen4 server benchmark](../benchmarks/2026-12-12-swift-qwen4-standard.md) compares Stark and MLX-VLM on the same Swift oQ4e-MTP source and binds the natural-text agreement check.
 
 - [20261212-SWIFTQ4-01 through -03 · Swift Qwen4 oQ4e-MTP](2026-12-12-swift-qwen4-mtp.md) covers the separate weight pins, native generation, prefix reuse, four slots and comparison with the Swift MLX source.

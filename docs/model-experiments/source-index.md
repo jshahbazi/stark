@@ -34,7 +34,7 @@ For before/after results, use the [family speed histories](../MODEL_RESEARCH.md)
 
 - [Swift Qwen4 oQ4e-MTP server benchmark](../benchmarks/2026-12-12-swift-qwen4-standard.md) · Standard benchmark, 2026-12-12
 
-- [Swift Qwen4 oQ4e-MTP on Metal](2026-12-12-swift-qwen4-mtp.md) · Checkpoint preparation and native qualification, 2026-12-12
+- [Swift Qwen4 oQ4e-MTP on Metal](2026-12-12-swift-qwen4-mtp.md) · Checkpoint preparation, native qualification, [catalog and four-stream checks](2026-12-12-swift-qwen4-mtp.md#20261212-swiftq4-05--manual-catalog-installation), 2026-12-12
 
 - [Concurrent decode in Stark Desktop](2026-12-04-qwen4-desktop-batching.md) · Production scheduling, resource admission and public chat qualification, 2026-12-04
 - [Qwen4-35B-A3B oQ4e-MTP standard benchmark](../benchmarks/2026-12-04-qwen4-standard.md) · Benchmark, 2026-12-04

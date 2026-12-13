@@ -48,7 +48,7 @@ def test_fixed_native_sources_have_a_bound_plan_or_explicit_exclusion():
     # performance and resident-memory profile are being qualified; the original
     # is a preparation choice for reference work. Hy4 STQ has a manual catalog
     # entry and Q3_K has a local preparation route. Both lack a guided plan.
-    # Base Qwen4 is in the catalog and Swift is opt-in. Neither has a
+    # The catalog offers both base and Swift Qwen4. Neither has a
     # source-bound Guided setup memory profile.
     unprofiled = {
         "ripple-q8",
