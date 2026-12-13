@@ -3992,6 +3992,7 @@ struct ModelsView: View {
     let onDone: () -> Void
     let onRun: (String) -> Void
     var guidedSetup: () -> Void = {}
+    var initialMode: StarkInterfaceMode = .advanced
     @State private var selectedFamily: ModelsInventory.Family?
     @State private var removalConfirmation: ModelRemovalConfirmation?
     @State private var universalQuery = ""
@@ -4263,6 +4264,7 @@ struct ModelsView: View {
             }
         }.padding(24).frame(width: 640, height: 580)
             .onAppear { selectedFamily = nil; catalogQuantization = .all }
+            .onAppear { mode = initialMode }
             .onAppear { updateUniversalSearch(universalQuery) }
             .onAppear { if mode == .beginner { requestBeginnerRecommendations() } }
             .onChange(of: mode) { _, value in
@@ -5654,7 +5656,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let view = ModelsView(engine: engine, navigation: modelManagement,
                                   onDone: { [weak self] in self?.finishManagingModels() },
                                   onRun: { [weak self] identifier in self?.runSavedModel(identifier) },
-                                  guidedSetup: { [weak self] in self?.showBeginner(parent: self?.menuPanel) })
+                                  guidedSetup: { [weak self] in self?.showBeginner(parent: self?.menuPanel) },
+                                  initialMode: .beginner)
             if let modelsWindow = modelsWindow {
                 modelsWindow.contentViewController = NSHostingController(rootView: view)
             } else {

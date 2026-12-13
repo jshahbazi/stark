@@ -468,10 +468,10 @@ use their own messages and the controls documented in the [local API](../../docs
 ## Beginner and Advanced setup
 
 The **Beginner** and **Advanced** tabs live inside the Models and Connections
-windows. The menu and Playground have no interface picker. Models opens in
-Advanced, keeping the existing manager, and its Beginner tab offers starting
-model recommendations plus the installed models; **Guided setup** there opens
-the step-by-step flow described below. Connections opens in Beginner, which
+windows. The menu and Playground have no interface picker. Each window opens
+in Beginner: Models offers starting model recommendations plus the installed
+models, and **Guided setup** there opens the step-by-step flow described below.
+Advanced keeps the existing manager. Connections opens in Beginner, which
 assumes no prior knowledge and combines the app list and details in one pane,
 with OpenWork recommended first. Advanced retains the full Connections
 settings, including endpoints, credentials and the port controls.
