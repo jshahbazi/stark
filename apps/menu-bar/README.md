@@ -127,6 +127,15 @@ companion tools such as `fd` are available.
 After replacing Pi or Node choose **Check Installation**; it rediscovers their
 paths. A missing saved executable requires fresh setup instead of a stale launch.
 
+Choose **Disconnect** in the Pi row or under **Pi options** to remove the saved
+Stark profile and clear its pointer. Because the bundled Pi client has no
+teardown action, Stark also reverses only the default-configuration fields
+recorded by its own receipt: the `stark-local` provider, its extension entry and
+the matching default provider/model. Other providers, settings, credentials and
+recovery backups are left untouched. If Pi changed the `stark-local` provider
+after setup, disconnect stops and keeps the profile so Pi keeps working until
+the change is reviewed. Quit Pi sessions before disconnecting.
+
 Focused checks: `scripts/test_pi_connection.py`, `scripts/test_pi_client_resources.py`
 and `scripts/test_menubar_windows.py`, plus the integration repository's tests.
 
@@ -681,7 +690,7 @@ ready, and the previous model remains installed.
 
 ## Connect another application
 
-Select **Connections** in the menu or Playground window. Use **Start Chat Model** if your selected chat model is stopped. **Apps** shows the status and next action for OpenWork, OpenCode Desktop, OpenWorker, and Pi. The first **Connect** gets the desktop app ready to use with Stark. OpenWork opens a task in its current workspace, OpenCode selects Stark for new chats, and OpenWorker opens its Stark profile. If an app needs to reopen, Stark offers a button to do that when you’re ready. Choose **Set Up and Open Pi** to set up Pi and launch it in Terminal or iTerm. Choose **Reconnect** to refresh a saved setup. **Disconnect** is under **Manage** for the desktop apps.
+Select **Connections** in the menu or Playground window. Use **Start Chat Model** if your selected chat model is stopped. **Apps** shows the status and next action for OpenWork, OpenCode Desktop, OpenWorker, and Pi. The first **Connect** gets the desktop app ready to use with Stark. OpenWork opens a task in its current workspace, OpenCode selects Stark for new chats, and OpenWorker opens its Stark profile. If an app needs to reopen, Stark offers a button to do that when you’re ready. Choose **Set Up and Open Pi** to set up Pi and launch it in Terminal or iTerm. Choose **Reconnect** to refresh a saved setup. **Disconnect** is under **Manage** for the desktop apps and is offered directly for Pi.
 
 For other applications, select **Connect your own app**, choose an OpenAI-compatible provider in the client and copy the **Base URL**, **API key** and **Model ID** individually. **Advanced settings** contains the saved listening port, API retry and key-regeneration controls, **Copy All as JSON**, **Copy curl Example** and API capability details. Model IDs use the Hugging Face repository ID (`owner/model`) for Hugging Face installs and the model name for local installs. Existing installations expose these names automatically.
 

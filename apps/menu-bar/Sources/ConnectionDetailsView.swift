@@ -363,6 +363,14 @@ struct ConnectionDetailsView: View {
                     }
                 }.buttonStyle(StarkButtonStyle(variant: .primary, small: true))
                     .disabled(pi.busy || !pi.installed || !available)
+                if pi.hasSavedProfile {
+                    Button("Reconnect") {
+                        pi.setup(baseURL: base, modelID: model, key: key, keychainService: service)
+                    }.buttonStyle(StarkButtonStyle(small: true))
+                        .disabled(pi.busy || !pi.installed || !available)
+                    Button("Disconnect", role: .destructive) { pi.disconnect() }
+                        .buttonStyle(StarkButtonStyle(small: true)).disabled(pi.busy)
+                }
             case .custom:
                 Button("Copy URL") { copy(engine.apiBaseURL, label: "Base URL") }
                     .buttonStyle(StarkButtonStyle(small: true)).disabled(engine.apiBaseURL.isEmpty)
@@ -713,6 +721,10 @@ private struct PiConnectionView: View {
                                 connection.setup(baseURL: baseURL, modelID: modelID, key: key,
                                                  keychainService: APICredentialStore.applicationService)
                             }.disabled(connection.busy || !available)
+                            if connection.hasSavedProfile {
+                                Button("Disconnect", role: .destructive) { connection.disconnect() }
+                                    .disabled(connection.busy)
+                            }
                         }
                     }
                     Picker("Open in", selection: Binding(

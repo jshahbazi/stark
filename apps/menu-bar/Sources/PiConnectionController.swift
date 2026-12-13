@@ -37,6 +37,7 @@ final class PiConnectionController: ObservableObject {
     typealias TerminalOpener = (URL, URL, @escaping (Bool) -> Void) -> Void
     private let resources: URL
     private let root: URL
+    private let defaultAgentDirectory: URL
     private let defaults: UserDefaults
     private let runner: Runner
     private let finder: () -> Tools?
@@ -46,15 +47,19 @@ final class PiConnectionController: ObservableObject {
     private static let profilePreference = "stark.pi.manualProfile.v1"
     private static let workingFolderPreference = "stark.pi.workingFolder.v1"
     private static let terminalPreference = "stark.pi.terminal.v1"
+    private static let defaultProfileOwner = "com.starkengine.pi-default/v1"
+    private static let defaultReceipt = ".stark-connection.json"
 
     init(resources: URL = Bundle.main.resourceURL?.appendingPathComponent("PiClient") ?? URL(fileURLWithPath: "/nonexistent"),
          root: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Stark/Pi", isDirectory: true),
+         defaultAgentDirectory: URL = URL(fileURLWithPath: NSHomeDirectory() + "/.pi/agent", isDirectory: true),
          defaults: UserDefaults = .standard, tools: Tools? = nil,
          finder: @escaping () -> Tools? = { PiConnectionController.findTools() },
          runner: @escaping Runner = PiConnectionController.runHelper,
          keychainVerifier: @escaping KeychainVerifier = PiConnectionController.verifyKeychain) {
-        self.resources = resources; self.root = root; self.defaults = defaults
+        self.resources = resources; self.root = root; self.defaultAgentDirectory = defaultAgentDirectory
+        self.defaults = defaults
         self.tools = tools; self.finder = finder; self.runner = runner
         self.keychainVerifier = keychainVerifier
         if let path = defaults.string(forKey: Self.workingFolderPreference), path.hasPrefix("/"),
@@ -129,7 +134,7 @@ final class PiConnectionController: ObservableObject {
         var arguments = ["--action", "setup", "--pi", tools!.pi.path, "--root", root.path,
                          "--base-url", baseURL, "--model", modelID]
         if let keychainService {
-            arguments += ["--default-agent-directory", NSHomeDirectory() + "/.pi/agent", "--keychain-service", keychainService]
+            arguments += ["--default-agent-directory", defaultAgentDirectory.path, "--keychain-service", keychainService]
         }
         perform(arguments, key: key) { [weak self] result in
             guard let self else { return }
@@ -166,6 +171,36 @@ final class PiConnectionController: ObservableObject {
                           guard let self else { return false }
                           return self.canOpen(baseURL: baseURL, modelID: modelID, canOpen: canOpen)
                       }, terminalApplication: terminalApplication, openTerminal: openTerminal)
+        }
+    }
+
+    /// Removes the saved public profile and the Stark-owned Pi configuration.
+    /// The bundled Pi client owns setup and has no teardown action, so only the
+    /// fields recorded by Stark's own receipt are reversed; other providers,
+    /// settings and credentials are never changed.
+    func disconnect() {
+        guard !busy else { return }
+        let saved = defaults.string(forKey: Self.profilePreference)
+        let receipt = defaultAgentDirectory.appendingPathComponent(Self.defaultReceipt)
+        guard saved != nil || FileManager.default.fileExists(atPath: receipt.path) else {
+            message = "Pi is not connected."
+            return
+        }
+        busy = true
+        switch removeDefaultConfiguration() {
+        case .failure(let text):
+            busy = false
+            message = text
+        case .success:
+            if let saved, ownedProfilePath(saved) {
+                try? FileManager.default.removeItem(at: URL(fileURLWithPath: saved, isDirectory: true))
+            }
+            defaults.removeObject(forKey: Self.profilePreference)
+            profile = nil
+            configuredModel = ""
+            configuredBaseURL = ""
+            busy = false
+            message = "Pi disconnected. Stark's Pi setup and default configuration were removed."
         }
     }
 
@@ -309,6 +344,68 @@ final class PiConnectionController: ObservableObject {
     private func ownedProfilePath(_ path: String) -> Bool {
         let url = URL(fileURLWithPath: path).standardizedFileURL
         return url.deletingLastPathComponent().path == root.standardizedFileURL.path && url.lastPathComponent.hasPrefix("profile-")
+    }
+
+    private enum DisconnectResult { case success, failure(String) }
+
+    private func removeDefaultConfiguration() -> DisconnectResult {
+        let directory = defaultAgentDirectory
+        let receiptURL = directory.appendingPathComponent(Self.defaultReceipt)
+        let fileManager = FileManager.default
+        guard fileManager.fileExists(atPath: receiptURL.path) else { return .success }
+        guard let receiptData = try? Data(contentsOf: receiptURL),
+              let receipt = (try? JSONSerialization.jsonObject(with: receiptData)) as? [String: Any],
+              receipt["owner"] as? String == Self.defaultProfileOwner,
+              receipt["directory"] as? String == directory.path,
+              let provider = receipt["provider"] as? [String: Any],
+              let extensionPath = receipt["extension"] as? String else {
+            return .failure("Pi's saved Stark configuration could not be verified. Close Pi and try again.")
+        }
+        let modelsURL = directory.appendingPathComponent("models.json")
+        if let data = try? Data(contentsOf: modelsURL),
+           var models = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           var providers = models["providers"] as? [String: Any],
+           let existing = providers["stark-local"] as? [String: Any] {
+            guard NSDictionary(dictionary: existing).isEqual(to: provider) else {
+                return .failure("Pi's stark-local provider changed since Stark set it up. Review it in Pi before disconnecting.")
+            }
+            providers.removeValue(forKey: "stark-local")
+            models["providers"] = providers
+            guard writePiConfiguration(models, to: modelsURL) else {
+                return .failure("Stark could not update Pi's models.json. Close Pi and try again.")
+            }
+        }
+        let settingsURL = directory.appendingPathComponent("settings.json")
+        if let data = try? Data(contentsOf: settingsURL),
+           var settings = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            if let extensions = settings["extensions"] as? [String] {
+                settings["extensions"] = extensions.filter { $0 != extensionPath }
+            }
+            if settings["defaultProvider"] as? String == "stark-local" {
+                settings.removeValue(forKey: "defaultProvider")
+                let model = ((provider["models"] as? [[String: Any]])?.first)?["id"] as? String
+                if model == nil || settings["defaultModel"] as? String == model {
+                    settings.removeValue(forKey: "defaultModel")
+                }
+            }
+            guard writePiConfiguration(settings, to: settingsURL) else {
+                return .failure("Stark could not update Pi's settings.json. Close Pi and try again.")
+            }
+        }
+        do { try fileManager.removeItem(at: receiptURL) } catch {
+            return .failure("Stark could not remove Pi's saved connection. Close Pi and try again.")
+        }
+        return .success
+    }
+
+    private func writePiConfiguration(_ object: [String: Any], to url: URL) -> Bool {
+        guard let data = try? JSONSerialization.data(withJSONObject: object,
+                                                    options: [.prettyPrinted, .sortedKeys]) else { return false }
+        do {
+            try data.write(to: url, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            return true
+        } catch { return false }
     }
 
     private func perform(_ arguments: [String], key: String? = nil, completion: @escaping Completion) {

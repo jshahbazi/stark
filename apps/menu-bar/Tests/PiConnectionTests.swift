@@ -257,6 +257,58 @@ struct PiConnectionTests {
         recovering.refresh(force: true)
         require(executions == [tools.node.path, discovered.node.path] && recovering.installed)
 
+        // Disconnect removes the saved profile and only the fields recorded by
+        // Stark's default-profile receipt.
+        let disconnectSuite = suite + ".disconnect"
+        let disconnectDefaults = UserDefaults(suiteName: disconnectSuite)!
+        defer { disconnectDefaults.removePersistentDomain(forName: disconnectSuite) }
+        let disconnectRoot = directory.appendingPathComponent("disconnect-profiles")
+        let disconnectProfile = disconnectRoot.appendingPathComponent("profile-saved")
+        try FileManager.default.createDirectory(at: disconnectProfile, withIntermediateDirectories: true)
+        disconnectDefaults.set(disconnectProfile.path, forKey: "stark.pi.manualProfile.v1")
+        let agent = directory.appendingPathComponent("agent")
+        try FileManager.default.createDirectory(at: agent, withIntermediateDirectories: true)
+        let provider: [String: Any] = ["baseUrl": baseURL, "apiKey": "!security find-generic-password",
+                                      "models": [["id": "public-model"]]]
+        let extensionPath = agent.appendingPathComponent("stark-stream-guard.mjs").path
+        let receipt: [String: Any] = ["owner": "com.starkengine.pi-default/v1", "directory": agent.path,
+                                     "provider": provider, "extension": extensionPath]
+        func writeJSON(_ object: [String: Any], to url: URL) throws {
+            try JSONSerialization.data(withJSONObject: object).write(to: url)
+        }
+        let receiptURL = agent.appendingPathComponent(".stark-connection.json")
+        let modelsURL = agent.appendingPathComponent("models.json")
+        let settingsURL = agent.appendingPathComponent("settings.json")
+        try writeJSON(receipt, to: receiptURL)
+        try writeJSON(["providers": ["stark-local": provider, "other": ["baseUrl": "http://other"]]], to: modelsURL)
+        try writeJSON(["defaultProvider": "stark-local", "defaultModel": "public-model",
+                       "extensions": [extensionPath, "other-extension"], "theme": "dark"], to: settingsURL)
+        let disconnecting = PiConnectionController(resources: directory.appendingPathComponent("resources"),
+            root: disconnectRoot, defaultAgentDirectory: agent, defaults: disconnectDefaults, tools: tools,
+            runner: { _, _, _, completion in completion(["ok": true, "version": "1.5.2"]) })
+        disconnecting.disconnect()
+        require(!disconnecting.hasSavedProfile)
+        require(!FileManager.default.fileExists(atPath: disconnectProfile.path))
+        require(!FileManager.default.fileExists(atPath: receiptURL.path))
+        let models = try JSONSerialization.jsonObject(with: Data(contentsOf: modelsURL)) as! [String: Any]
+        let providers = models["providers"] as! [String: Any]
+        require(providers["stark-local"] == nil && providers["other"] != nil)
+        let settings = try JSONSerialization.jsonObject(with: Data(contentsOf: settingsURL)) as! [String: Any]
+        require(settings["defaultProvider"] == nil && settings["defaultModel"] == nil)
+        require((settings["extensions"] as! [String]) == ["other-extension"] && settings["theme"] as? String == "dark")
+
+        // A provider that changed after setup is left alone, and the saved
+        // profile is kept so Pi keeps working until the user reviews it.
+        let mismatchProfile = disconnectRoot.appendingPathComponent("profile-mismatch")
+        try FileManager.default.createDirectory(at: mismatchProfile, withIntermediateDirectories: true)
+        disconnectDefaults.set(mismatchProfile.path, forKey: "stark.pi.manualProfile.v1")
+        try writeJSON(receipt, to: receiptURL)
+        try writeJSON(["providers": ["stark-local": ["baseUrl": "http://changed"]]], to: modelsURL)
+        disconnecting.disconnect()
+        require(disconnecting.hasSavedProfile)
+        require(FileManager.default.fileExists(atPath: mismatchProfile.path))
+        require(FileManager.default.fileExists(atPath: receiptURL.path))
+
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
         var expirations: [() -> Void] = []
