@@ -5464,6 +5464,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     // The panel can be ordered out by AppKit before the status item's action
     // runs, so isVisible alone would reopen it on the same click.
     private var menuIsOpen = false
+    private var menuDismissedAt = Date.distantPast
 
     init(engine: EngineController = EngineController(), interface: StarkInterfacePreferences? = nil) {
         self.engine = engine
@@ -5565,6 +5566,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func toggle() {
         if menuIsOpen { dismissMenu(); return }
+        // A click that just dismissed the panel must not reopen it, whether
+        // the dismissal came from AppKit, an event monitor or a second action.
+        guard Date().timeIntervalSince(menuDismissedAt) > 0.35 else { return }
         updater.checkIfNeeded()
         guard positionMenu() else { return }
         menuPanel.makeKeyAndOrderFront(nil)
@@ -5616,6 +5620,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func dismissMenu() {
         menuIsOpen = false
+        menuDismissedAt = Date()
         menuPanel.orderOut(nil)
         if let monitor = localMenuMonitor { NSEvent.removeMonitor(monitor); localMenuMonitor = nil }
         if let monitor = globalMenuMonitor { NSEvent.removeMonitor(monitor); globalMenuMonitor = nil }
