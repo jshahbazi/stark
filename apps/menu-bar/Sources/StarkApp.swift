@@ -5461,6 +5461,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var beginnerChatWindow: NSWindow?
     private var windowParents: [ObjectIdentifier: NSWindow] = [:]
     private var terminating = false
+    // The panel can be ordered out by AppKit before the status item's action
+    // runs, so isVisible alone would reopen it on the same click.
+    private var menuIsOpen = false
 
     init(engine: EngineController = EngineController(), interface: StarkInterfacePreferences? = nil) {
         self.engine = engine
@@ -5561,21 +5564,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func toggle() {
-        if menuPanel.isVisible { dismissMenu(); return }
+        if menuIsOpen { dismissMenu(); return }
         updater.checkIfNeeded()
         guard positionMenu() else { return }
         menuPanel.makeKeyAndOrderFront(nil)
+        menuIsOpen = true
         updateMenuHighlight()
         localMenuMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
             guard let self else { return event }
             if event.type == .keyDown {
                 if event.keyCode == 53 { self.dismissMenu(); return nil }
-            } else if event.window === self.status?.button?.window {
-                // Clicking the status item while open closes the menu. Consume
-                // the click so the button's action cannot reopen it.
-                self.dismissMenu()
-                return nil
-            } else if event.window !== self.menuPanel {
+            } else if event.window !== self.menuPanel && event.window !== self.status?.button?.window {
                 self.dismissMenu()
             }
             return event
@@ -5616,6 +5615,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func dismissMenu() {
+        menuIsOpen = false
         menuPanel.orderOut(nil)
         if let monitor = localMenuMonitor { NSEvent.removeMonitor(monitor); localMenuMonitor = nil }
         if let monitor = globalMenuMonitor { NSEvent.removeMonitor(monitor); globalMenuMonitor = nil }
