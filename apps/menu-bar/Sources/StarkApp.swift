@@ -5570,7 +5570,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard let self else { return event }
             if event.type == .keyDown {
                 if event.keyCode == 53 { self.dismissMenu(); return nil }
-            } else if event.window !== self.menuPanel && event.window !== self.status?.button?.window {
+            } else if event.window === self.status?.button?.window {
+                // Clicking the status item while open closes the menu. Consume
+                // the click so the button's action cannot reopen it.
+                self.dismissMenu()
+                return nil
+            } else if event.window !== self.menuPanel {
                 self.dismissMenu()
             }
             return event
