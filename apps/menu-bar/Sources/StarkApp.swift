@@ -3718,7 +3718,9 @@ struct MenuView: View {
                 engine.readoutOutputSpeed.map { Self.rate($0) + " tok/s out" },
                 time
             ].compactMap { $0 }
-            Text(parts.isEmpty ? (modelLoaded ? "Ready" : "Stopped") : parts.joined(separator: " · "))
+            Text(parts.isEmpty
+                 ? (engine.state == "loading" ? "Starting…" : (modelLoaded ? "Ready" : "Stopped"))
+                 : parts.joined(separator: " · "))
                 .font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary)
                 .lineLimit(1).truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
