@@ -4127,7 +4127,7 @@ struct ModelsView: View {
                 ForEach(ModelsSheetTab.allCases, id: \.self) { choice in
                     Text(choice.title(modelCount: engine.models.count)).tag(choice)
                 }
-            }.pickerStyle(.segmented).labelsHidden()
+            }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
             if navigation.tab == .installModel {
                 InstallView(engine: engine, kind: $navigation.installKind, source: $navigation.installSource,
                             visionConversion: $navigation.visionConversion)
@@ -4954,7 +4954,7 @@ struct ModelsView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             if let quantizationName = model.quantizationName {
-                ModelQuantizationCaption(name: quantizationName)
+                ModelQuantizationCaption(name: quantizationName).lineLimit(1)
             } else if let variantLabel {
                 Text(variantLabel).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
