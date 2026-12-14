@@ -101,6 +101,14 @@ def test_packaged_catalog_indexes_cover_reviewed_qwen_exports():
         "captured": "2026-12-14",
     }
     assert flash["model_id"] == "Qwen/Qwen3.8-Flash-Next" and flash["coding"] == 53.66
+    qwen4 = ranking.reference(
+        "mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
+        "1818a053e7a73515b84be7661dd628c4db7e375f",
+        "oQ4e MLX affine 4/6/8-bit",
+        [],
+        "Qwen4-35B-A3B",
+    )
+    assert qwen4["model_id"] == "Qwen/Qwen4-35B-A3B" and qwen4["coding"] == 54.14
 
 
 def test_packaged_catalog_indexes_match_the_attributed_llmbench_snapshot():

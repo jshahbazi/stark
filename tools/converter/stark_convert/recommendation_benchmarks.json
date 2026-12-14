@@ -378,6 +378,18 @@
         "revision": "4dcb3d101c2a062e5c1d4bb173588c54ea6c4d25",
         "sha256": "ebb2aa24b01914a5eb2e04bbd7395cb6e740df6adc413047f83d9c01ca273ec3"
       }
+    },
+    {
+      "repo": "mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
+      "revision": "1818a053e7a73515b84be7661dd628c4db7e375f",
+      "model_id": "Qwen/Qwen4-35B-A3B",
+      "relationship": "reviewed_quantized_export_reference_only",
+      "source": {
+        "url": "https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ4e-mtp/resolve/1818a053e7a73515b84be7661dd628c4db7e375f/README.md",
+        "publisher": "mlx-community",
+        "revision": "1818a053e7a73515b84be7661dd628c4db7e375f",
+        "sha256": "9df9ae4b480b65e68dd0934daf5dbbc07af795d41de6d1043fccd061b200ba5c"
+      }
     }
   ]
 }
