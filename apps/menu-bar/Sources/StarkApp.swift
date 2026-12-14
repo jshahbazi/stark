@@ -6196,14 +6196,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func present(_ window: NSWindow?, from parent: NSWindow? = nil) {
         guard let window else { return }
         if let parent { rememberWindowParent(window, from: parent) }
-        // SwiftUI's hosting content can settle to its final size after the
-        // window is created, which leaves an early center() off target.
-        // Recenter on the screen it opens on just before showing it.
-        if !window.isVisible { centerOnScreen(window) }
+        let wasVisible = window.isVisible
         // Select the requested key/main window before activation. AppKit's
         // default activation brings those windows forward; never activate all.
         window.makeKeyAndOrderFront(nil)
+        // SwiftUI's hosting content settles to its final size only after the
+        // window is on screen, so center afterwards and keep centering while
+        // the size changes instead of centering once at the wrong size.
+        if !wasVisible {
+            centerOnScreen(window)
+            settleAndCenter(window)
+        }
         NSRunningApplication.current.activate(options: [])
+    }
+
+    private func settleAndCenter(_ window: NSWindow, lastSize: NSSize? = nil, remaining: Int = 10) {
+        guard remaining > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self, weak window] in
+            guard let self, let window, window.isVisible else { return }
+            let size = window.frame.size
+            self.centerOnScreen(window)
+            if size != lastSize {
+                self.settleAndCenter(window, lastSize: size, remaining: remaining - 1)
+            }
+        }
     }
 
     /// Center a window on the screen it opens on, clamped to that screen's
