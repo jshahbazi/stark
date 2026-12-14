@@ -4135,22 +4135,29 @@ struct ModelsView: View {
                 if selectedFamily != nil {
                     CatalogQuantizationPicker(choices: quantizationTabs, selection: quantizationBinding, items: catalogItems)
                 }
-                HStack(spacing: 10) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField(searchPrompt, text: queryBinding).textFieldStyle(.roundedBorder)
-                        .focused($searchFocused)
-                        .onSubmit {}
-                        .accessibilityLabel(searchPrompt)
-                    if !queryBinding.wrappedValue.isEmpty {
-                        Button { queryBinding.wrappedValue = "" } label: { Image(systemName: "xmark.circle.fill") }
-                            .buttonStyle(.plain).foregroundStyle(.secondary).help("Clear search").accessibilityLabel("Clear search")
+                GeometryReader { proxy in
+                    HStack(spacing: 10) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        TextField(searchPrompt, text: queryBinding).textFieldStyle(.roundedBorder)
+                            .focused($searchFocused)
+                            .onSubmit {}
+                            .accessibilityLabel(searchPrompt)
+                        if !queryBinding.wrappedValue.isEmpty {
+                            Button { queryBinding.wrappedValue = "" } label: { Image(systemName: "xmark.circle.fill") }
+                                .buttonStyle(.plain).foregroundStyle(.secondary).help("Clear search").accessibilityLabel("Clear search")
+                        }
+                        if !hasUniversalSearch && (navigation.tab != .topModels || selectedFamily != nil) {
+                            Picker("Sort", selection: sortBinding) {
+                                ForEach(browserScope.sorts, id: \.self) { Text($0.title).tag($0) }
+                            }.labelsHidden().frame(width: 178).accessibilityLabel("Sort models")
+                        }
                     }
-                    if !hasUniversalSearch && (navigation.tab != .topModels || selectedFamily != nil) {
-                        Picker("Sort", selection: sortBinding) {
-                            ForEach(browserScope.sorts, id: \.self) { Text($0.title).tag($0) }
-                        }.labelsHidden().frame(width: 178).accessibilityLabel("Sort models")
-                    }
+                    // TextField's placeholder sets a large minimum width. Clamp
+                    // the row to the width it is given so it can never stretch
+                    // the window past its frame.
+                    .frame(width: proxy.size.width)
                 }
+                .frame(height: 24)
                 if navigation.tab == .installed {
                     HStack(spacing: 5) {
                         advancedFilterChip("All", value: "all")
