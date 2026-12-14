@@ -132,6 +132,18 @@ def test_speed_applies_the_llmbench_summary_floor_to_each_task():
     assert [item["id"] for item in coding["items"]] == [candidate.id]
 
 
+def test_speed_budget_uses_the_metal_working_set_when_reported():
+    machine = host(gpu_memory_budget_bytes=100 * guided.GIB)
+    result = report([recipe("small", 1)], snapshot({"small": 50}), preference="speed", machine=machine)
+    assert result["speed_policy"]["weight_budget_bytes"] == 100 * guided.GIB
+    assert result["speed_policy"]["budget_source"] == "gpu_working_set"
+    oversized = report(
+        [recipe("small", 1)], snapshot({"small": 50}), preference="speed",
+        machine=host(gpu_memory_budget_bytes=256 * guided.GIB),
+    )
+    assert oversized["speed_policy"]["weight_budget_bytes"] == 128 * guided.GIB
+
+
 @pytest.mark.parametrize("ram, expected", [(16, "medium"), (32, "large"), (64, "largest")])
 def test_speed_payload_budget_scales_model_selection_with_ram(ram, expected):
     candidates = [

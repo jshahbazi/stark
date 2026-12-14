@@ -510,8 +510,9 @@ available memory can add a reminder to free memory before starting; changes
 in current memory do not alter the model ranking. That reminder uses the
 artifact's startup working set when it differs from total mapped memory.
 No recommendation click requests the leaderboard. Speed prefers the
-highest cached score for that task above its reference floor within an
-export-weight budget of 25% of physical RAM, after the normal resource checks.
+highest cached score for that task above its reference floor within this Mac's
+Metal working-set budget (a physical-memory share when no GPU budget is
+reported), after the normal resource checks.
 When no scored model fits that budget, Speed keeps the budget and uses the
 resource ranking instead, so a Mac with usable models is never told that
 nothing is supported. Scores describe parent models; quantized
