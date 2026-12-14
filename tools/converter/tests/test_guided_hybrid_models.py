@@ -282,13 +282,11 @@ def test_native_sources_are_considered_offline_without_catalog_candidates(tmp_pa
             hardware,
             {"excluded_recipe_ids": set(), "excluded_model_ids": set()},
             "offer",
-            {"items": [], "incomplete": True},
         )
         report = [json.loads(line) for line in host.output.getvalue().splitlines()][-1]["report"]
         assert report["items"][0]["repo"] == hybrid.SOURCES["qwen38-lily-q4-xl"]["weights_repo"]
         assert report["items"][0]["disk_space_warning"]
         assert "Native hybrid" in report["message"]
-        assert report["catalog_search"]["candidates_considered"] == len(guided.RECIPES) + len(guided.native_recipes())
     finally:
         host.stop(quiet=True)
 
@@ -318,7 +316,6 @@ def test_fresh_native_qwen_recommendations_have_source_bound_memory_plans(tmp_pa
             hardware,
             {"excluded_recipe_ids": set(), "excluded_model_ids": set()},
             "fresh",
-            {"items": [], "incomplete": True},
         )
         report = [json.loads(line) for line in host.output.getvalue().splitlines()][-1]["report"]
         qwen = [
@@ -380,7 +377,6 @@ def test_existing_matching_but_unqualified_copy_is_offered_with_conservative_mem
             },
             {"excluded_recipe_ids": set(), "excluded_model_ids": set()},
             "unqualified-copy",
-            {"items": [], "incomplete": True},
         )
         candidate = next(item for item in captured["candidates"] if item.native_choice == choice)
         assert candidate.resident_profile is None

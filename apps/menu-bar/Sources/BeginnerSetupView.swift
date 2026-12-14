@@ -155,7 +155,7 @@ struct BeginnerSetupView: View {
 
     @ViewBuilder private var recommendationStep: some View {
         if snapshot.choicesLoading {
-            heading("Checking models for this Mac…", detail: "Reading memory and GPU limits, then checking supported model metadata. This can take about a minute.")
+            heading("Checking models for this Mac…", detail: "Reading this Mac's memory and GPU limits, then matching them to the starter models.")
             ProgressView().controlSize(.small)
         } else if let choice {
             let installed = session.installedID(for: choice, in: snapshot)

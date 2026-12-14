@@ -181,6 +181,23 @@ def offer(host, *, request_id="offer", **changes):
     return events(host)[-1]["report"]
 
 
+def test_hardware_check_answers_from_local_hardware_without_discovery(host):
+    hardware = {
+        "gpu_available": True,
+        "gpu_name": "Fixture GPU",
+        "unified_memory": True,
+        "gpu_memory_budget_bytes": 12 * guided.GIB,
+        "cpu_cores": 8,
+    }
+    report = offer(host, hardware=hardware)
+    # The check is a local hardware read and ranking: it emits before returning
+    # and never starts a catalog scan or any other background job.
+    assert report["items"]
+    assert "catalog_search" not in report
+    assert not hasattr(host, "guided_discovery_job")
+    assert set(host.guided_reports) == {"offer"}
+
+
 def install_command(recipe, *, offer_id="offer", request_id="install"):
     return {
         "command": "install_guided",

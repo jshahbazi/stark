@@ -517,9 +517,10 @@ models; quantized
 quality and actual response speed are not measured by this ranking. See the [recommendation policy and monthly refresh
 policy](../../docs/MODEL_RECOMMENDATIONS.md).
 
-The guide checks a bounded window of candidates in each supported catalog
-family using metadata only. Every candidate retains its exact source revision
-and quantization. A new catalog choice needs a complete memory plan for its
+The guide considers Stark's recorded starter recipes and installed models; it
+does not scan the model catalog or run any benchmark. The check reads this Mac's
+hardware, then ranks those candidates locally. Every candidate retains its exact source revision
+and quantization. A choice needs a complete memory plan for its
 attention or recurrent layout, at least 32,768 tokens of published context, a usable chat template and a
 supported tool parser for OpenWork. These are separate capabilities: conversion
 handles recognized architecture/configuration and weight layouts; chat requires
@@ -540,7 +541,7 @@ support; it does not inherit another model's native qualification.
 
 Installed dense text artifacts with supported attention geometry and the pinned
 Lily q4-xl Qwen3.8 Flash Next artifact also have local planners. They enter the
-comparison even when online discovery fails or misses their source revision.
+comparison using their installed source revision.
 
 Dense memory plans include weights, both full-context BF16 KV buffers, attention
 score scratch and a workspace allowance. DeltaNet also includes F32 recurrent,
@@ -610,14 +611,13 @@ Changing the task or priority invalidates the previous recommendation. A retry
 updates the visible priority, and keeping the current model restores the
 previous selection.
 
-Discovery runs separately from generation, with three concurrent family lookups
-and a 65-second overall process limit. Successful nonempty catalog scans are
-cached only in memory for ten minutes; partial and failed family lookups retry
-on the next check. A failed source lookup preserves successful candidates while
-marking the search incomplete.
+The hardware check is local and answers immediately: it reads the Metal device,
+its working-set budget, physical and available memory, CPU count and free space,
+then ranks the recorded starter recipes and installed models. It starts no
+network lookup or background process.
 Resource checks are fresh on every recommendation,
-installation and start. A failed search compares locally planned installed
-models and recorded starter recipes that still meet the hardware checks.
+installation and start. The same local candidates are compared when a model
+cannot be installed or started.
 Identical installed artifacts share one offer;
 choosing another model excludes every registered copy of the current artifact.
 
