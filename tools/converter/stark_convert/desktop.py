@@ -1315,9 +1315,9 @@ class Desktop:
             preference=preference,
             candidates=tuple(candidates.values()),
         )
-        if unassessed:
+        if unassessed and not report["items"]:
             report["message"] += (
-                f" {unassessed} installed model(s) could not be assessed by this guide; review them in Advanced."
+                f" {unassessed} installed model(s) are not part of this guide; open Advanced to use them."
             )
         with self.lock:
             # An independent refresh never changes an installation already in

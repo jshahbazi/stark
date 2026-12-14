@@ -509,11 +509,12 @@ GPU working-set usage and the GPU memory budget do not gate or rank offers. Curr
 available memory can add a reminder to free memory before starting; changes
 in current memory do not alter the model ranking. That reminder uses the
 artifact's startup working set when it differs from total mapped memory.
-No recommendation click requests the leaderboard. Speed selects the
+No recommendation click requests the leaderboard. Speed prefers the
 highest cached score for that task above its reference floor within an
 export-weight budget of 25% of physical RAM, after the normal resource checks.
-A missing qualifying option offers **Choose Quality**. Scores describe parent
-models; quantized
+When no scored model fits that budget, Speed keeps the budget and uses the
+resource ranking instead, so a Mac with usable models is never told that
+nothing is supported. Scores describe parent models; quantized
 quality and actual response speed are not measured by this ranking. See the [recommendation policy and monthly refresh
 policy](../../docs/MODEL_RECOMMENDATIONS.md).
 

@@ -939,6 +939,18 @@ def recommendation_report(
         benchmarks.model_id,
         preserve_fallback=bool(benchmark_used),
     )
+    if guide_preference == "speed" and not eligible:
+        # No scored model fits the speed budget. Keep the RAM-scaled budget and
+        # rank the admitted models by resource fit and capacity instead of
+        # claiming that nothing on this Mac is usable.
+        fallback = [
+            recipe
+            for recipe in admission_order
+            if recipe.weight_bytes <= speed_limits["weight_budget_bytes"]
+        ]
+        fallback.sort(key=lambda recipe: _ranking_key(recipe, host, installed, task, "answers"))
+        eligible = fallback[:3]
+        bucket, leaderboard_used = None, False
     if leaderboard_used:
         # Historical benchmark evidence stays visible as reference information;
         # it cannot claim to have determined a different final ordering.
@@ -1090,8 +1102,8 @@ def recommendation_report(
         )
     elif items and speed_limits["applied"]:
         message += (
-            " Speed uses the admitted resource ranking within a RAM-scaled weight budget; no llmbench coding "
-            "or non-coding score applies to this task."
+            " Speed uses the admitted resource ranking within a RAM-scaled weight budget; no cached llmbench "
+            "summary score fits that budget for this task. Actual response speed has not been measured."
         )
     elif items and leaderboard_used:
         index_name = "coding" if guide_task == "coding" else "non-coding"

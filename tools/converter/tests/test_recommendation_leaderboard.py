@@ -243,11 +243,13 @@ def test_speed_recommendation_uses_capacity_and_startup_still_checks_current_mem
 
 
 @pytest.mark.parametrize("scores", [{"small": None}, {"small": 34}])
-def test_speed_without_qualifying_evidence_is_unavailable_with_recovery_guidance(scores):
+def test_speed_without_qualifying_evidence_uses_the_resource_budget(scores):
     result = report([recipe("small", 1)], snapshot(scores), preference="speed")
-    assert result["status"] == "unavailable" and result["items"] == []
-    assert "quality" in result["message"].lower()
-    assert "advanced" in result["message"].lower()
+    assert result["status"] == "ready"
+    assert [item["id"] for item in result["items"]] == ["small"]
+    assert "resource ranking" in result["message"].lower()
+    assert not result["leaderboard_ranking"]["applied"]
+    assert result["items"][0]["benchmarks"] == []
 
 
 def test_high_source_score_and_tiny_source_plan_cannot_override_stark_memory_exclusion():
@@ -446,7 +448,7 @@ def test_malformed_optional_snapshot_disables_new_coding_recommendations(monkeyp
         assert not result["leaderboard_ranking"]["applied"]
         assert result["items"] == []
         speed = report([recipe("small", 1)], cached, preference="speed")
-        assert speed["status"] == "unavailable" and speed["items"] == []
-        assert "quality" in speed["message"].lower()
+        assert speed["status"] == "ready" and [item["id"] for item in speed["items"]] == ["small"]
+        assert not speed["leaderboard_ranking"]["applied"]
     finally:
         module.load_snapshot.cache_clear()

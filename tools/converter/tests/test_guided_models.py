@@ -488,7 +488,7 @@ def test_installed_flash_next_is_ranked_offline_and_reused_without_download(host
         )
 
 
-def test_unplanned_installed_models_are_disclosed_in_the_guide(host, monkeypatch):
+def test_unplanned_installed_models_are_disclosed_only_without_an_offer(host, monkeypatch):
     from stark_convert import guided_installed
 
     path = host.model_dir / "unplanned"
@@ -496,7 +496,13 @@ def test_unplanned_installed_models_are_disclosed_in_the_guide(host, monkeypatch
     (path / "config.json").write_text("{}")
     host.models.append({"id": "unplanned", "name": "Unplanned", "path": str(path)})
     monkeypatch.setattr(guided_installed, "inspect_installed", lambda _path: None)
-    assert "1 installed model(s) could not be assessed" in offer(host)["message"]
+    assert "not part of this guide" not in offer(host)["message"]
+    monkeypatch.setattr(
+        module,
+        "host_resources",
+        lambda _path: resources(physical_memory_bytes=8 * guided.GIB, available_memory_bytes=6 * guided.GIB),
+    )
+    assert "1 installed model(s) are not part of this guide" in offer(host)["message"]
 
 
 def test_identical_local_imports_share_one_offer_and_different_model_exclusion(host, monkeypatch):
