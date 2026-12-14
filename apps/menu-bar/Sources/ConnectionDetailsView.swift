@@ -76,7 +76,6 @@ struct ConnectionDetailsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            StarkWindowBar(title: "Connections", subtitle: "Bring your own harness")
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 10) {
                     Text("Connections").font(.system(size: 16, weight: .bold)).foregroundStyle(StarkTheme.ink)
@@ -90,7 +89,7 @@ struct ConnectionDetailsView: View {
                     .font(.system(size: 12)).foregroundStyle(StarkTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 9)
+            .padding(.horizontal, 16).padding(.top, 30).padding(.bottom, 9)
             Rectangle().fill(StarkTheme.hairline).frame(height: 1)
             if mode == .beginner {
                 ScrollView {
@@ -1077,28 +1076,15 @@ private struct ManagedAppConnectionRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
-                Image(systemName: symbol).font(.title3).frame(width: 32, height: 32).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(name).font(.headline)
-                    Text(status).font(.caption).foregroundStyle(.secondary)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    identity
+                    Spacer()
+                    actionsInline
                 }
-                Spacer()
-                if busy { ProgressView().controlSize(.small).accessibilityLabel("Updating \(name) connection") }
-                if disconnectPending {
-                    Button("Retry Disconnect", action: disconnect).disabled(busy).accessibilityLabel("Retry disconnecting \(name)")
-                } else if approved {
-                    Button(openTitle ?? "Open \(name)", action: open)
-                        .buttonStyle(.borderedProminent)
-                        .disabled(busy || !canOpen || needsApproval)
-                        .accessibilityLabel(openTitle ?? "Open \(name) with the running Stark model")
-                    Button("Reconnect", action: connect).disabled(busy || needsApproval)
-                        .accessibilityLabel("Reconnect \(name)")
-                    Button("Manage", systemImage: expanded ? "chevron.up" : "chevron.down") { expanded.toggle() }
-                        .disabled(busy).accessibilityLabel("Manage \(name) connection").accessibilityValue(expanded ? "Expanded" : "Collapsed")
-                } else {
-                    Button("Connect", action: connect).buttonStyle(.borderedProminent)
-                        .disabled(busy || !canConnect).accessibilityLabel("Connect to \(name)")
+                VStack(alignment: .leading, spacing: 10) {
+                    identity
+                    actions
                 }
             }
             if !message.isEmpty {
@@ -1110,6 +1096,46 @@ private struct ManagedAppConnectionRow: View {
                 Button("Disconnect", role: .destructive, action: disconnect).disabled(busy).accessibilityLabel("Disconnect \(name)")
             }
         }.padding(16).onChange(of: approved) { _, allowed in expanded = allowed }
+    }
+
+    private var identity: some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol).font(.title3).frame(width: 32, height: 32).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(name).font(.headline).lineLimit(1)
+                Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        ViewThatFits(in: .horizontal) {
+            actionsInline
+            VStack(alignment: .leading, spacing: 6) { actionButtons }
+        }
+    }
+
+    private var actionsInline: some View {
+        HStack(spacing: 8) { actionButtons }.fixedSize(horizontal: true, vertical: false)
+    }
+
+    @ViewBuilder private var actionButtons: some View {
+        if busy { ProgressView().controlSize(.small).accessibilityLabel("Updating \(name) connection") }
+        if disconnectPending {
+            Button("Retry Disconnect", action: disconnect).disabled(busy).accessibilityLabel("Retry disconnecting \(name)")
+        } else if approved {
+            Button(openTitle ?? "Open \(name)", action: open)
+                .buttonStyle(.borderedProminent)
+                .disabled(busy || !canOpen || needsApproval)
+                .accessibilityLabel(openTitle ?? "Open \(name) with the running Stark model")
+            Button("Reconnect", action: connect).disabled(busy || needsApproval)
+                .accessibilityLabel("Reconnect \(name)")
+            Button("Manage", systemImage: expanded ? "chevron.up" : "chevron.down") { expanded.toggle() }
+                .disabled(busy).accessibilityLabel("Manage \(name) connection").accessibilityValue(expanded ? "Expanded" : "Collapsed")
+        } else {
+            Button("Connect", action: connect).buttonStyle(.borderedProminent)
+                .disabled(busy || !canConnect).accessibilityLabel("Connect to \(name)")
+        }
     }
 }
 
