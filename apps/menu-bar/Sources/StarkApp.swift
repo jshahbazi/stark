@@ -4342,12 +4342,17 @@ struct ModelsView: View {
     }
 
     private func advancedFilterChip(_ title: String, value: String) -> some View {
-        Button { advancedFilter = value } label: {
-            Text(title).font(.system(size: 11, weight: advancedFilter == value ? .semibold : .regular))
-                .foregroundStyle(advancedFilter == value ? StarkTheme.surface : StarkTheme.muted)
-                .padding(.horizontal, 8).padding(.vertical, 3)
-                .background(advancedFilter == value ? StarkTheme.ink : .clear, in: Capsule())
-                .overlay(Capsule().strokeBorder(advancedFilter == value ? .clear : StarkTheme.hairline, lineWidth: 1))
+        let selected = advancedFilter == value
+        return Button { advancedFilter = value } label: {
+            ZStack {
+                // Reserve the semibold width so selecting a chip never reflows the row.
+                Text(title).font(.system(size: 11, weight: .semibold)).hidden()
+                Text(title).font(.system(size: 11, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? StarkTheme.surface : StarkTheme.muted)
+            }
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(selected ? StarkTheme.ink : .clear, in: Capsule())
+            .overlay(Capsule().strokeBorder(selected ? .clear : StarkTheme.hairline, lineWidth: 1))
         }.buttonStyle(.plain)
     }
 
@@ -4529,12 +4534,17 @@ struct ModelsView: View {
     }
 
     private func beginnerFilterChip(_ title: String, value: String) -> some View {
-        Button { beginnerFilter = value } label: {
-            Text(title).font(.system(size: 11, weight: beginnerFilter == value ? .semibold : .regular))
-                .foregroundStyle(beginnerFilter == value ? StarkTheme.surface : StarkTheme.muted)
-                .padding(.horizontal, 8).padding(.vertical, 3)
-                .background(beginnerFilter == value ? StarkTheme.ink : .clear, in: Capsule())
-                .overlay(Capsule().strokeBorder(beginnerFilter == value ? .clear : StarkTheme.hairline, lineWidth: 1))
+        let selected = beginnerFilter == value
+        return Button { beginnerFilter = value } label: {
+            ZStack {
+                // Reserve the semibold width so selecting a chip never reflows the row.
+                Text(title).font(.system(size: 11, weight: .semibold)).hidden()
+                Text(title).font(.system(size: 11, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? StarkTheme.surface : StarkTheme.muted)
+            }
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(selected ? StarkTheme.ink : .clear, in: Capsule())
+            .overlay(Capsule().strokeBorder(selected ? .clear : StarkTheme.hairline, lineWidth: 1))
         }.buttonStyle(.plain)
     }
 
