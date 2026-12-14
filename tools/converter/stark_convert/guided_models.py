@@ -956,7 +956,15 @@ def recommendation_report(
             if recipe.weight_bytes <= speed_limits["weight_budget_bytes"]
         ]
         fallback.sort(key=lambda recipe: _ranking_key(recipe, host, installed, task, "answers"))
-        eligible = fallback[:3]
+        eligible, parents = [], set()
+        for recipe in fallback:
+            parent = benchmarks.model_id(recipe)
+            if parent in parents:
+                continue
+            parents.add(parent)
+            eligible.append(recipe)
+            if len(eligible) == 3:
+                break
         bucket, leaderboard_used = None, False
     if leaderboard_used:
         # Historical benchmark evidence stays visible as reference information;

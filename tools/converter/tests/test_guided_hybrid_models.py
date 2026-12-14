@@ -48,8 +48,8 @@ def test_fixed_native_sources_have_a_bound_plan_or_explicit_exclusion():
     # performance and resident-memory profile are being qualified; the original
     # is a preparation choice for reference work. Hy4 STQ has a manual catalog
     # entry and Q3_K has a local preparation route. Both lack a guided plan.
-    # The catalog offers both base and Swift Qwen4. Neither has a
-    # source-bound Guided setup memory profile.
+    # Swift Qwen4 is a catalog variant; the base Qwen4 oQ4e route has a guided
+    # hardware profile.
     unprofiled = {
         "ripple-q8",
         "ripple-q4-k-m",
@@ -58,7 +58,6 @@ def test_fixed_native_sources_have_a_bound_plan_or_explicit_exclusion():
         "inkling2-mini-original",
         native_catalog.HY4_CHOICE,
         "hy4-q3-k",
-        native_catalog.QWEN4_CHOICE,
         qwen4_oq4e.SWIFT_CHOICE,
     }
     assert unprofiled <= set(hybrid.SOURCES)

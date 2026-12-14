@@ -311,6 +311,10 @@ def native_request_bytes(choice, geometry, context=32768):
         value = _qwen_scalar(geometry, context)
     elif choice in {"qwen38-lily-q4-xl", "qwen38-mlx-serve-mixed"}:
         value = _qwen_mixed(geometry, context)
+    elif choice in {"qwen4-35b-a3b-oq4e-mtp", "swift-qwen4-35b-a3b-oq4e-mtp"}:
+        # Qwen4 oQ4e shares the Qwen4-family GDN, PLE, QSA and MoE inventory
+        # with the planned Qwen3.8 text routes.
+        value = _qwen_mixed(geometry, context)
     else:
         raise ValueError("unknown native memory policy")
     if not 0 < value < 2**63:
