@@ -947,15 +947,26 @@ def recommendation_report(
         preserve_fallback=bool(benchmark_used),
     )
     if guide_preference == "speed" and not eligible:
-        # No scored model fits the speed budget. Keep the RAM-scaled budget and
+        # No scored model fits the speed budget. Keep the hardware budget and
         # rank the admitted models by resource fit and capacity instead of
-        # claiming that nothing on this Mac is usable.
+        # claiming that nothing on this Mac is usable. A copy already on disk
+        # comes first, and a download that cannot fit the current free space is
+        # left out while any usable option remains.
         fallback = [
             recipe
             for recipe in admission_order
             if recipe.weight_bytes <= speed_limits["weight_budget_bytes"]
         ]
-        fallback.sort(key=lambda recipe: _ranking_key(recipe, host, installed, task, "answers"))
+        fallback.sort(key=lambda recipe: (
+            not bool(installed.get(recipe.id)),
+            _ranking_key(recipe, host, installed, task, "answers"),
+        ))
+        ready = [
+            recipe for recipe in fallback
+            if installed.get(recipe.id) or disk_space_shortfall(recipe, host) == 0
+        ]
+        if ready:
+            fallback = ready
         eligible, parents = [], set()
         for recipe in fallback:
             parent = benchmarks.model_id(recipe)

@@ -68,10 +68,11 @@ def snapshot(scores, coding=None, *, repositories=None, sizes=(), speed=None):
     )
 
 
-def report(candidates, leaderboard, *, task="coding", preference="quality", machine=None, benchmarks=None):
+def report(candidates, leaderboard, *, task="coding", preference="quality", machine=None, benchmarks=None,
+           installed=None):
     return guided.recommendation_report(
         host() if machine is None else machine,
-        {},
+        installed or {},
         candidates=candidates,
         task=task,
         preference=preference,
@@ -262,6 +263,21 @@ def test_speed_without_qualifying_evidence_uses_the_resource_budget(scores):
     assert "resource ranking" in result["message"].lower()
     assert not result["leaderboard_ranking"]["applied"]
     assert result["items"][0]["benchmarks"] == []
+
+
+def test_speed_resource_fallback_prefers_installed_and_fitting_models():
+    installed_recipe, download = recipe("installed", 4), recipe("download", 8)
+    machine = host(free_disk_bytes=0, download_free_disk_bytes=0)
+    result = report(
+        [download, installed_recipe], snapshot({}), preference="speed",
+        machine=machine, installed={installed_recipe.id: ["copy"]},
+    )
+    assert [item["id"] for item in result["items"]] == [installed_recipe.id]
+    # With nothing installed, a disk-short download is still better than
+    # claiming that no model exists; it keeps its warning.
+    only_download = report([download], snapshot({}), preference="speed", machine=machine)
+    assert [item["id"] for item in only_download["items"]] == [download.id]
+    assert only_download["items"][0]["disk_space_warning"]
 
 
 def test_high_source_score_and_tiny_source_plan_cannot_override_stark_memory_exclusion():
