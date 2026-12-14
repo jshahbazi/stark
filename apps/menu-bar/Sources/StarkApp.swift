@@ -6196,10 +6196,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func present(_ window: NSWindow?, from parent: NSWindow? = nil) {
         guard let window else { return }
         if let parent { rememberWindowParent(window, from: parent) }
+        // SwiftUI's hosting content can settle to its final size after the
+        // window is created, which leaves an early center() off target.
+        // Recenter on the screen it opens on just before showing it.
+        if !window.isVisible { centerOnScreen(window) }
         // Select the requested key/main window before activation. AppKit's
         // default activation brings those windows forward; never activate all.
         window.makeKeyAndOrderFront(nil)
         NSRunningApplication.current.activate(options: [])
+    }
+
+    /// Center a window on the screen it opens on, clamped to that screen's
+    /// visible frame so the title bar and edges stay on screen.
+    private func centerOnScreen(_ window: NSWindow) {
+        guard let screen = window.screen ?? menuPanel.screen ?? NSScreen.main else { return }
+        let visible = screen.visibleFrame
+        var frame = window.frame
+        frame.origin.x = visible.minX + (visible.width - frame.width) / 2
+        frame.origin.y = visible.minY + (visible.height - frame.height) / 2
+        if frame.width <= visible.width {
+            frame.origin.x = min(max(frame.origin.x, visible.minX), visible.maxX - frame.width)
+        }
+        if frame.height <= visible.height {
+            frame.origin.y = min(max(frame.origin.y, visible.minY), visible.maxY - frame.height)
+        }
+        window.setFrame(frame, display: false)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
