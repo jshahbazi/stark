@@ -96,23 +96,23 @@ def test_packaged_catalog_indexes_cover_reviewed_qwen_exports():
         "model_id": "Qwen/Qwen3.8-27B",
         "relationship": "reviewed_export",
         "general": None,
-        "coding": 46.67,
+        "coding": 46.28,
         "source_url": "https://llmbench.site/summary/",
-        "captured": "2026-11-17",
+        "captured": "2026-12-14",
     }
-    assert flash["model_id"] == "Qwen/Qwen3.8-Flash-Next" and flash["coding"] == 53.86
+    assert flash["model_id"] == "Qwen/Qwen3.8-Flash-Next" and flash["coding"] == 53.66
 
 
 def test_packaged_catalog_indexes_match_the_attributed_llmbench_snapshot():
     package_path = ROOT / "tools/converter/stark_convert/llmbench_catalog_ranking.json"
     package = json.loads(package_path.read_bytes())
 
-    assert package["generated_at"] == "2026-11-17T21:02:32Z"
+    assert package["generated_at"] == "2026-12-14T21:48:19Z"
     assert package["source_files_sha256"] == {
-        "llmbench-summary-scores.csv": "16f1757328eb8477daf2d81aa0e1ae78fc23a7e580df803ad6bae2420e512665",
-        "llmbench-models.csv": "9fa830d4ab41feab7721fb3258b53ec179962f6c21a3604a60dde4e3adcaa9ae",
+        "llmbench-summary-scores.csv": "84e1b03f40bc47f175c17da91c046163e3f78e907065becb80ddcef0bcd95188",
+        "llmbench-models.csv": "bbea07c649a1c237879c0f0699a1f0ef5f6a5dc276fe189dd0242e08f878f069",
     }
-    assert sum("coding" in row for row in package["models"]) == 88
+    assert sum("coding" in row for row in package["models"]) == 108
     assert sum("noncoding" in row for row in package["models"]) == 45
 
 

@@ -87,7 +87,7 @@ reuse and its artifact-specific qualification remain unchanged.
 ## Offline llmbench references
 
 `llmbench_catalog_ranking.json` bundles llmbench's published model-level coding
-and non-coding summary scores from the November 17, 2026
+and non-coding summary scores from the December 14, 2026
 [summary-score snapshot](https://llmbench.site/summary/). General Work uses the
 non-coding score; Coding uses the separate coding score.
 

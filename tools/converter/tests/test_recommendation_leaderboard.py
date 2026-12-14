@@ -453,9 +453,9 @@ def test_packaged_snapshot_loads_known_llmbench_coding_indexes():
     bucket, coding = cached.for_host("coding", 128 * guided.GIB)
     assert bucket["url"] == "https://llmbench.site/downloads/llmbench-summary-scores.csv"
     _, noncoding = cached.for_host("general", 128 * guided.GIB)
-    assert coding["Qwen/Qwen3.8-Flash-Next"]["score"] == 53.86
-    assert coding["Qwen/Qwen3.8-27B"]["score"] == 46.67
-    assert noncoding["Qwen/Qwen3.8-27B"]["score"] == 45.96
+    assert coding["Qwen/Qwen3.8-Flash-Next"]["score"] == 53.66
+    assert coding["Qwen/Qwen3.8-27B"]["score"] == 46.28
+    assert noncoding["Qwen/Qwen3.8-27B"]["score"] == 42.46
 
 
 @pytest.mark.parametrize("payload", ["{", "[]", "{}", '{"schema_version": 999}'])
