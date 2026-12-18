@@ -68,8 +68,9 @@ def snapshot(scores, coding=None, *, repositories=None, sizes=(), speed=None):
     )
 
 
-def report(candidates, leaderboard, *, task="coding", preference="quality", machine=None, benchmarks=None,
-           installed=None):
+def report(
+    candidates, leaderboard, *, task="coding", preference="quality", machine=None, benchmarks=None, installed=None
+):
     return guided.recommendation_report(
         host() if machine is None else machine,
         installed or {},
@@ -139,7 +140,9 @@ def test_speed_budget_uses_the_metal_working_set_when_reported():
     assert result["speed_policy"]["weight_budget_bytes"] == 100 * guided.GIB
     assert result["speed_policy"]["budget_source"] == "gpu_working_set"
     oversized = report(
-        [recipe("small", 1)], snapshot({"small": 50}), preference="speed",
+        [recipe("small", 1)],
+        snapshot({"small": 50}),
+        preference="speed",
         machine=host(gpu_memory_budget_bytes=256 * guided.GIB),
     )
     assert oversized["speed_policy"]["weight_budget_bytes"] == 128 * guided.GIB
@@ -269,8 +272,11 @@ def test_speed_resource_fallback_prefers_installed_and_fitting_models():
     installed_recipe, download = recipe("installed", 4), recipe("download", 8)
     machine = host(free_disk_bytes=0, download_free_disk_bytes=0)
     result = report(
-        [download, installed_recipe], snapshot({}), preference="speed",
-        machine=machine, installed={installed_recipe.id: ["copy"]},
+        [download, installed_recipe],
+        snapshot({}),
+        preference="speed",
+        machine=machine,
+        installed={installed_recipe.id: ["copy"]},
     )
     assert [item["id"] for item in result["items"]] == [installed_recipe.id]
     # With nothing installed, a disk-short download is still better than

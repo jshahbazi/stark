@@ -952,19 +952,14 @@ def recommendation_report(
         # claiming that nothing on this Mac is usable. A copy already on disk
         # comes first, and a download that cannot fit the current free space is
         # left out while any usable option remains.
-        fallback = [
-            recipe
-            for recipe in admission_order
-            if recipe.weight_bytes <= speed_limits["weight_budget_bytes"]
-        ]
-        fallback.sort(key=lambda recipe: (
-            not bool(installed.get(recipe.id)),
-            _ranking_key(recipe, host, installed, task, "answers"),
-        ))
-        ready = [
-            recipe for recipe in fallback
-            if installed.get(recipe.id) or disk_space_shortfall(recipe, host) == 0
-        ]
+        fallback = [recipe for recipe in admission_order if recipe.weight_bytes <= speed_limits["weight_budget_bytes"]]
+        fallback.sort(
+            key=lambda recipe: (
+                not bool(installed.get(recipe.id)),
+                _ranking_key(recipe, host, installed, task, "answers"),
+            )
+        )
+        ready = [recipe for recipe in fallback if installed.get(recipe.id) or disk_space_shortfall(recipe, host) == 0]
         if ready:
             fallback = ready
         eligible, parents = [], set()
