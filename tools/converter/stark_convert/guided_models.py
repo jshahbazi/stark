@@ -895,6 +895,11 @@ def _license_label(value):
     return "Review the source license"
 
 
+def _speed_budget_label(host):
+    budget = host.get("gpu_memory_budget_bytes")
+    return "this Mac's Metal memory budget" if type(budget) is int and budget > 0 else "25% of this Mac's RAM"
+
+
 def recommendation_report(
     host,
     installed,
@@ -930,7 +935,9 @@ def recommendation_report(
             eligible, task, preference, lambda recipe: _fit_tier(recipe, host)
         )
     leaderboard = load_snapshot() if leaderboard is None else leaderboard
-    speed_limits = speed_policy(guide_task, guide_preference, host.get("physical_memory_bytes"))
+    speed_limits = speed_policy(
+        guide_task, guide_preference, host.get("physical_memory_bytes"), host.get("gpu_memory_budget_bytes")
+    )
     eligible, bucket, records, leaderboard_used = leaderboard.rank(
         eligible,
         guide_task,
@@ -939,6 +946,32 @@ def recommendation_report(
         benchmarks.model_id,
         preserve_fallback=bool(benchmark_used),
     )
+    if guide_preference == "speed" and not eligible:
+        # No scored model fits the speed budget. Keep the hardware budget and
+        # rank the admitted models by resource fit and capacity instead of
+        # claiming that nothing on this Mac is usable. A copy already on disk
+        # comes first, and a download that cannot fit the current free space is
+        # left out while any usable option remains.
+        fallback = [recipe for recipe in admission_order if recipe.weight_bytes <= speed_limits["weight_budget_bytes"]]
+        fallback.sort(
+            key=lambda recipe: (
+                not bool(installed.get(recipe.id)),
+                _ranking_key(recipe, host, installed, task, "answers"),
+            )
+        )
+        ready = [recipe for recipe in fallback if installed.get(recipe.id) or disk_space_shortfall(recipe, host) == 0]
+        if ready:
+            fallback = ready
+        eligible, parents = [], set()
+        for recipe in fallback:
+            parent = benchmarks.model_id(recipe)
+            if parent in parents:
+                continue
+            parents.add(parent)
+            eligible.append(recipe)
+            if len(eligible) == 3:
+                break
+        bucket, leaderboard_used = None, False
     if leaderboard_used:
         # Historical benchmark evidence stays visible as reference information;
         # it cannot claim to have determined a different final ordering.
@@ -1000,15 +1033,17 @@ def recommendation_report(
         if speed_limits["applied"] and leaderboard_used:
             index_name = "coding" if guide_task == "coding" else "non-coding"
             reason = (
-                f"Selected by the cached llmbench {index_name} score within a weight budget of 25% of this Mac's "
-                f"RAM, with a minimum parent-model score of {speed_limits['minimum_score']}. "
+                f"Selected by the cached llmbench {index_name} score within a weight budget of "
+                f"{_speed_budget_label(host)}, with a minimum parent-model score of "
+                f"{speed_limits['minimum_score']}. "
                 "Exact export weights determine the budget; quantized answer quality and response speed "
                 "have not been measured by this ranking. Stark's installed RAM, GPU and disk checks also pass."
             )
         elif speed_limits["applied"]:
             reason = (
-                "Selected within a weight budget of 25% of this Mac's RAM using the admitted resource ranking. "
-                "No llmbench summary score applies to this task. Actual response speed has not been measured."
+                f"Selected within a weight budget of {_speed_budget_label(host)} using the admitted resource "
+                "ranking. No llmbench summary score applies to this task. Actual response speed has not "
+                "been measured."
             )
         ids = list(installed.get(recipe.id, ()))
         license_name = (
@@ -1085,13 +1120,15 @@ def recommendation_report(
     if items and speed_limits["applied"] and leaderboard_used:
         index_name = "coding" if guide_task == "coding" else "non-coding"
         message += (
-            f" Speed selects the highest cached llmbench {index_name} score within a RAM-scaled weight budget and "
-            "parent-model score floor. Quantized quality and Stark speed remain unmeasured by this ranking."
+            f" Speed selects the highest cached llmbench {index_name} score within the weight budget of "
+            f"{_speed_budget_label(host)} and parent-model score floor. Quantized quality and Stark speed "
+            "remain unmeasured by this ranking."
         )
     elif items and speed_limits["applied"]:
         message += (
-            " Speed uses the admitted resource ranking within a RAM-scaled weight budget; no llmbench coding "
-            "or non-coding score applies to this task."
+            f" Speed uses the admitted resource ranking within the weight budget of {_speed_budget_label(host)}; "
+            "no cached llmbench summary score fits that budget for this task. Actual response speed has not "
+            "been measured."
         )
     elif items and leaderboard_used:
         index_name = "coding" if guide_task == "coding" else "non-coding"
@@ -1126,8 +1163,9 @@ def recommendation_report(
             )
         if speed_limits["applied"]:
             message = (
-                "No supported model meets Speed's llmbench summary-score floor and 25%-of-RAM weight budget "
-                "within this Mac's current resources. Choose Quality or browse models in Advanced."
+                "No supported model meets Speed's llmbench summary-score floor and weight budget of "
+                f"{_speed_budget_label(host)} within this Mac's current resources. "
+                "Choose Quality or browse models in Advanced."
             )
     return {
         "schema_version": 1,

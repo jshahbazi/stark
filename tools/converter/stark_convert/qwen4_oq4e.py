@@ -103,7 +103,9 @@ class Pack:
     shards: dict[str, str]
     output_config_sha256: str
     output_shards: dict[str, dict]
-    weight_bytes: int = 35_215_477_491
+    # Prepared output size: the sum of output_shards. The installed artifact's
+    # safetensors total must match this for guided setup to reuse it.
+    weight_bytes: int = 35_346_675_304
 
     def download_source(self) -> dict:
         return {

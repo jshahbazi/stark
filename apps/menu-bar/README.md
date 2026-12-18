@@ -6,15 +6,15 @@ Unknown failures retain a generic message. These categories travel over the
 private installation progress pipe; exception text and file paths are not
 displayed or logged. Cancelling an installation discards its pending failure.
 
-A native macOS menu bar application for installing, running and chatting with converted models. Stark starts in the menu bar without restoring windows. Reopening the app shows its main menu when no window is visible; **Connections** and **Open Playground** open only through their named controls. Click the cat icon and **Manage Models** to run or stop a saved model. **Open Playground** opens a window with a **Chat** mode and a **Decision** mode. The Advanced menu and Playground show request metrics for the selected model and mode.
+A native macOS menu bar application for installing, running and chatting with converted models. Stark starts in the menu bar without restoring windows. Reopening the app shows its main menu when no window is visible; **Connections** and **Open Playground** open only through their named controls. The menu is the product home: a running-model card with memory and a one-line metrics readout, **Manage models**, **Open Playground**, **Connect a harness** and the connected harness list. Click the cat icon and **Manage models** to run or stop a saved model. **Open Playground** opens a window with a **Chat** mode and a **Decision** mode. The Playground shows request metrics for the selected model and mode.
 
-When connected apps use more than one generation slot, the metrics switch to a table with one row per active slot. The summary shows the active slot count and total decode tokens per second. Total decode counts tokens reported after each request’s first token over the same five-second window, including recent work from slots that finished within that window. The columns show input and output rates, time to first token, prompt tokens including any reused tokens, and elapsed time with an estimate when available. The regular readout returns when one or zero slots are active.
+In the Playground, when connected apps use more than one generation slot, the metrics switch to a table with one row per active slot. The summary shows the active slot count and total decode tokens per second. Total decode counts tokens reported after each request’s first token over the same five-second window, including recent work from slots that finished within that window. The columns show input and output rates, time to first token, prompt tokens including any reused tokens, and elapsed time with an estimate when available. The regular readout returns when one or zero slots are active.
 
 The status dot is red when idle or in error, orange during work, and green when ready.
 
 The main menu and playground model headings show the readable model name. Hover over the running model name for its quantization and file size.
 
-The menu offers **Guided setup** in Beginner mode or **Manage Models** in Advanced mode, plus a **Start model** action when a model can be started and a **Stop model** action while one is starting or running. Beginner setup can be reopened from the menu; **Adjust Setup** returns to its choices so you can revisit earlier steps. Guide steps explain their prerequisites, and returning to a parent window preserves the guide for later.
+The menu offers **Manage models** as its primary action, with **Open Playground** and **Connect a harness** beside it. The model card carries **Start model** when a model can be started and **Stop model** while one is starting or running, plus **Change…** to open Models. The harness list shows only apps that are already set up, and **Manage** opens Connections. There is no Beginner/Advanced control in the menu; those tabs live inside the Models and Connections windows.
 
 Starting a saved model selects **Chat**, including after a previous model used
 **Decision**. Native Decider artifacts select **Decision** and disable Chat.
@@ -24,7 +24,7 @@ resumes a stopped model's previous compatible mode.
 
 Guided setup opens at 700 × 800 points, capped to the available screen, so the work choices and **Continue** action fit together on larger displays. The preference step uses the same footer for **Find a model**. Each action stays in a fixed footer at the bottom right when the window is shortened. When choosing another model, **Keep current model** remains in the same footer.
 
-The main menu and playground show **GPU memory** as a percentage and compact usage bar beside the status in both modes. Green indicates usage below 75% of Metal's recommended memory budget, orange starts at 75%, and red starts at 90%. Whole percentages round down so the label agrees with the color thresholds. Hover for the allocated bytes and budget. It refreshes about once a second, including during model loading and requests. Apple silicon uses shared memory; the percentage measures the model worker's Metal resource allocation against the device's recommended working-set size, excluding CPU-only allocations and other applications. This budget is a performance guideline. The bar fills at 100%; percentages above the budget remain visible. If the budget is unavailable, the readout shows allocated bytes with an empty neutral bar. A dash means no measurement is available. Stop clears the readout.
+The main menu shows **Memory** as a compact usage bar with allocated and total bytes on the model card, and the Playground shows **GPU memory** as a percentage beside the status. Green indicates usage below 75% of Metal's recommended memory budget, orange starts at 75%, and red starts at 90%. Whole percentages round down so the label agrees with the color thresholds. Hover for the allocated bytes and budget. It refreshes about once a second, including during model loading and requests. Apple silicon uses shared memory; the percentage measures the model worker's Metal resource allocation against the device's recommended working-set size, excluding CPU-only allocations and other applications. This budget is a performance guideline. The bar fills at 100%; percentages above the budget remain visible. If the budget is unavailable, the readout shows allocated bytes with an empty neutral bar. A dash means no measurement is available. Stop clears the readout.
 
 ## Native decisions and images
 
@@ -126,6 +126,15 @@ resolved symlink directories are included in its isolated PATH so installed
 companion tools such as `fd` are available.
 After replacing Pi or Node choose **Check Installation**; it rediscovers their
 paths. A missing saved executable requires fresh setup instead of a stale launch.
+
+Choose **Disconnect** in the Pi row or under **Pi options** to remove the saved
+Stark profile and clear its pointer. Because the bundled Pi client has no
+teardown action, Stark also reverses only the default-configuration fields
+recorded by its own receipt: the `stark-local` provider, its extension entry and
+the matching default provider/model. Other providers, settings, credentials and
+recovery backups are left untouched. If Pi changed the `stark-local` provider
+after setup, disconnect stops and keeps the profile so Pi keeps working until
+the change is reviewed. Quit Pi sessions before disconnecting.
 
 Focused checks: `scripts/test_pi_connection.py`, `scripts/test_pi_client_resources.py`
 and `scripts/test_menubar_windows.py`, plus the integration repository's tests.
@@ -447,7 +456,7 @@ If the model reaches an output or context limit before producing any answer text
 
 **Last request** appears for JevK5 in both modes and for any model running in **Decision** mode. It shows the response time and total input tokens for the latest completed request from the Playground or a connected application. The third value is the number of questions scored, or the output token count when JevK5 generates a reply. Response time measures elapsed time in Stark through the model result, including input preparation and any API queue wait. Each separately scored question contributes its input tokens to the total. Editing the next question keeps the previous measurement visible. Starting a new model session clears it.
 
-For other models in **Chat** mode, the readout below **Manage Models** and at the top of the Playground shows input and output throughput, the first-token time, the prompt token count and the generation time. While a request runs, from the playground or a connected application such as OpenWork, the box shows that request; afterwards it keeps the last request's values. Input throughput is a first-token wall-clock proxy that includes native setup; output throughput counts sampling after the first token, and short replies may not produce an output rate. When the worker reports a reused prompt prefix, the prompt line also shows how many tokens were reused rather than processed again. A dash means no measurement is available. Every row stays in place, so the menu keeps its size as requests start and finish. See the [timing contract](../../docs/GENERATION.md#generate).
+For other models in **Chat** mode, the model card in the menu shows a one-line readout of input and output throughput and elapsed time against the estimate, such as `840 tok/s in · 42 tok/s out · 1.2 s of 12 s`, and the Playground shows the full metrics box. While a request runs, from the playground or a connected application such as OpenWork, the readout shows that request; afterwards it keeps the last request's values, and it reads **Stopped** when no model is loaded. Input throughput is a first-token wall-clock proxy that includes native setup; output throughput counts sampling after the first token, and short replies may not produce an output rate. A dash means no measurement is available. See the [timing contract](../../docs/GENERATION.md#generate).
 
 While a request runs, the time row shows elapsed time against an estimated total, such as `1.3 s of ~8.7 s`, with a progress bar. The estimate is the middle of a range that updates from live token timings and recent successful requests for the same model session and options. A new session first learns its speed and shows elapsed time alone, as does a request that runs past its estimate. Response length and system load can change the estimate. These timings start when the worker begins generation; loading, queueing and prompt preparation are separate. Live values contain counts and timings only, never request or response content. Estimates and calibration counts stay in memory, and replies still appear when generation finishes.
 
@@ -467,15 +476,18 @@ use their own messages and the controls documented in the [local API](../../docs
 
 ## Beginner and Advanced setup
 
-The interface picker offers **Beginner** and **Advanced**. On first launch,
-Stark waits for model inventory before choosing a default: an empty library
-opens Beginner, while a library with installed models opens Advanced. The
-choice is saved separately from the **Chat** or **Decision** playground mode.
-Changing this picker in the main menu updates the menu without opening a window.
-Use **Guided setup** or **Manage Models** to open the selected interface.
-The Playground omits the Beginner/Advanced picker; use the main menu to change interfaces.
-Advanced retains the existing Manage Models, Model Catalog, Add from Source,
-Playground, Connections and chat controls.
+The **Beginner** and **Advanced** tabs live inside the Models and Connections
+windows. The menu and Playground have no interface picker. Each window opens
+in Beginner: Models offers starting model recommendations plus the installed
+models, and **Guided setup** there opens the step-by-step flow described below.
+Advanced keeps the existing manager, laid out like the mockup as a model list
+with search, capability filters and the running/installed rows beside an
+inspector for the selected model's details, actions and memory estimate.
+Connections opens in Beginner, which assumes no prior knowledge and combines
+the app list and details in one pane, with OpenWork recommended first.
+Advanced presents the same apps as a selectable list beside an inspector that
+holds the chosen harness's settings, including endpoints, credentials and the
+port controls.
 
 Beginner’s **Guided Steps** flow offers **General Work** or **Coding**, then
 **Speed** or **Quality**, with Quality selected by default.
@@ -497,17 +509,20 @@ GPU working-set usage and the GPU memory budget do not gate or rank offers. Curr
 available memory can add a reminder to free memory before starting; changes
 in current memory do not alter the model ranking. That reminder uses the
 artifact's startup working set when it differs from total mapped memory.
-No recommendation click requests the leaderboard. Speed selects the
-highest cached score for that task above its reference floor within an
-export-weight budget of 25% of physical RAM, after the normal resource checks.
-A missing qualifying option offers **Choose Quality**. Scores describe parent
-models; quantized
+No recommendation click requests the leaderboard. Speed prefers the
+highest cached score for that task above its reference floor within this Mac's
+Metal working-set budget (a physical-memory share when no GPU budget is
+reported), after the normal resource checks.
+When no scored model fits that budget, Speed keeps the budget and uses the
+resource ranking instead, so a Mac with usable models is never told that
+nothing is supported. Scores describe parent models; quantized
 quality and actual response speed are not measured by this ranking. See the [recommendation policy and monthly refresh
 policy](../../docs/MODEL_RECOMMENDATIONS.md).
 
-The guide checks a bounded window of candidates in each supported catalog
-family using metadata only. Every candidate retains its exact source revision
-and quantization. A new catalog choice needs a complete memory plan for its
+The guide considers Stark's recorded starter recipes and installed models; it
+does not scan the model catalog or run any benchmark. The check reads this Mac's
+hardware, then ranks those candidates locally. Every candidate retains its exact source revision
+and quantization. A choice needs a complete memory plan for its
 attention or recurrent layout, at least 32,768 tokens of published context, a usable chat template and a
 supported tool parser for OpenWork. These are separate capabilities: conversion
 handles recognized architecture/configuration and weight layouts; chat requires
@@ -528,7 +543,7 @@ support; it does not inherit another model's native qualification.
 
 Installed dense text artifacts with supported attention geometry and the pinned
 Lily q4-xl Qwen3.8 Flash Next artifact also have local planners. They enter the
-comparison even when online discovery fails or misses their source revision.
+comparison using their installed source revision.
 
 Dense memory plans include weights, both full-context BF16 KV buffers, attention
 score scratch and a workspace allowance. DeltaNet also includes F32 recurrent,
@@ -598,14 +613,13 @@ Changing the task or priority invalidates the previous recommendation. A retry
 updates the visible priority, and keeping the current model restores the
 previous selection.
 
-Discovery runs separately from generation, with three concurrent family lookups
-and a 65-second overall process limit. Successful nonempty catalog scans are
-cached only in memory for ten minutes; partial and failed family lookups retry
-on the next check. A failed source lookup preserves successful candidates while
-marking the search incomplete.
+The hardware check is local and answers immediately: it reads the Metal device,
+its working-set budget, physical and available memory, CPU count and free space,
+then ranks the recorded starter recipes and installed models. It starts no
+network lookup or background process.
 Resource checks are fresh on every recommendation,
-installation and start. A failed search compares locally planned installed
-models and recorded starter recipes that still meet the hardware checks.
+installation and start. The same local candidates are compared when a model
+cannot be installed or started.
 Identical installed artifacts share one offer;
 choosing another model excludes every registered copy of the current artifact.
 
@@ -682,13 +696,13 @@ ready, and the previous model remains installed.
 
 ## Connect another application
 
-Select **Connections** in the menu or Playground window. Use **Start Chat Model** if your selected chat model is stopped. **Apps** shows the status and next action for OpenWork, OpenCode Desktop, OpenWorker, and Pi. The first **Connect** gets the desktop app ready to use with Stark. OpenWork opens a task in its current workspace, OpenCode selects Stark for new chats, and OpenWorker opens its Stark profile. If an app needs to reopen, Stark offers a button to do that when you’re ready. Choose **Set Up and Open Pi** to set up Pi and launch it in Terminal or iTerm. Choose **Reconnect** to refresh a saved setup. **Disconnect** is under **Manage** for the desktop apps.
+Select **Connections** in the menu or Playground window. Use **Start Chat Model** if your selected chat model is stopped. **Apps** shows the status and next action for OpenWork, OpenCode Desktop, OpenWorker, and Pi. The first **Connect** gets the desktop app ready to use with Stark. OpenWork opens a task in its current workspace, OpenCode selects Stark for new chats, and OpenWorker opens its Stark profile. If an app needs to reopen, Stark offers a button to do that when you’re ready. Choose **Set Up and Open Pi** to set up Pi and launch it in Terminal or iTerm. Choose **Reconnect** to refresh a saved setup. **Disconnect** is under **Manage** for the desktop apps and is offered directly for Pi.
 
 For other applications, select **Connect your own app**, choose an OpenAI-compatible provider in the client and copy the **Base URL**, **API key** and **Model ID** individually. **Advanced settings** contains the saved listening port, API retry and key-regeneration controls, **Copy All as JSON**, **Copy curl Example** and API capability details. Model IDs use the Hugging Face repository ID (`owner/model`) for Hugging Face installs and the model name for local installs. Existing installations expose these names automatically.
 
 The model picker under **Connect your own app** lists installed chat-capable models by readable name and marks the loaded entry. Decision-only models are excluded. It defaults to the loaded model when eligible each time Connections opens and follows changes to the loaded model while open. You can choose another model ID to inspect and include in the JSON. It does not switch the running model or the model published to managed apps. Use **Run** in Stark to serve that model; chat-capable models remain available to apps in either Playground mode. The JSON includes the selected model, the running model, whether they match, running-model limits, endpoints, supported capabilities and usage notes. It includes the API key even when the key is hidden in the window. Treat that JSON as a credential; paste it only into trusted client settings. **Copy curl Example** copies a streaming request that prompts for the key with terminal echo disabled and passes it to curl over standard input. The example contains no key and is also included in the JSON when a model is running.
 
-The menu bar panel and Playground also have a **Reconnect** button. With one configured app, it reconnects that app immediately. With several, the menu lists the configured apps from **OpenWork**, **OpenCode**, **OpenWorker** and **Pi**. If OpenWork is missing, choose **Connections → Apps → OpenWork → Connect** to restore its entry. Quit and reopen OpenWork if Stark asks you to refresh its settings.
+Each app row in Connections has its own **Reconnect** action. If OpenWork is missing, choose **Connections → Apps → OpenWork → Connect** to restore its entry. Quit and reopen OpenWork if Stark asks you to refresh its settings.
 
 If OpenCode is already configured and Stark is idle with a chat model selected, **Reconnect** starts that model after restoring the connection. In OpenCode Desktop, press **Command–apostrophe** to open the model picker and search for **Stark**. Choosing Pi updates its setup for the running model, including its terminal default.
 
@@ -735,6 +749,10 @@ The key is for native applications on this Mac; browser-origin requests are reje
 The API offers authenticated health, capability and model listing endpoints. With a chat model loaded, `POST /v1/chat/completions` supports streaming, sampling controls and up to four stop strings. With a native Decider model loaded, `POST /v1/decisions` and its `/v1/systemone` alias accept buffered decision requests with up to 32 questions, up to 255 options per question and one optional inline PNG/JPEG image. Decision requests use the checkpoint's saved temperature. The model listing marks a loaded Decider with `capabilities.decisions: true` and `max_output_tokens: 0`. Managed OpenWork and OpenCode Desktop capabilities remain restricted to chat routes; decision calls use the API master key. Chat models accepting images require passing image evidence, and the status document reports `image_verification`. Omitting a chat output limit uses the remaining finite context after tokenization, stopping on EOS or another termination condition. Explicit limits are honored; there is no separate 4,096-token ceiling or 512-token default. Context follows a declared finite model maximum, reported as `context_length` in `/v1/models`. Models without a declared finite maximum report `null` and `context_capacity_known: false`; automatic output uses a finite allowance selected from the loaded model’s state requirements and current memory headroom.
 
 The shared resource budget automatically selects logical content admission from available RAM at startup with a 16 MiB floor and no fixed content ceiling. Encoded text JSON permits six times the content budget plus 2 MiB for framing. Image requests have 6 MiB of additional encoded-body allowance; compressed images remain limited to 4 MiB. Tool results use the aggregate content budget without a separate 256 KiB result cap. Normal app use requires no budget configuration. A developer can override the process-start budget with `STARK_REQUEST_BUDGET_MIB` for controlled runtime testing; the [budget contract](../../docs/WORKER_PROTOCOLS.md#resource-budget) describes that override and the framing, pending-body and sandbox allocation limits. Available memory, deadlines, sandbox protections and actual model context still apply; byte admission does not guarantee every encoding of a full token window or qualify full-window execution. Chat and Decision requests share a FIFO with room for up to eight new waiters and a 600-second queue deadline. Text requests blocked by another call’s inference-memory reservation return to that queue and retry after a call finishes. Cancelling an active Decision request closes the native worker; run it again to continue. Routes, parameters, error codes and limits are in the [local API contract](../../docs/LOCAL_API.md).
+
+## Settings
+
+Open **Settings** from the gear in the menu footer. **Appearance** follows the system by default and can force Light or Dark. **Open at login** registers or removes Stark as a login item. **Updates** shows the installed version and the same check and upgrade action as the menu. **Storage** lists each model library folder with a **Reveal** button. **Privacy** clears Playground output from memory and restates that request content is not logged and no analytics are collected.
 
 ## Where the app keeps state
 

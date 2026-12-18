@@ -1465,7 +1465,7 @@ def test_qwen4_catalog_pins_both_vision_and_mtp_packs(monkeypatch):
     assert family_definition(QWEN4_FAMILY_ID)["conversion"]["source_formats"] == ["oQ4e MLX affine 4/6/8-bit"]
     for item, choice in ((base, CHOICE), (swift, SWIFT_CHOICE)):
         assert item["downloadable"] and item["size_label"] == "35B"
-        assert item["weight_bytes"] == 35_215_477_491
+        assert item["weight_bytes"] == 35_346_675_304
         assert item["quantization"] == "oQ4e MLX affine 4/6/8-bit"
         assert item["artifact_modes"] == ["vision-language"]
         assert item["default_artifact_mode"] == "vision-language"

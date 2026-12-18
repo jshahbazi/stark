@@ -238,7 +238,7 @@ func exerciseModelSearchSubmit() -> Bool {
     let probe = ModelSearchSubmitProbe()
     let view = ModelsView(engine: engine, navigation: navigation, onDone: { probe.doneCount += 1 }, onRun: { _ in })
     let host = NSHostingView(rootView: view)
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 580),
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 610),
                           styleMask: [.titled], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.contentView = host
@@ -289,7 +289,7 @@ func exerciseCatalogFamilyLayout() -> Bool {
         guard engine.catalog?.items.count == 3 else { return false }
         let content = ModelsView.catalogWindowFixture(engine: engine, navigation: navigation, selection: selection)
         let host = NSHostingView(rootView: content)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 580),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 610),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
@@ -299,8 +299,8 @@ func exerciseCatalogFamilyLayout() -> Bool {
         host.layoutSubtreeIfNeeded()
         let probe = content.windowFixtureBoundsProbe
         let bounds = probe.convert(probe.bounds, to: host)
-        guard bounds.width > 0, bounds.minX >= 23, bounds.maxX <= 617,
-              bounds.minY >= 23, bounds.maxY <= 557 else { return false }
+        guard bounds.width > 0, bounds.minX >= 23, bounds.maxX <= 797,
+              bounds.minY >= 23, bounds.maxY <= 587 else { return false }
     }
     return true
 }
@@ -468,7 +468,7 @@ func exerciseQwen4QuantizationLayout() -> Bool {
     navigation.tab = .installed
     return fits(MenuView(engine: engine, updater: updater, manage: {}, console: {}, connection: {}), width: 350, height: 420) &&
         fits(PlaygroundView(engine: engine, connection: {}, manage: {}), width: 500, height: 720) &&
-        fits(ModelsView(engine: engine, navigation: navigation, onDone: {}, onRun: { _ in }), width: 640, height: 580)
+        fits(ModelsView(engine: engine, navigation: navigation, onDone: {}, onRun: { _ in }), width: 820, height: 610)
 }
 
 extension EngineController {
@@ -698,8 +698,8 @@ extension AppDelegate {
                 guard !window.isVisible, !window.isRestorable,
                       !window.styleMask.contains(.resizable),
                       fitting.width.isFinite, fitting.height.isFinite,
-                      abs(fitting.width - 570) < 1, abs(fitting.height - 680) < 1,
-                      abs(size.width - 570) < 1, abs(size.height - 680) < 1 else { return false }
+                      abs(fitting.width - 720) < 1, abs(fitting.height - 580) < 1,
+                      abs(size.width - 720) < 1, abs(size.height - 580) < 1 else { return false }
                 window.close()
             }
             // Inspecting a different saved model must not change the running model.
@@ -712,8 +712,8 @@ extension AppDelegate {
                       engine.loadedID == (mode == nil ? "" : "window-fixture") else { return false }
                 let window = delegate.window(title: "Stark — Connections", view: inspected, resizable: false)
                 window.contentView?.layoutSubtreeIfNeeded()
-                guard !window.isVisible, window.contentView?.fittingSize.width == 570,
-                      window.contentView?.fittingSize.height == 680 else { return false }
+                guard !window.isVisible, window.contentView?.fittingSize.width == 720,
+                      window.contentView?.fittingSize.height == 580 else { return false }
                 window.close()
             }
         }
@@ -970,13 +970,13 @@ class WindowLifecycleTests(unittest.TestCase):
         # Preserve the selected family in this disposable copy and measure the
         # inner stack, whose minimum width originally pushed controls offscreen.
         family_reset = ".onAppear { selectedFamily = nil; catalogQuantization = .all }"
-        models_frame = "}.padding(24).frame(width: 640, height: 580)"
+        models_frame = "}.padding(24).frame(width: 820, height: 610)"
         models_declaration = "struct ModelsView: View {"
         if any(source.count(boundary) != 1 for boundary in [family_reset, models_frame, models_declaration]):
             raise RuntimeError("catalog_fixture_source_boundary_invalid")
         source = source.replace(family_reset, ".onAppear { }").replace(
             models_declaration, models_declaration + "\n    let windowFixtureBoundsProbe = NSView()"
-        ).replace(models_frame, "}.background(CatalogPickerBoundsProbe(view: windowFixtureBoundsProbe)).padding(24).frame(width: 640, height: 580)")
+        ).replace(models_frame, "}.background(CatalogPickerBoundsProbe(view: windowFixtureBoundsProbe)).padding(24).frame(width: 820, height: 610)")
         quantization_caption = "Text(name).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)"
         if source.count(quantization_caption) != 1:
             raise RuntimeError("quantization_caption_fixture_source_boundary_invalid")

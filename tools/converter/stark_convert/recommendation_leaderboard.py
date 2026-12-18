@@ -16,13 +16,19 @@ SPEED_WEIGHT_BUDGET_DIVISOR = 4
 MAX_ALTERNATIVE_SCORE_GAP = 10
 
 
-def speed_policy(task, preference, physical_bytes):
+def speed_policy(task, preference, physical_bytes, gpu_budget_bytes=None):
+    has_physical = type(physical_bytes) is int and physical_bytes > 0
+    if type(gpu_budget_bytes) is int and gpu_budget_bytes > 0:
+        budget = min(gpu_budget_bytes, physical_bytes) if has_physical else gpu_budget_bytes
+        source = "gpu_working_set"
+    else:
+        budget = physical_bytes // SPEED_WEIGHT_BUDGET_DIVISOR if has_physical else 0
+        source = "ram_share"
     return {
         "applied": preference == "speed",
         "minimum_score": SPEED_MINIMUM_SCORE.get(task),
-        "weight_budget_bytes": physical_bytes // SPEED_WEIGHT_BUDGET_DIVISOR
-        if type(physical_bytes) is int and physical_bytes > 0
-        else 0,
+        "weight_budget_bytes": budget,
+        "budget_source": source,
         "evidence_kind": "llmbench_summary_score",
     }
 

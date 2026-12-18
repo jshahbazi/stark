@@ -1221,21 +1221,18 @@ struct TopModelRanking: Identifiable {
     }
 
     static let entries: [Self] = [
-        .init(id: "qwen4_exp", name: "Qwen3.8 Flash Next", index: 100.0, modelCount: 1, benchmarkCount: 5),
-        .init(id: "glm5_next", name: "GLM-5.3 Flash", index: 97.3, modelCount: 1, benchmarkCount: 8),
-        .init(id: "qwen3_5", name: "Qwen3.5 / 3.8 dense", index: 61.1, modelCount: 6, benchmarkCount: 18,
+        .init(id: "qwen4_moe", name: "Qwen4", index: 100.9, modelCount: 1, benchmarkCount: 4),
+        .init(id: "qwen4_exp", name: "Qwen3.8 Flash Next", index: 100.0, modelCount: 4, benchmarkCount: 4),
+        .init(id: "qwen3_5_moe", name: "Qwen3.5 MoE", index: 77.6, modelCount: 1, benchmarkCount: 5),
+        .init(id: "inkling2_loop", name: "Inkling 2 Mini", index: 77.3, modelCount: 1, benchmarkCount: 6),
+        .init(id: "qwen3_5", name: "Qwen3.5 / 3.8 dense", index: 42.1, modelCount: 5, benchmarkCount: 10,
               searchChoices: [
                   .init(title: "Qwen3.5 dense", query: "Qwen3.5"),
                   .init(title: "Qwen3.6 dense", query: "Qwen3.6-27B"),
                   .init(title: "Qwen3.8 dense", query: "Qwen3.8-27B"),
               ]),
-        .init(id: "qwen3", name: "Qwen3 dense", index: 48.3, modelCount: 3, benchmarkCount: 6),
-        .init(id: "qwen2", name: "Qwen2 dense", index: 41.0, modelCount: 6, benchmarkCount: 17),
-        .init(id: "phi3", name: "Phi-3 dense", index: 34.9, modelCount: 1, benchmarkCount: 4),
-        .init(id: "gemma3_text", name: "Gemma 3 text", index: 25.2, modelCount: 3, benchmarkCount: 9),
-        .init(id: "mistral", name: "Mistral dense", index: 18.3, modelCount: 3, benchmarkCount: 5),
-        .init(id: "llama", name: "Llama dense", index: 13.3, modelCount: 3, benchmarkCount: 13),
-        .init(id: "gemma2", name: "Gemma 2 dense", index: 1.3, modelCount: 1, benchmarkCount: 3),
+        .init(id: "granite", name: "Granite", index: 30.4, modelCount: 3, benchmarkCount: 5),
+        .init(id: "gemma4_text", name: "Gemma 4", index: 27.1, modelCount: 4, benchmarkCount: 8),
     ]
 
     var rank: Int { (Self.entries.firstIndex(where: { $0.id == id }) ?? 0) + 1 }
@@ -2014,6 +2011,14 @@ final class EngineController: ObservableObject {
         }
         guard let bytes = gpuMemoryBytes else { return "GPU memory —" }
         return "GPU memory " + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .memory)
+    }
+    // Compact "58 GB / 96 GB" for the menu-bar model card.
+    var gpuMemoryCompactText: String {
+        guard let bytes = gpuMemoryBytes else { return "—" }
+        let used = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .memory)
+        guard let budget = gpuMemoryBudgetBytes, budget > 0 else { return used }
+        let total = ByteCountFormatter.string(fromByteCount: Int64(clamping: budget), countStyle: .memory)
+        return used + " / " + total
     }
     var gpuMemoryHelp: String {
         guard let bytes = gpuMemoryBytes else { return "GPU memory measurement unavailable." }
@@ -3682,55 +3687,243 @@ struct RunningModelLabel: View {
 struct MenuView: View {
     @ObservedObject var engine: EngineController
     @ObservedObject var updater: AppUpdateController
-    @ObservedObject var interface = StarkInterfacePreferences()
     let manage: () -> Void
     let console: () -> Void
     let connection: () -> Void
     var metricsLayoutChanged: () -> Void = {}
-    private var metricsSlotRows: Int {
-        interface.mode == .advanced && engine.usesGenerationSlotTable ? engine.activeGenerationSlots.count : 0
+    var settings: () -> Void = {}
+
+    private var statusLabel: String {
+        if engine.busy { return "Working" }
+        if !engine.loadedID.isEmpty { return engine.state == "generating" ? "Generating" : "Running" }
+        return "Idle"
     }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 10) {
-                if let art = Bundle.main.url(forResource: "Stark", withExtension: "jpg"), let image = NSImage(contentsOf: art) {
-                    Image(nsImage: image).resizable().scaledToFill().frame(width: 38, height: 38).clipShape(RoundedRectangle(cornerRadius: 8))
+    private var statusColor: Color {
+        if engine.busy { return .orange }
+        return engine.loadedID.isEmpty ? .secondary : .green
+    }
+    private var modelName: String { engine.headerModel?.displayName ?? engine.activeName }
+    private var modelLoaded: Bool { !engine.loadedID.isEmpty || engine.busy }
+    private var startStopTitle: String { modelLoaded ? "Stop model" : "Start model" }
+
+    @ViewBuilder private var metricsRow: some View {
+        TimelineView(.animation(minimumInterval: 0.5, paused: !engine.readoutIsLive)) { timeline in
+            let time = engine.readoutTime(at: timeline.date)?.detail
+                .replacingOccurrences(of: " of ~", with: " of ")
+            let parts = [
+                engine.readoutInputSpeed.map { Self.rate($0) + " tok/s in" },
+                engine.readoutOutputSpeed.map { Self.rate($0) + " tok/s out" },
+                time
+            ].compactMap { $0 }
+            Text(parts.isEmpty
+                 ? (engine.state == "loading" ? "Starting…" : (modelLoaded ? "Ready" : "Stopped"))
+                 : parts.joined(separator: " · "))
+                .font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityLabel("Model speed and time")
+        }
+    }
+
+    private static func rate(_ value: Double) -> String {
+        value.formatted(.number.precision(.fractionLength(0)))
+    }
+
+    private var modelCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button(action: manage) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(modelName).font(.system(size: 12.5, weight: .semibold))
+                        .lineLimit(1).truncationMode(.middle)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if let display = engine.headerModel?.display,
+                           let quantization = display.quantizationName ?? display.quantization {
+                            ModelQuantizationCaption(name: quantization)
+                        }
+                        Spacer(minLength: 0)
+                        if let bytes = engine.headerModel?.display?.weightBytes {
+                            Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                    HStack(spacing: 7) {
+                        Text("Memory").font(.system(size: 10)).foregroundStyle(.secondary)
+                        GeometryReader { proxy in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(.quaternary)
+                                if let fraction = engine.gpuMemoryFraction {
+                                    Capsule().fill(engine.gpuMemoryColor)
+                                        .frame(width: proxy.size.width * min(max(fraction, 0), 1))
+                                }
+                            }.frame(maxHeight: .infinity)
+                        }.frame(height: 4)
+                        Text(engine.gpuMemoryCompactText).font(.system(size: 10))
+                            .monospacedDigit().foregroundStyle(.secondary)
+                    }.padding(.top, 7).help(engine.gpuMemoryHelp)
+                    metricsRow.padding(.top, 4)
                 }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Stark").font(.headline)
-                    RunningModelLabel(engine: engine).font(.caption).foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Open Models")
+            Divider().padding(.top, 8)
+            HStack(spacing: 6) {
+                Button(startStopTitle) {
+                    if modelLoaded { engine.stop() } else { engine.startModel() }
                 }
-                Spacer()
-            }
-            StarkInterfacePicker(preferences: interface).frame(maxWidth: .infinity)
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                StatusLine(engine: engine)
-                if interface.mode == .advanced { GPUMemoryView(engine: engine) }
-            }
-            if let error = engine.errorMessage { Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
-            HStack(spacing: 8) {
-                Button(interface.mode == .beginner ? "Guided setup" : "Manage Models", action: manage)
+                .controlSize(.small)
+                .disabled(modelLoaded ? !engine.canStopCurrentModel : !engine.canStartModel)
+                .help(modelLoaded ? "Stop the running model" : (engine.startableModel.map {
+                    $0.isAvailable ? "Start " + $0.displayName : "This model is unavailable in this Stark build."
+                } ?? "Choose a model first"))
                 Spacer(minLength: 0)
-                Button("Start model", action: engine.startModel).disabled(!engine.canStartModel)
-                    .help(engine.startableModel.map {
-                        $0.isAvailable ? "Start " + $0.displayName : "This model is unavailable in this Stark build."
-                    } ?? "Choose a model first")
-                Button("Stop model", action: engine.stop).disabled(!engine.canStopCurrentModel)
+                Button("Change…", action: manage).controlSize(.small).buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+            }.padding(.top, 8)
+        }
+        .padding(10)
+        .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(.quaternary, lineWidth: 1))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 9) {
+                if let art = Bundle.main.url(forResource: "Stark", withExtension: "jpg"), let image = NSImage(contentsOf: art) {
+                    Image(nsImage: image).resizable().scaledToFill().frame(width: 30, height: 30)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Stark").font(.system(size: 14, weight: .semibold))
+                    Text("Local inference").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                HStack(spacing: 5) {
+                    Circle().fill(statusColor).frame(width: 6, height: 6)
+                    Text(statusLabel).font(.system(size: 10.5, weight: .semibold))
+                }
+                .foregroundStyle(statusColor)
+                .accessibilityElement(children: .combine)
+            }
+            modelCard
+            if let error = engine.errorMessage {
+                Text(error).font(.caption).foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true).lineLimit(2)
+            }
+            Button(action: manage) {
+                Label("Manage models", systemImage: "square.stack.3d.up")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            HStack(spacing: 7) {
+                Button(action: console) { Label("Open Playground", systemImage: "play.rectangle").frame(maxWidth: .infinity) }
+                Button(action: connection) { Label("Connect a harness", systemImage: "link").frame(maxWidth: .infinity) }
             }.controlSize(.small)
-            if interface.mode == .advanced { ModelMetricsView(engine: engine) }
             Divider()
-            QuickReconnectView(engine: engine,
-                               connectTitle: interface.mode == .beginner ? "Adjust Setup" : "Connect to...",
-                               changed: metricsLayoutChanged, connectToApps: connection)
-            AppUpdateView(updater: updater)
-            HStack {
-                Button(interface.mode == .beginner ? "Open chat" : "Open Playground", action: console).buttonStyle(.link)
-                Spacer()
-                Button("Quit") { NSApplication.shared.terminate(nil) }.buttonStyle(.link)
-            }.font(.caption)
-        }.padding(18).frame(width: metricsSlotRows > 0 ? 480 : 350)
-            .onChange(of: engine.showsDecisionMetrics) { metricsLayoutChanged() }
-            .onChange(of: metricsSlotRows) { metricsLayoutChanged() }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("HARNESSES").font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .tracking(0.8).foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    Button("Manage", action: connection).controlSize(.mini).buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                }.padding(.horizontal, 2)
+                HarnessListView(engine: engine, open: connection, changed: metricsLayoutChanged)
+            }
+            Divider()
+            HStack(spacing: 8) {
+                Button(action: settings) { Image(systemName: "gearshape") }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .help("Settings").accessibilityLabel("Settings")
+                Text(updater.versionLabel).font(.caption2).foregroundStyle(.secondary)
+                Button(updater.actionTitle, action: updater.performAction)
+                    .buttonStyle(.link).font(.caption2).disabled(updater.busy)
+                if updater.busy { ProgressView().controlSize(.mini) }
+                Spacer(minLength: 0)
+                Button("Quit") { NSApplication.shared.terminate(nil) }.buttonStyle(.link).font(.caption2)
+            }
+        }
+        .padding(14)
+        .frame(width: 358)
+        .onChange(of: engine.showsDecisionMetrics) { metricsLayoutChanged() }
+    }
+}
+
+struct HarnessListView: View {
+    @ObservedObject var engine: EngineController
+    @ObservedObject private var openWork: OpenWorkConnectionController
+    @ObservedObject private var openCode: OpenCodeConnectionController
+    @ObservedObject private var openWorker: OpenWorkerConnectionController
+    @ObservedObject private var pi: PiConnectionController
+    let open: () -> Void
+    var changed: () -> Void = {}
+
+    init(engine: EngineController, open: @escaping () -> Void, changed: @escaping () -> Void = {}) {
+        self.engine = engine
+        self.open = open
+        self.changed = changed
+        _openWork = ObservedObject(wrappedValue: engine.desktopConnections.openWork)
+        _openCode = ObservedObject(wrappedValue: engine.desktopConnections.openCode)
+        _openWorker = ObservedObject(wrappedValue: engine.openWorkerConnection)
+        _pi = ObservedObject(wrappedValue: engine.piConnection)
+    }
+
+    private struct Row: Identifiable {
+        let id: String
+        let name: String
+        let state: String
+        let active: Bool
+    }
+
+    private var rows: [Row] {
+        var result: [Row] = []
+        if openWork.approved {
+            result.append(Row(id: "openwork", name: "OpenWork",
+                              state: openWork.busy ? "Working…" : "Connected", active: true))
+        }
+        if openCode.approved {
+            result.append(Row(id: "opencode", name: "OpenCode Desktop",
+                              state: openCode.busy ? "Working…" : "Connected", active: true))
+        }
+        if openWorker.approved {
+            result.append(Row(id: "openworker", name: "OpenWorker",
+                              state: openWorker.busy ? "Working…" : "Connected", active: true))
+        }
+        if pi.hasSavedProfile {
+            result.append(Row(id: "pi", name: "Pi",
+                              state: pi.busy ? "Working…" : "Connected", active: true))
+        }
+        return result
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if rows.isEmpty {
+                Text("No harnesses connected yet.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).padding(.vertical, 6)
+            } else {
+                ForEach(rows) { row in
+                    Button(action: open) {
+                        HStack(spacing: 8) {
+                            Circle().fill(row.active ? Color.green : Color.secondary)
+                                .frame(width: 6, height: 6)
+                            Text(row.name).font(.system(size: 12))
+                            Spacer(minLength: 0)
+                            Text(row.state).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 5)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(row.name + ", " + row.state)
+                }
+            }
+        }
+        .onChange(of: openCode.approved) { changed() }
+        .onChange(of: openWork.approved) { changed() }
     }
 }
 
@@ -3795,6 +3988,8 @@ struct ModelsView: View {
     @ObservedObject var navigation: ModelManagementState
     let onDone: () -> Void
     let onRun: (String) -> Void
+    var guidedSetup: () -> Void = {}
+    var initialMode: StarkInterfaceMode = .advanced
     @State private var selectedFamily: ModelsInventory.Family?
     @State private var removalConfirmation: ModelRemovalConfirmation?
     @State private var universalQuery = ""
@@ -3806,7 +4001,25 @@ struct ModelsView: View {
     @State private var familiesSort = ModelBrowserPreferences.load(.families)
     @State private var catalogSort = ModelBrowserPreferences.load(.catalog)
     @State private var hideUnsupported = ModelBrowserPreferences.hidesUnsupported()
+    @State private var mode = StarkInterfaceMode.advanced
+    @State private var beginnerQuery = ""
+    @State private var beginnerFilter = "all"
+    @State private var beginnerSelection: String?
+    @State private var advancedFilter = "all"
+    @State private var inspectedModelID: String?
     @FocusState private var searchFocused: Bool
+
+    init(engine: EngineController, navigation: ModelManagementState,
+         onDone: @escaping () -> Void, onRun: @escaping (String) -> Void,
+         guidedSetup: @escaping () -> Void = {}, initialMode: StarkInterfaceMode = .advanced) {
+        _engine = ObservedObject(wrappedValue: engine)
+        _navigation = ObservedObject(wrappedValue: navigation)
+        self.onDone = onDone
+        self.onRun = onRun
+        self.guidedSetup = guidedSetup
+        self.initialMode = initialMode
+        _mode = State(initialValue: initialMode)
+    }
 
     private var inventory: ModelsInventory {
         ModelsInventory(models: engine.models, loadedID: engine.modelControlID, registry: engine.modelFamilies,
@@ -3890,14 +4103,28 @@ struct ModelsView: View {
                 if let family = selectedFamily {
                     Button { leaveFamily() } label: { Label("Back", systemImage: "chevron.left") }.buttonStyle(.link)
                     Text(family.name).font(.title2.weight(.semibold))
-                } else { Text("Manage Models").font(.title2.weight(.semibold)) }
+                } else { Text("Models").font(.title2.weight(.semibold)) }
                 Spacer(minLength: 0)
+                Picker("Mode", selection: $mode) {
+                    ForEach(StarkInterfaceMode.allCases) { Text($0.title).tag($0) }
+                }.pickerStyle(.segmented).labelsHidden().frame(width: 180)
+                    .accessibilityLabel("Beginner or Advanced models")
+                if mode == .advanced {
+                    Button { navigation.tab = .installModel } label: {
+                        Label("Add model", systemImage: "plus")
+                    }.buttonStyle(StarkButtonStyle(variant: .primary, small: true))
+                }
             }
+            if mode == .beginner {
+                beginnerBody
+            } else {
+            HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 10) {
             Picker("Models", selection: $navigation.tab) {
                 ForEach(ModelsSheetTab.allCases, id: \.self) { choice in
                     Text(choice.title(modelCount: engine.models.count)).tag(choice)
                 }
-            }.pickerStyle(.segmented).labelsHidden()
+            }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
             if navigation.tab == .installModel {
                 InstallView(engine: engine, kind: $navigation.installKind, source: $navigation.installSource,
                             visionConversion: $navigation.visionConversion)
@@ -3905,20 +4132,37 @@ struct ModelsView: View {
                 if selectedFamily != nil {
                     CatalogQuantizationPicker(choices: quantizationTabs, selection: quantizationBinding, items: catalogItems)
                 }
-                HStack(spacing: 10) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField(searchPrompt, text: queryBinding).textFieldStyle(.roundedBorder)
-                        .focused($searchFocused)
-                        .onSubmit {}
-                        .accessibilityLabel(searchPrompt)
-                    if !queryBinding.wrappedValue.isEmpty {
-                        Button { queryBinding.wrappedValue = "" } label: { Image(systemName: "xmark.circle.fill") }
-                            .buttonStyle(.plain).foregroundStyle(.secondary).help("Clear search").accessibilityLabel("Clear search")
+                GeometryReader { proxy in
+                    HStack(spacing: 10) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        TextField(searchPrompt, text: queryBinding).textFieldStyle(.roundedBorder)
+                            .focused($searchFocused)
+                            .onSubmit {}
+                            .accessibilityLabel(searchPrompt)
+                        if !queryBinding.wrappedValue.isEmpty {
+                            Button { queryBinding.wrappedValue = "" } label: { Image(systemName: "xmark.circle.fill") }
+                                .buttonStyle(.plain).foregroundStyle(.secondary).help("Clear search").accessibilityLabel("Clear search")
+                        }
+                        if !hasUniversalSearch && (navigation.tab != .topModels || selectedFamily != nil) {
+                            Picker("Sort", selection: sortBinding) {
+                                ForEach(browserScope.sorts, id: \.self) { Text($0.title).tag($0) }
+                            }.labelsHidden().frame(width: 178).accessibilityLabel("Sort models")
+                        }
                     }
-                    if !hasUniversalSearch && (navigation.tab != .topModels || selectedFamily != nil) {
-                        Picker("Sort", selection: sortBinding) {
-                            ForEach(browserScope.sorts, id: \.self) { Text($0.title).tag($0) }
-                        }.labelsHidden().frame(width: 178).accessibilityLabel("Sort models")
+                    // TextField's placeholder sets a large minimum width. Clamp
+                    // the row to the width it is given so it can never stretch
+                    // the window past its frame.
+                    .frame(width: proxy.size.width)
+                }
+                .frame(height: 24)
+                if navigation.tab == .installed {
+                    HStack(spacing: 5) {
+                        advancedFilterChip("All", value: "all")
+                        advancedFilterChip("Installed", value: "installed")
+                        advancedFilterChip("Text", value: "text")
+                        advancedFilterChip("Vision", value: "vision")
+                        advancedFilterChip("Decision", value: "decision")
+                        advancedFilterChip("Tools", value: "tools")
                     }
                 }
                 if hasUniversalSearch {
@@ -3946,20 +4190,22 @@ struct ModelsView: View {
                     else if let family = selectedFamily { catalogContent(family) }
                     else if navigation.tab == .topModels { topModelsContent(inventory.families) }
                     else if navigation.tab == .installed {
+                        let active = inventory.runningGroup.flatMap(filteredGroup)
+                        let others = inventory.otherGroups.compactMap(filteredGroup)
                         if engine.models.isEmpty { emptyState(navigation.tab) }
-                        else if inventory.groups.isEmpty { noSearchResults("No matching models") }
+                        else if active == nil && others.isEmpty { noSearchResults("No matching models") }
                         else {
                             LazyVStack(alignment: .leading, spacing: 4) {
-                                if let active = inventory.runningGroup {
+                                if let active {
                                     Text(engine.state == "loading" ? "Starting" : (engine.state == "stopping" ? "Stopping" : "Running"))
                                         .font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.bottom, 4)
                                     modelGroup(active)
-                                    if !inventory.otherGroups.isEmpty {
+                                    if !others.isEmpty {
                                         Divider().padding(.vertical, 10)
                                         Text("Other models").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.bottom, 4)
                                     }
                                 }
-                                ForEach(inventory.otherGroups) { group in modelGroup(group) }
+                                ForEach(others) { group in modelGroup(group) }
                             }
                         }
                     } else if let families = inventory.families {
@@ -4055,9 +4301,20 @@ struct ModelsView: View {
                         .keyboardShortcut(.defaultAction)
                 }
             }
-        }.padding(24).frame(width: 640, height: 580)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            Rectangle().fill(StarkTheme.hairline).frame(width: 1)
+            advancedInspector.frame(width: 300)
+            }
+            }
+        }.padding(24).frame(width: 820, height: 610).background(StarkTheme.bg)
             .onAppear { selectedFamily = nil; catalogQuantization = .all }
             .onAppear { updateUniversalSearch(universalQuery) }
+            .onAppear { if mode == .beginner { requestBeginnerRecommendations() } }
+            .onChange(of: mode) { _, value in
+                if value == .beginner { requestBeginnerRecommendations() }
+                else { leaveFamily(); updateUniversalSearch(universalQuery) }
+            }
             .onChange(of: navigation.tab) {
                 leaveFamily()
                 updateUniversalSearch(universalQuery)
@@ -4082,6 +4339,410 @@ struct ModelsView: View {
             }
     }
 
+    private static let beginnerLabels = ["Best first model", "Good alternative", "Another option"]
+
+    private func requestBeginnerRecommendations() {
+        engine.requestBeginnerModels(task: "general", preference: "speed")
+    }
+
+    private func advancedFilterChip(_ title: String, value: String) -> some View {
+        let selected = advancedFilter == value
+        return Button { advancedFilter = value } label: {
+            ZStack {
+                // Reserve the semibold width so selecting a chip never reflows the row.
+                Text(title).font(.system(size: 11, weight: .semibold)).hidden()
+                Text(title).font(.system(size: 11, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? StarkTheme.surface : StarkTheme.muted)
+            }
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(selected ? StarkTheme.ink : .clear, in: Capsule())
+            .overlay(Capsule().strokeBorder(selected ? .clear : StarkTheme.hairline, lineWidth: 1))
+        }.buttonStyle(.plain)
+    }
+
+    private func matchesAdvancedFilter(_ model: ModelsInventory.Model) -> Bool {
+        switch advancedFilter {
+        case "text": return model.artifactMode == .text
+        case "vision": return model.artifactMode == .visionLanguage
+        case "decision": return model.artifactMode == .decision
+        case "tools": return model.toolSupport == .available
+        default: return true
+        }
+    }
+
+    private func filteredGroup(_ group: ModelsInventory.Group) -> ModelsInventory.Group? {
+        let models = group.models.filter(matchesAdvancedFilter)
+        guard !models.isEmpty else { return nil }
+        return ModelsInventory.Group(id: group.id, name: group.name, family: group.family, models: models)
+    }
+
+    private var inspectedModel: ModelsInventory.Model? {
+        if let id = inspectedModelID, let model = inventory.models.first(where: { $0.id == id }) { return model }
+        if let running = inventory.models.first(where: { $0.isRunning }) { return running }
+        return inventory.models.first
+    }
+
+    @ViewBuilder private var advancedInspector: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if navigation.tab == .installModel {
+                    StarkEyebrow(text: "Add a model")
+                    Text("Install a model").font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(StarkTheme.ink).padding(.top, 3)
+                    Text("Choose a model family or paste a Hugging Face repository. Stark checks compatibility before downloading weights.")
+                        .font(.system(size: 11.8)).foregroundStyle(StarkTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true).padding(.vertical, 9)
+                    StarkKeyValue(key: "Kind", value: navigation.installKind.capitalized)
+                    StarkKeyValue(key: "Conversion", value: navigation.visionConversion ? "Text + Image" : "Text")
+                    Text("Installed models and their memory estimates appear here when you select them.")
+                        .font(.system(size: 11)).foregroundStyle(StarkTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true).padding(.top, 12)
+                } else if let family = selectedFamily {
+                    StarkEyebrow(text: "Family")
+                    Text(family.name).font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(StarkTheme.ink).padding(.top, 3)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 5) {
+                        StarkBadge(text: "Catalog")
+                        if !catalogItems.isEmpty { StarkBadge(text: "\(catalogItems.count) models") }
+                    }.padding(.top, 6)
+                    Text("Choose a size and quantization on the left. Stark checks compatibility and memory before installing.")
+                        .font(.system(size: 11.8)).foregroundStyle(StarkTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true).padding(.vertical, 9)
+                    Toggle("Hide Unsupported", isOn: $hideUnsupported).toggleStyle(.checkbox)
+                    if let catalog = engine.catalog, catalog.familyID == family.id {
+                        StarkKeyValue(key: "Status", value: catalog.status.rawValue.capitalized)
+                    }
+                } else if let model = inspectedModel {
+                    modelInspector(model)
+                } else {
+                    StarkEyebrow(text: "Model")
+                    Text("No models yet").font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(StarkTheme.ink).padding(.top, 3)
+                    Text("Install a model to see its details, memory estimate and actions here.")
+                        .font(.system(size: 11.8)).foregroundStyle(StarkTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true).padding(.top, 6)
+                }
+            }.padding(16)
+        }
+    }
+
+    private func modelInspector(_ model: ModelsInventory.Model) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            StarkEyebrow(text: model.artifactMode?.title ?? "Model")
+            Text(model.displayName).font(.system(size: 16, weight: .bold))
+                .foregroundStyle(StarkTheme.ink).padding(.top, 3)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 5) {
+                if let mode = model.artifactMode { StarkBadge(text: mode.title) }
+                if model.toolSupport == .available { StarkBadge(text: "Tools") }
+                if model.isRunning { StarkBadge(text: "Running", tone: .running) }
+                else { StarkBadge(text: "Installed") }
+            }.padding(.top, 6)
+            Text(model.sourceName).font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(StarkTheme.muted).lineLimit(1).truncationMode(.middle)
+                .padding(.vertical, 9)
+            StarkKeyValue(key: "Quantization", value: model.quantizationName ?? model.quantization ?? "Default")
+            StarkKeyValue(key: "Weight size", value: model.weightBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "Unknown")
+            StarkKeyValue(key: "Tools", value: model.toolSupport.title)
+            if let revision = model.sourceRevision { StarkKeyValue(key: "Version", value: String(revision.prefix(7))) }
+            HStack(spacing: 6) {
+                if model.isRunning {
+                    Button("Stop") { engine.stopModel(id: model.id) }
+                        .buttonStyle(StarkButtonStyle(small: true))
+                        .disabled(!engine.canStopModel(id: model.id))
+                } else {
+                    Button(model.isAvailable ? "Run" : "Unavailable") { onRun(model.id) }
+                        .buttonStyle(StarkButtonStyle(variant: .primary, small: true))
+                        .disabled(engine.busy || !model.isAvailable)
+                }
+                if let repositoryURL = model.repositoryURL {
+                    Link("Source", destination: repositoryURL).font(.system(size: 11.5))
+                }
+                removalButton(model)
+            }.padding(.top, 12)
+            VStack(alignment: .leading, spacing: 6) {
+                StarkEyebrow(text: "Memory estimate")
+                HStack {
+                    Text("Weights").font(.system(size: 11)).foregroundStyle(StarkTheme.muted)
+                    Spacer()
+                    Text(model.weightBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "Unknown")
+                        .font(.system(size: 11, design: .monospaced)).foregroundStyle(StarkTheme.ink)
+                }
+                if let bytes = model.weightBytes {
+                    let budget = Double(ProcessInfo.processInfo.physicalMemory) / 100 * 85
+                    ProgressView(value: min(1, Double(bytes) / max(budget, 1)))
+                }
+                Text("Plus KV cache for the context you use. Stark checks available memory before loading.")
+                    .font(.system(size: 10.5)).foregroundStyle(StarkTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(10)
+            .background(StarkTheme.ink.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+            .padding(.top, 12)
+        }
+    }
+
+    @ViewBuilder private var beginnerBody: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
+                    HStack(spacing: 7) {
+                        Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundStyle(StarkTheme.muted)
+                        TextField("Search installed models…", text: $beginnerQuery)
+                            .textFieldStyle(.plain).font(.system(size: 12.5))
+                    }
+                    .padding(.horizontal, 9).padding(.vertical, 5)
+                    .background(StarkTheme.raised, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(StarkTheme.hairlineStrong, lineWidth: 1))
+                    Button("Guided setup", action: guidedSetup).buttonStyle(StarkButtonStyle(small: true))
+                        .fixedSize()
+                }
+                .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 8)
+                HStack(spacing: 5) {
+                    beginnerFilterChip("All", value: "all")
+                    beginnerFilterChip("Installed", value: "installed")
+                }.padding(.horizontal, 12).padding(.bottom, 8)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if beginnerFilter == "all", beginnerQuery.isEmpty { beginnerPicks }
+                        if beginnerVisibleModels.isEmpty {
+                            Text(engine.models.isEmpty ? "No models installed yet." : "No models match this search.")
+                                .font(.system(size: 12)).foregroundStyle(StarkTheme.muted)
+                                .frame(maxWidth: .infinity).padding(.vertical, 34)
+                        } else {
+                            ForEach(beginnerVisibleModels) { model in beginnerModelRow(model) }
+                        }
+                    }
+                    .padding(.horizontal, 9).padding(.bottom, 16)
+                }
+            }
+            beginnerInspector
+        }
+    }
+
+    private var beginnerVisibleModels: [InstalledModel] {
+        let query = beginnerQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return engine.models.filter { model in
+            guard !query.isEmpty else { return true }
+            let text = [model.displayName, model.display?.quantizationName ?? "",
+                        model.display?.quantization ?? "", model.artifactMode?.rawValue ?? ""]
+                .joined(separator: " ").lowercased()
+            return text.contains(query)
+        }
+    }
+
+    private var beginnerSelectedModel: InstalledModel? {
+        if let id = beginnerSelection, let model = engine.models.first(where: { $0.id == id }) { return model }
+        return engine.models.first(where: { $0.id == engine.modelControlID }) ?? engine.models.first
+    }
+
+    private func beginnerFilterChip(_ title: String, value: String) -> some View {
+        let selected = beginnerFilter == value
+        return Button { beginnerFilter = value } label: {
+            ZStack {
+                // Reserve the semibold width so selecting a chip never reflows the row.
+                Text(title).font(.system(size: 11, weight: .semibold)).hidden()
+                Text(title).font(.system(size: 11, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? StarkTheme.surface : StarkTheme.muted)
+            }
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(selected ? StarkTheme.ink : .clear, in: Capsule())
+            .overlay(Capsule().strokeBorder(selected ? .clear : StarkTheme.hairline, lineWidth: 1))
+        }.buttonStyle(.plain)
+    }
+
+    @ViewBuilder private var beginnerPicks: some View {
+        if let report = engine.beginnerReport, !report.items.isEmpty {
+            Text("Recommended").font(StarkTheme.mono).tracking(0.8)
+                .foregroundStyle(StarkTheme.muted).padding(.horizontal, 2).padding(.bottom, 4)
+            ForEach(Array(report.items.prefix(3).enumerated()), id: \.element.id) { index, item in
+                beginnerRecommendationCard(item, label: Self.beginnerLabels[min(index, 2)], report: report)
+            }
+            HStack(spacing: 8) {
+                Text("All models").font(StarkTheme.mono).tracking(0.8).foregroundStyle(StarkTheme.muted)
+                Rectangle().fill(StarkTheme.hairline).frame(height: 1)
+            }.padding(.top, 8).padding(.bottom, 4)
+        } else if engine.beginnerChoicesLoading {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Checking models for this Mac…").font(.system(size: 11)).foregroundStyle(StarkTheme.muted)
+            }.padding(10)
+        } else if let error = engine.beginnerChoicesError {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(error).font(.system(size: 11)).foregroundStyle(StarkTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Try again") { requestBeginnerRecommendations() }
+                    .buttonStyle(StarkButtonStyle(small: true))
+            }.padding(10)
+        }
+    }
+
+    private func beginnerModelRow(_ model: InstalledModel) -> some View {
+        let selected = beginnerSelectedModel?.id == model.id
+        let running = model.id == engine.modelControlID
+        return Button { beginnerSelection = model.id } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "shippingbox").font(.system(size: 14))
+                    .foregroundStyle(selected ? StarkTheme.accentStrong : StarkTheme.muted)
+                    .frame(width: 30, height: 30)
+                    .background(selected ? StarkTheme.accentSoft : StarkTheme.ink.opacity(0.07),
+                                in: RoundedRectangle(cornerRadius: 8))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(model.displayName).font(.system(size: 12.6, weight: .semibold))
+                        .foregroundStyle(StarkTheme.ink).lineLimit(1)
+                    Text(beginnerModelSubtitle(model)).font(.system(size: 10.5))
+                        .foregroundStyle(StarkTheme.muted).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if running { StarkBadge(text: "Running", tone: .running) }
+                else { StarkBadge(text: "Installed") }
+            }
+            .padding(.horizontal, 9).padding(.vertical, 7)
+            .background(selected ? StarkTheme.accentSoft : .clear, in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9)
+                .strokeBorder(selected ? StarkTheme.accentStrong.opacity(0.35) : .clear, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(model.displayName + (running ? ", running" : ", installed"))
+    }
+
+    private func beginnerModelSize(_ model: InstalledModel) -> String {
+        model.display?.weightBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "Size unknown"
+    }
+
+    private func beginnerModelSubtitle(_ model: InstalledModel) -> String {
+        var parts = [beginnerModelSize(model)]
+        if model.artifactMode == .visionLanguage { parts.append("reads images") }
+        if model.decisionOnly { parts.append("decisions") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func beginnerDescription(_ model: InstalledModel) -> String {
+        var parts = ["\(model.displayName) runs locally on your Mac."]
+        if model.artifactMode == .visionLanguage { parts.append("It can read images.") }
+        if model.decisionOnly { parts.append("It evaluates choices and images.") }
+        else { parts.append("Chat with it in the Playground, or let a connected app use it.") }
+        return parts.joined(separator: " ")
+    }
+
+    @ViewBuilder private var beginnerInspector: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let model = beginnerSelectedModel {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        StarkEyebrow(text: "Model")
+                        Text(model.displayName).font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(StarkTheme.ink).padding(.top, 3)
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 5) {
+                            StarkBadge(text: "Text")
+                            if model.artifactMode == .visionLanguage { StarkBadge(text: "Vision") }
+                            if model.decisionOnly { StarkBadge(text: "Decision") }
+                            if model.id == engine.modelControlID { StarkBadge(text: "Running", tone: .running) }
+                        }.padding(.top, 6)
+                        Text(beginnerDescription(model)).font(.system(size: 11.8))
+                            .foregroundStyle(StarkTheme.muted).fixedSize(horizontal: false, vertical: true)
+                            .padding(.vertical, 9)
+                        StarkKeyValue(key: "Memory needed", value: beginnerModelSize(model))
+                        StarkKeyValue(key: "Reads images", value: model.artifactMode == .visionLanguage ? "Yes" : "No")
+                        HStack(spacing: 6) {
+                            if model.id == engine.modelControlID {
+                                Button("Stop") { engine.stopModel(id: model.id) }
+                                    .buttonStyle(StarkButtonStyle(small: true))
+                                    .disabled(!engine.canStopModel(id: model.id))
+                            } else {
+                                Button("Use this model") { onRun(model.id) }
+                                    .buttonStyle(StarkButtonStyle(variant: .primary, small: true))
+                                    .disabled(engine.busy || !model.isAvailable)
+                            }
+                        }.padding(.top, 12)
+                        HStack(alignment: .top, spacing: 9) {
+                            Image(systemName: "info.circle").foregroundStyle(StarkTheme.accentStrong)
+                            Text("Runs on your Mac. Nothing is sent to the internet.")
+                                .font(.system(size: 11.8)).foregroundStyle(StarkTheme.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(StarkTheme.accentSoft, in: RoundedRectangle(cornerRadius: 10))
+                        .padding(.top, 12)
+                    }.padding(14)
+                }
+            } else {
+                Text("Choose a model").font(.system(size: 12)).foregroundStyle(StarkTheme.muted)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(width: 235)
+        .background(StarkTheme.surface)
+        .overlay(alignment: .leading) { Rectangle().fill(StarkTheme.hairline).frame(width: 1) }
+    }
+
+    private func beginnerRecommendationCard(_ item: BeginnerModelReport.Item, label: String,
+                                           report: BeginnerModelReport) -> some View {
+        let installed = item.installedIDs.compactMap { id in engine.models.first { $0.id == id } }.first
+        let installing = engine.beginnerInstallChoice?.id == item.id && engine.beginnerInstallState == "installing"
+        let running = installed.map { engine.loadedID == $0.id } ?? false
+        let size = installed.map(beginnerModelSize)
+            ?? ByteCountFormatter.string(fromByteCount: item.downloadBytes, countStyle: .file)
+        return VStack(alignment: .leading, spacing: 3) {
+            Button {
+                if let installed {
+                    beginnerSelection = installed.id
+                    if !running { onRun(installed.id) }
+                } else {
+                    engine.installBeginnerModel(recipeID: item.id)
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(label).font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .tracking(0.8).foregroundStyle(StarkTheme.accentStrong)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(item.displayName).font(.system(size: 12.6, weight: .semibold))
+                            .foregroundStyle(StarkTheme.ink).lineLimit(1)
+                        Spacer(minLength: 0)
+                        Text(item.quantization).font(.system(size: 10))
+                            .foregroundStyle(StarkTheme.muted).lineLimit(1)
+                    }
+                    Text(item.beginnerSummary(availableMemoryBytes: report.availableMemoryBytes))
+                        .font(.system(size: 10.8)).foregroundStyle(StarkTheme.muted)
+                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        Text(size).font(.system(size: 10)).foregroundStyle(StarkTheme.muted)
+                        Spacer(minLength: 0)
+                        Text(running ? "Running" : installed != nil ? "Use this model" : "Download and set up")
+                            .font(.system(size: 10, weight: .semibold)).foregroundStyle(StarkTheme.accentStrong)
+                    }
+                }
+                .padding(.horizontal, 11).padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(running ? StarkTheme.accentSoft : StarkTheme.raised, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(running ? StarkTheme.accentStrong : StarkTheme.hairline, lineWidth: 1))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(engine.busy || installing)
+            if let warning = item.diskSpaceWarning {
+                Text(warning).font(.system(size: 10)).foregroundStyle(StarkTheme.warning)
+                    .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 2)
+            }
+            if installing {
+                if engine.downloadProgress.state == "running" {
+                    ProgressView(value: engine.downloadProgress.fraction).padding(.horizontal, 2)
+                } else if engine.conversionProgress.state == "running" {
+                    ProgressView(value: engine.conversionProgress.fraction).padding(.horizontal, 2)
+                }
+                if let error = engine.beginnerInstallError {
+                    Text(error).font(.system(size: 10)).foregroundStyle(StarkTheme.danger)
+                        .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 2)
+                }
+            }
+        }
+        .padding(.bottom, 6)
+    }
+
     private func emptyState(_ selection: ModelsSheetTab) -> some View {
         VStack(spacing: 7) {
             Text(selection.emptyTitle).font(.headline)
@@ -4092,13 +4753,13 @@ struct ModelsView: View {
     private func topModelsContent(_ families: [ModelsInventory.Family]?) -> some View {
         LazyVStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Coding index · November 14, 2026").font(.caption.weight(.semibold))
+                Text("llmbench coding index · December 14, 2026").font(.caption.weight(.semibold))
                 Spacer()
                 Link("llmbench.site", destination: URL(string: "https://llmbench.site/data/")!).font(.caption)
             }
-            Text("Top 10 families by shared coding benchmarks. Family averages cover reference models; Flash Next = 100.")
+            Text("Families with published llmbench coding summary scores. Family averages; Flash Next = 100.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                .help("Experimental relative index, not a pass percentage. Coverage and evaluation settings vary. Publisher results do not qualify Stark's quantized models. Phi-3's scored model is Phi-4 Mini.")
+                .help("Relative index from llmbench's published coding summary scores, not a pass percentage. Coverage and evaluation settings vary. Publisher results do not qualify Stark's quantized models. Families without a published coding score are not listed.")
                 .padding(.bottom, 4)
             if TopModelRanking.matching("").isEmpty { noSearchResults("No matching top families") }
             ForEach(TopModelRanking.matching("")) { entry in
@@ -4112,13 +4773,13 @@ struct ModelsView: View {
                         topModelRow(entry)
                     }.buttonStyle(.plain).disabled(family == nil)
                         .help(family == nil ? "Family browsing will be available when Stark is ready." : "Choose which \(entry.name) models to search")
-                        .accessibilityLabel("Rank \(entry.rank), \(entry.name), coding index \(entry.index.formatted(.number.precision(.fractionLength(1)))), based on \(entry.modelCount) reference \(entry.modelCount == 1 ? "model" : "models"), \(entry.benchmarkCount) shared benchmarks, choose a search")
+                        .accessibilityLabel("Rank \(entry.rank), \(entry.name), coding index \(entry.index.formatted(.number.precision(.fractionLength(1)))), based on \(entry.modelCount) reference \(entry.modelCount == 1 ? "model" : "models"), \(entry.benchmarkCount) llmbench benchmarks, choose a search")
                 } else if let choice = entry.searchChoices.first {
                     Button { openTopModelSearch(choice) } label: {
                         topModelRow(entry)
                     }.buttonStyle(.plain).disabled(family == nil)
                         .help(family == nil ? "Family browsing will be available when Stark is ready." : "Browse \(entry.name) models")
-                        .accessibilityLabel("Rank \(entry.rank), \(entry.name), coding index \(entry.index.formatted(.number.precision(.fractionLength(1)))), based on \(entry.modelCount) reference \(entry.modelCount == 1 ? "model" : "models"), \(entry.benchmarkCount) shared benchmarks")
+                        .accessibilityLabel("Rank \(entry.rank), \(entry.name), coding index \(entry.index.formatted(.number.precision(.fractionLength(1)))), based on \(entry.modelCount) reference \(entry.modelCount == 1 ? "model" : "models"), \(entry.benchmarkCount) llmbench benchmarks")
                 }
             }
         }
@@ -4137,8 +4798,8 @@ struct ModelsView: View {
                 Text(entry.name).font(.callout.weight(.medium))
                 HStack(spacing: 10) {
                     Text("Based on \(entry.modelCount) reference \(entry.modelCount == 1 ? "model" : "models")")
-                    Text("\(entry.benchmarkCount) shared benchmarks")
-                        .help("Distinct benchmark results used in comparisons involving this family's reference models. Each benchmark counts once across the family; coverage varies by model.")
+                    Text("\(entry.benchmarkCount) llmbench benchmarks")
+                        .help("Benchmark results behind the best-scored reference model in this family. Each llmbench benchmark counts once; coverage varies by model.")
                 }.font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
@@ -4220,7 +4881,13 @@ struct ModelsView: View {
     private func savedModelRow(_ model: ModelsInventory.Model, family: String?) -> some View {
         let variantLabel = model.variantLabel
         return HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
+            Image(systemName: "shippingbox").font(.system(size: 14))
+                .foregroundStyle(model.isRunning ? StarkTheme.accentStrong : StarkTheme.muted)
+                .frame(width: 30, height: 30)
+                .background(model.isRunning ? StarkTheme.accentSoft : StarkTheme.ink.opacity(0.07),
+                            in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
                 Group {
                     if model.id == engine.modelControlID {
                         savedModelName(model, variantLabel: variantLabel)
@@ -4237,22 +4904,12 @@ struct ModelsView: View {
                                 "This saved model is unavailable in this Stark build.")
                     }
                 }
-                if variantLabel == nil && model.artifactMode == .decision {
-                    Text("Decision and images").font(.caption).foregroundStyle(.secondary)
-                }
+                Text(savedModelSubtitle(model, family: family))
+                    .font(.system(size: 10.5)).foregroundStyle(StarkTheme.muted).lineLimit(1)
             }
-            .frame(minWidth: model.quantizationName == nil ? 100 : 150, idealWidth: 150,
-                   maxWidth: .infinity, alignment: .leading)
-            .layoutPriority(0)
-            Text(model.quantization ?? "—").font(.caption).foregroundStyle(.secondary)
-                .lineLimit(1).minimumScaleFactor(0.8).frame(width: 68, alignment: .leading)
-            Text(model.weightBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "—")
-                .font(.caption).foregroundStyle(.secondary).frame(width: 76, alignment: .leading)
-            Text(model.artifactMode == .decision ? "Not applicable" : model.toolSupport.title)
-                .font(.caption).foregroundStyle(.secondary)
-                .frame(width: 100, alignment: .leading)
-                .help(model.artifactMode == .decision ? "This model evaluates decisions and images." : model.toolSupport.help)
-            modelRepositoryLink(model).frame(width: 28, alignment: .leading)
+            Spacer(minLength: 0)
+            if model.isRunning { StarkBadge(text: "Running", tone: .running) }
+            else if !model.isAvailable { StarkBadge(text: "Unavailable") }
             Group {
                 if model.id == engine.modelControlID {
                     Button("Stop") { engine.stopModel(id: model.id) }
@@ -4263,12 +4920,28 @@ struct ModelsView: View {
                         .help(model.isAvailable ? "Run " + model.displayName :
                                 "This saved model is unavailable in this Stark build.")
                 }
-            }.controlSize(.small).frame(width: 44)
-            removalButton(model).frame(width: 22)
-        }.frame(minHeight: 32)
+            }.controlSize(.small)
+            removalButton(model)
+        }.padding(.horizontal, 9).padding(.vertical, 6)
+            .background(model.id == inspectedModelID ? StarkTheme.accentSoft : .clear,
+                        in: RoundedRectangle(cornerRadius: 9))
+            .contentShape(Rectangle())
+            .onTapGesture { inspectedModelID = model.id }
             .help(savedModelHelp(model, family: family))
             .accessibilityElement(children: .contain)
             .accessibilityLabel(variantLabel.map { model.displayName + ", " + $0 } ?? model.displayName)
+    }
+
+    private func savedModelSubtitle(_ model: ModelsInventory.Model, family: String?) -> String {
+        var parts: [String] = []
+        if let family { parts.append(family) }
+        if let quantization = model.quantization { parts.append(quantization) }
+        if let bytes = model.weightBytes {
+            parts.append(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+        }
+        if model.artifactMode == .decision { parts.append("Decision") }
+        else if model.toolSupport == .available { parts.append("Tools") }
+        return parts.isEmpty ? model.sourceName : parts.joined(separator: " · ")
     }
 
     private func savedModelName(_ model: ModelsInventory.Model, variantLabel: String?) -> some View {
@@ -4277,9 +4950,8 @@ struct ModelsView: View {
                 .font(.callout.weight(.medium))
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
             if let quantizationName = model.quantizationName {
-                ModelQuantizationCaption(name: quantizationName)
+                ModelQuantizationCaption(name: quantizationName).lineLimit(1)
             } else if let variantLabel {
                 Text(variantLabel).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -4293,13 +4965,6 @@ struct ModelsView: View {
         if model.artifactMode != .decision { details.append(model.toolSupport.help) }
         if let revision = model.sourceRevision { details.append("Version " + revision) }
         return details.joined(separator: "\n")
-    }
-
-    @ViewBuilder
-    private func modelRepositoryLink(_ model: ModelsInventory.Model) -> some View {
-        if let repositoryURL = model.repositoryURL {
-            Link("link", destination: repositoryURL).font(.caption).fixedSize().help(repositoryURL.absoluteString)
-        }
     }
 
     private func removalButton(_ model: ModelsInventory.Model) -> some View {
@@ -4866,25 +5531,26 @@ struct PlaygroundView: View {
     let manage: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Stark").font(.title3.weight(.semibold))
-                Spacer()
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Text("Playground").font(.title3.weight(.semibold))
+                Spacer(minLength: 0)
                 PlaygroundModePicker(engine: engine)
             }
-            QuickReconnectView(engine: engine, connectTitle: "Connect to...", connectDisabled: engine.decisionModel,
-                               connectToApps: connection)
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                StatusLine(engine: engine)
-                GPUMemoryView(engine: engine)
-            }
-            HStack {
                 RunningModelLabel(engine: engine).font(.callout.weight(.medium))
                 Spacer(minLength: 0)
-                Button("Manage Models", action: manage).controlSize(.small).fixedSize()
+                GPUMemoryView(engine: engine)
+            }
+            StatusLine(engine: engine)
+            HStack(spacing: 8) {
                 if !engine.loadedID.isEmpty || engine.busy {
-                    Button("Stop", action: engine.stop).disabled(engine.state == "stopping")
+                    Button("Stop", action: engine.stop).controlSize(.small)
+                        .disabled(engine.state == "stopping")
                 }
+                Button("Change model…", action: manage).controlSize(.small)
+                Button("Connections…", action: connection).controlSize(.small)
+                Spacer(minLength: 0)
             }
             if let error = engine.errorMessage {
                 Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
@@ -4894,7 +5560,7 @@ struct PlaygroundView: View {
                 ModelMetricsView(engine: engine)
                 DecisionView(engine: engine)
             }
-        }.padding(20).frame(minWidth: 500, minHeight: 720)
+        }.padding(20).frame(minWidth: 500, minHeight: 640)
             .onChange(of: engine.selectedID) { engine.clearDecision() }
     }
 }
@@ -5130,10 +5796,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var modelsWindow: NSWindow?
     private var promptWindow: NSWindow?
     private var connectionWindow: NSWindow?
+    private var settingsWindow: NSWindow?
+    private var welcomeWindow: NSWindow?
     private var beginnerWindow: NSWindow?
     private var beginnerChatWindow: NSWindow?
     private var windowParents: [ObjectIdentifier: NSWindow] = [:]
     private var terminating = false
+    // The panel can be ordered out by AppKit before the status item's action
+    // runs, so isVisible alone would reopen it on the same click.
+    private var menuIsOpen = false
+    private var menuDismissedAt = Date.distantPast
 
     init(engine: EngineController = EngineController(), interface: StarkInterfacePreferences? = nil) {
         self.engine = engine
@@ -5152,9 +5824,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let installMenu = NSMenuItem(title: "Add from Source…", action: #selector(showInstall), keyEquivalent: "i")
         installMenu.target = self
         applicationMenu.addItem(installMenu)
-        let modelsMenu = NSMenuItem(title: "Manage Models", action: #selector(showModels), keyEquivalent: "")
+        let modelsMenu = NSMenuItem(title: "Manage Models", action: #selector(showModels), keyEquivalent: "m")
         modelsMenu.target = self
         applicationMenu.addItem(modelsMenu)
+        let playgroundMenu = NSMenuItem(title: "Playground", action: #selector(showPromptFromMenu), keyEquivalent: "p")
+        playgroundMenu.target = self
+        applicationMenu.addItem(playgroundMenu)
+        let connectionsMenu = NSMenuItem(title: "Connections", action: #selector(showConnectionFromMenu), keyEquivalent: "k")
+        connectionsMenu.target = self
+        applicationMenu.addItem(connectionsMenu)
+        let settingsMenu = NSMenuItem(title: "Settings…", action: #selector(showSettingsFromMenu), keyEquivalent: ",")
+        settingsMenu.target = self
+        applicationMenu.addItem(settingsMenu)
         applicationMenu.addItem(.separator())
         applicationMenu.addItem(withTitle: "Quit Stark", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         applicationItem.submenu = applicationMenu
@@ -5187,17 +5868,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menuPanel.collectionBehavior = [.transient, .moveToActiveSpace, .fullScreenAuxiliary]
         menuPanel.onEscape = { [weak self] in self?.dismissMenu() }
         menuPanel.contentViewController = NSHostingController(rootView: MenuView(
-            engine: engine, updater: updater, interface: interface,
+            engine: engine, updater: updater,
             manage: { [weak self] in self?.showModels() },
             console: { [weak self] in self?.showPrompt() },
             connection: { [weak self] in self?.showConnection() },
             metricsLayoutChanged: { [weak self] in
                 DispatchQueue.main.async { self?.resizeMenuForUpdate() }
-            })
-            .onChange(of: interface.mode) { [weak self] _, _ in
-                self?.interfaceDidChange()
-                DispatchQueue.main.async { self?.resizeMenuForUpdate() }
-            }
+            },
+            settings: { [weak self] in self?.showSettings() })
             .onChange(of: updater.message) { [weak self] _, _ in
                 DispatchQueue.main.async { self?.resizeMenuForUpdate() }
             }
@@ -5211,6 +5889,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                                           name: NSWorkspace.didLaunchApplicationNotification, object: nil)
         engine.start()
         updater.startAutomaticChecks()
+        DispatchQueue.main.async { [weak self] in self?.showWelcomeIfNeeded() }
+    }
+
+    private func showWelcomeIfNeeded() {
+        let defaults = UserDefaults.standard
+        let key = "starkWelcomeCompleted"
+        guard !defaults.bool(forKey: key), welcomeWindow == nil else { return }
+        let view = WelcomeView { [weak self] mode in
+            guard let self else { return }
+            self.interface.select(mode)
+            defaults.set(true, forKey: key)
+            self.welcomeWindow?.close()
+            self.welcomeWindow = nil
+        }
+        let result = window(title: "Welcome to Stark", view: view, resizable: false, customChrome: true)
+        welcomeWindow = result
+        present(result)
     }
 
     @objc private func desktopAppLaunched(_ notification: Notification) {
@@ -5228,10 +5923,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func toggle() {
-        if menuPanel.isVisible { dismissMenu(); return }
+        if menuIsOpen { dismissMenu(); return }
+        // A click that just dismissed the panel must not reopen it, whether
+        // the dismissal came from AppKit, an event monitor or a second action.
+        guard Date().timeIntervalSince(menuDismissedAt) > 0.35 else { return }
         updater.checkIfNeeded()
         guard positionMenu() else { return }
         menuPanel.makeKeyAndOrderFront(nil)
+        menuIsOpen = true
         updateMenuHighlight()
         localMenuMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
             guard let self else { return event }
@@ -5278,6 +5977,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func dismissMenu() {
+        menuIsOpen = false
+        menuDismissedAt = Date()
         menuPanel.orderOut(nil)
         if let monitor = localMenuMonitor { NSEvent.removeMonitor(monitor); localMenuMonitor = nil }
         if let monitor = globalMenuMonitor { NSEvent.removeMonitor(monitor); globalMenuMonitor = nil }
@@ -5292,26 +5993,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         presentModels()
     }
 
+    @objc private func showPromptFromMenu() { showPrompt() }
+    @objc private func showConnectionFromMenu() { showConnection() }
+    @objc private func showSettingsFromMenu() { showSettings() }
+
     private func presentModels(tab: ModelsSheetTab? = nil, parent: NSWindow? = nil) {
         let origin = parent ?? navigationSource
         if tab != nil {
-            interface.select(.advanced)
             beginnerWindow?.orderOut(nil); beginnerChatWindow?.orderOut(nil)
         }
-        if interface.mode == .beginner, tab == nil { showBeginner(parent: origin); return }
         dismissMenu()
         if let tab = tab { modelManagement.tab = tab }
         else if modelsWindow?.isVisible != true { modelManagement.tab = .initial }
         engine.requestModelFamilies()
         if modelsWindow?.isVisible != true {
-            let view = AdvancedModelsHost(engine: engine, navigation: modelManagement, interface: interface,
-                                  selectInterface: { [weak self] in self?.selectInterface($0) },
-                                  close: { [weak self] in self?.finishManagingModels() },
-                                  run: { [weak self] identifier in self?.runSavedModel(identifier) })
+            let view = ModelsView(engine: engine, navigation: modelManagement,
+                                  onDone: { [weak self] in self?.finishManagingModels() },
+                                  onRun: { [weak self] identifier in self?.runSavedModel(identifier) },
+                                  guidedSetup: { [weak self] in self?.showBeginner(parent: self?.menuPanel) },
+                                  initialMode: interface.mode)
             if let modelsWindow = modelsWindow {
                 modelsWindow.contentViewController = NSHostingController(rootView: view)
             } else {
-                modelsWindow = window(title: "Stark — Manage Models", view: view, resizable: false)
+                modelsWindow = window(title: "Stark — Models", view: view, resizable: false)
                 modelsWindow?.delegate = self
             }
         }
@@ -5352,7 +6056,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func showPrompt() {
-        if interface.mode == .beginner { showBeginnerChat(); return }
         let origin = navigationSource
         dismissMenu()
         if promptWindow == nil {
@@ -5369,26 +6072,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func showConnection() {
         let origin = navigationSource
-        if interface.mode == .beginner {
-            beginnerOpenWork.refresh(engine: engine)
-            if beginnerSession.stage == .task, beginnerSession.task != nil, engine.modelReady, engine.loadedMode == .chat {
-                beginnerSession.continueAfterModel(snapshot: beginnerHost.snapshot)
-            }
-            showBeginner(parent: origin)
-            return
-        }
         dismissMenu()
         let view = ConnectionDetailsView(engine: engine,
                                          manage: { [weak self] in self?.showModels() },
-                                         close: { [weak self] in self?.connectionWindow?.close() })
+                                         close: { [weak self] in self?.connectionWindow?.close() },
+                                         initialMode: interface.mode)
         if connectionWindow == nil {
-            connectionWindow = window(title: "Stark — Connections", view: view, resizable: false)
+            connectionWindow = window(title: "Stark — Connections", view: view, resizable: false, customChrome: true)
             connectionWindow?.delegate = self
         } else {
             // Reset the inspected model so each opening defaults to the running model.
             connectionWindow?.contentViewController = NSHostingController(rootView: view)
         }
         present(connectionWindow, from: origin)
+    }
+
+    private func showSettings() {
+        let origin = navigationSource
+        dismissMenu()
+        if settingsWindow == nil {
+            let view = SettingsView(engine: engine, updater: updater,
+                                    close: { [weak self] in self?.settingsWindow?.close() })
+            settingsWindow = window(title: "Stark — Settings", view: view, resizable: false)
+            settingsWindow?.delegate = self
+        }
+        present(settingsWindow, from: origin)
     }
 
     private var beginnerHost: BeginnerSetupHost {
@@ -5457,10 +6165,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    private func window<V: View>(title: String, view: V, resizable: Bool) -> NSWindow {
+    private func window<V: View>(title: String, view: V, resizable: Bool, customChrome: Bool = false) -> NSWindow {
         let result = NSWindow(contentViewController: NSHostingController(rootView: view))
         result.title = title
         result.styleMask = resizable ? [.titled, .closable, .miniaturizable, .resizable] : [.titled, .closable]
+        if customChrome {
+            result.styleMask.insert(.fullSizeContentView)
+            result.titleVisibility = .hidden
+            result.titlebarAppearsTransparent = true
+            result.isMovableByWindowBackground = true
+        }
         result.isReleasedWhenClosed = false
         result.isRestorable = false
         result.disableSnapshotRestoration()
@@ -5471,7 +6185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private var navigationSource: NSWindow? {
         if menuPanel.isVisible { return menuPanel }
-        let managed = [modelsWindow, promptWindow, connectionWindow, beginnerWindow, beginnerChatWindow].compactMap { $0 }
+        let managed = [modelsWindow, promptWindow, connectionWindow, settingsWindow, welcomeWindow, beginnerWindow, beginnerChatWindow].compactMap { $0 }
         return managed.first { $0 === NSApplication.shared.keyWindow && $0.isVisible }
             ?? managed.first { $0 === NSApplication.shared.mainWindow && $0.isVisible }
     }
@@ -5496,10 +6210,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func present(_ window: NSWindow?, from parent: NSWindow? = nil) {
         guard let window else { return }
         if let parent { rememberWindowParent(window, from: parent) }
+        let wasVisible = window.isVisible
         // Select the requested key/main window before activation. AppKit's
         // default activation brings those windows forward; never activate all.
         window.makeKeyAndOrderFront(nil)
+        // SwiftUI's hosting content settles to its final size only after the
+        // window is on screen, so center afterwards and keep centering while
+        // the size changes instead of centering once at the wrong size.
+        if !wasVisible {
+            centerOnScreen(window)
+            settleAndCenter(window)
+        }
         NSRunningApplication.current.activate(options: [])
+    }
+
+    private func settleAndCenter(_ window: NSWindow, lastSize: NSSize? = nil, remaining: Int = 10) {
+        guard remaining > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self, weak window] in
+            guard let self, let window, window.isVisible else { return }
+            let size = window.frame.size
+            self.centerOnScreen(window)
+            if size != lastSize {
+                self.settleAndCenter(window, lastSize: size, remaining: remaining - 1)
+            }
+        }
+    }
+
+    /// Center a window on the screen it opens on, clamped to that screen's
+    /// visible frame so the title bar and edges stay on screen.
+    private func centerOnScreen(_ window: NSWindow) {
+        guard let screen = window.screen ?? menuPanel.screen ?? NSScreen.main else { return }
+        let visible = screen.visibleFrame
+        var frame = window.frame
+        frame.origin.x = visible.minX + (visible.width - frame.width) / 2
+        frame.origin.y = visible.minY + (visible.height - frame.height) / 2
+        if frame.width <= visible.width {
+            frame.origin.x = min(max(frame.origin.x, visible.minX), visible.maxX - frame.width)
+        }
+        if frame.height <= visible.height {
+            frame.origin.y = min(max(frame.origin.y, visible.minY), visible.maxY - frame.height)
+        }
+        window.setFrame(frame, display: false)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

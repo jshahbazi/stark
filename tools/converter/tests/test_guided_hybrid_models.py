@@ -48,8 +48,8 @@ def test_fixed_native_sources_have_a_bound_plan_or_explicit_exclusion():
     # performance and resident-memory profile are being qualified; the original
     # is a preparation choice for reference work. Hy4 STQ has a manual catalog
     # entry and Q3_K has a local preparation route. Both lack a guided plan.
-    # The catalog offers both base and Swift Qwen4. Neither has a
-    # source-bound Guided setup memory profile.
+    # Swift Qwen4 is a catalog variant; the base Qwen4 oQ4e route has a guided
+    # hardware profile.
     unprofiled = {
         "ripple-q8",
         "ripple-q4-k-m",
@@ -58,7 +58,6 @@ def test_fixed_native_sources_have_a_bound_plan_or_explicit_exclusion():
         "inkling2-mini-original",
         native_catalog.HY4_CHOICE,
         "hy4-q3-k",
-        native_catalog.QWEN4_CHOICE,
         qwen4_oq4e.SWIFT_CHOICE,
     }
     assert unprofiled <= set(hybrid.SOURCES)
@@ -282,13 +281,11 @@ def test_native_sources_are_considered_offline_without_catalog_candidates(tmp_pa
             hardware,
             {"excluded_recipe_ids": set(), "excluded_model_ids": set()},
             "offer",
-            {"items": [], "incomplete": True},
         )
         report = [json.loads(line) for line in host.output.getvalue().splitlines()][-1]["report"]
         assert report["items"][0]["repo"] == hybrid.SOURCES["qwen38-lily-q4-xl"]["weights_repo"]
         assert report["items"][0]["disk_space_warning"]
         assert "Native hybrid" in report["message"]
-        assert report["catalog_search"]["candidates_considered"] == len(guided.RECIPES) + len(guided.native_recipes())
     finally:
         host.stop(quiet=True)
 
@@ -318,7 +315,6 @@ def test_fresh_native_qwen_recommendations_have_source_bound_memory_plans(tmp_pa
             hardware,
             {"excluded_recipe_ids": set(), "excluded_model_ids": set()},
             "fresh",
-            {"items": [], "incomplete": True},
         )
         report = [json.loads(line) for line in host.output.getvalue().splitlines()][-1]["report"]
         qwen = [
@@ -380,7 +376,6 @@ def test_existing_matching_but_unqualified_copy_is_offered_with_conservative_mem
             },
             {"excluded_recipe_ids": set(), "excluded_model_ids": set()},
             "unqualified-copy",
-            {"items": [], "incomplete": True},
         )
         candidate = next(item for item in captured["candidates"] if item.native_choice == choice)
         assert candidate.resident_profile is None

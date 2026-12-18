@@ -68,10 +68,12 @@ def snapshot(scores, coding=None, *, repositories=None, sizes=(), speed=None):
     )
 
 
-def report(candidates, leaderboard, *, task="coding", preference="quality", machine=None, benchmarks=None):
+def report(
+    candidates, leaderboard, *, task="coding", preference="quality", machine=None, benchmarks=None, installed=None
+):
     return guided.recommendation_report(
         host() if machine is None else machine,
-        {},
+        installed or {},
         candidates=candidates,
         task=task,
         preference=preference,
@@ -130,6 +132,20 @@ def test_speed_applies_the_llmbench_summary_floor_to_each_task():
     coding = report([candidate], cached, task="coding", preference="speed")
     assert [item["id"] for item in general["items"]] == [candidate.id]
     assert [item["id"] for item in coding["items"]] == [candidate.id]
+
+
+def test_speed_budget_uses_the_metal_working_set_when_reported():
+    machine = host(gpu_memory_budget_bytes=100 * guided.GIB)
+    result = report([recipe("small", 1)], snapshot({"small": 50}), preference="speed", machine=machine)
+    assert result["speed_policy"]["weight_budget_bytes"] == 100 * guided.GIB
+    assert result["speed_policy"]["budget_source"] == "gpu_working_set"
+    oversized = report(
+        [recipe("small", 1)],
+        snapshot({"small": 50}),
+        preference="speed",
+        machine=host(gpu_memory_budget_bytes=256 * guided.GIB),
+    )
+    assert oversized["speed_policy"]["weight_budget_bytes"] == 128 * guided.GIB
 
 
 @pytest.mark.parametrize("ram, expected", [(16, "medium"), (32, "large"), (64, "largest")])
@@ -243,11 +259,31 @@ def test_speed_recommendation_uses_capacity_and_startup_still_checks_current_mem
 
 
 @pytest.mark.parametrize("scores", [{"small": None}, {"small": 34}])
-def test_speed_without_qualifying_evidence_is_unavailable_with_recovery_guidance(scores):
+def test_speed_without_qualifying_evidence_uses_the_resource_budget(scores):
     result = report([recipe("small", 1)], snapshot(scores), preference="speed")
-    assert result["status"] == "unavailable" and result["items"] == []
-    assert "quality" in result["message"].lower()
-    assert "advanced" in result["message"].lower()
+    assert result["status"] == "ready"
+    assert [item["id"] for item in result["items"]] == ["small"]
+    assert "resource ranking" in result["message"].lower()
+    assert not result["leaderboard_ranking"]["applied"]
+    assert result["items"][0]["benchmarks"] == []
+
+
+def test_speed_resource_fallback_prefers_installed_and_fitting_models():
+    installed_recipe, download = recipe("installed", 4), recipe("download", 8)
+    machine = host(free_disk_bytes=0, download_free_disk_bytes=0)
+    result = report(
+        [download, installed_recipe],
+        snapshot({}),
+        preference="speed",
+        machine=machine,
+        installed={installed_recipe.id: ["copy"]},
+    )
+    assert [item["id"] for item in result["items"]] == [installed_recipe.id]
+    # With nothing installed, a disk-short download is still better than
+    # claiming that no model exists; it keeps its warning.
+    only_download = report([download], snapshot({}), preference="speed", machine=machine)
+    assert [item["id"] for item in only_download["items"]] == [download.id]
+    assert only_download["items"][0]["disk_space_warning"]
 
 
 def test_high_source_score_and_tiny_source_plan_cannot_override_stark_memory_exclusion():
@@ -423,9 +459,9 @@ def test_packaged_snapshot_loads_known_llmbench_coding_indexes():
     bucket, coding = cached.for_host("coding", 128 * guided.GIB)
     assert bucket["url"] == "https://llmbench.site/downloads/llmbench-summary-scores.csv"
     _, noncoding = cached.for_host("general", 128 * guided.GIB)
-    assert coding["Qwen/Qwen3.8-Flash-Next"]["score"] == 53.86
-    assert coding["Qwen/Qwen3.8-27B"]["score"] == 46.67
-    assert noncoding["Qwen/Qwen3.8-27B"]["score"] == 45.96
+    assert coding["Qwen/Qwen3.8-Flash-Next"]["score"] == 53.66
+    assert coding["Qwen/Qwen3.8-27B"]["score"] == 46.28
+    assert noncoding["Qwen/Qwen3.8-27B"]["score"] == 42.46
 
 
 @pytest.mark.parametrize("payload", ["{", "[]", "{}", '{"schema_version": 999}'])
@@ -446,7 +482,7 @@ def test_malformed_optional_snapshot_disables_new_coding_recommendations(monkeyp
         assert not result["leaderboard_ranking"]["applied"]
         assert result["items"] == []
         speed = report([recipe("small", 1)], cached, preference="speed")
-        assert speed["status"] == "unavailable" and speed["items"] == []
-        assert "quality" in speed["message"].lower()
+        assert speed["status"] == "ready" and [item["id"] for item in speed["items"]] == ["small"]
+        assert not speed["leaderboard_ranking"]["applied"]
     finally:
         module.load_snapshot.cache_clear()

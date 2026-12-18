@@ -70,7 +70,6 @@ from .guided_models import (
     installation_allowed,
     matches_recipe,
     native_recipes,
-    recipe_from_catalog,
     recipe_from_installed,
     recommendation_report,
     with_resident_profile,
@@ -541,10 +540,6 @@ class Desktop:
         self.guided_reports = {}
         self.guided_install_offer_id = None
         self.guided_hardware = {}
-        self.guided_discovery_generation = 0
-        self.guided_discovery_process = None
-        self.guided_discovery_job = None
-        self.guided_catalog_cache = {}
         self.active_model = None
         self.active_mode = None
         self.playground_mode = None
@@ -1211,17 +1206,8 @@ class Desktop:
             ):
                 raise DesktopError("Check the starting models again.")
             excluded[key] = set(values)
-        if hardware is not None:
-            self.cancel_guided_discovery()
-            with self.lock:
-                generation = self.guided_discovery_generation
-                self.guided_discovery_job = threading.Thread(
-                    target=self.load_guided_models,
-                    args=(payload["task"], preference, hardware, excluded, request_id, generation),
-                    daemon=True,
-                )
-                self.guided_discovery_job.start()
-            return
+        # The starting-model check reads this Mac's hardware once and ranks the
+        # recorded starter recipes locally. It never waits on the network.
         self.publish_guided_models(payload["task"], preference, hardware, excluded, request_id)
 
     @staticmethod
@@ -1260,106 +1246,13 @@ class Desktop:
             }
         return resources
 
-    def cancel_guided_discovery(self):
-        with self.lock:
-            self.guided_discovery_generation = getattr(self, "guided_discovery_generation", 0) + 1
-            process = getattr(self, "guided_discovery_process", None)
-        terminate(process)
-
-    def run_guided_discovery(self, generation, task="general"):
-        process = None
-        try:
-            from .guided_discovery import discovery_bounds
-
-            maximum_items, timeout_seconds = discovery_bounds()
-            with self.lock:
-                if generation != self.guided_discovery_generation:
-                    return None
-                process = subprocess.Popen(
-                    [sys.executable, "-I", "-B", "-m", "stark_convert.guided_discovery", "--task", task],
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    env=dict(os.environ, HF_HUB_DISABLE_PROGRESS_BARS="1", HF_HUB_DISABLE_TELEMETRY="1"),
-                    start_new_session=True,
-                )
-                self.guided_discovery_process = process
-            pending, deadline = bytearray(), time.monotonic() + timeout_seconds
-            while True:
-                with self.lock:
-                    if generation != self.guided_discovery_generation:
-                        return None
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise ValueError()
-                if not select.select([process.stdout], [], [], min(remaining, 0.1))[0]:
-                    continue
-                chunk = os.read(process.stdout.fileno(), 65536)
-                if not chunk:
-                    break
-                pending.extend(chunk)
-                if len(pending) > 2 * 1024 * 1024:
-                    raise ValueError()
-            if process.wait(timeout=max(0.1, deadline - time.monotonic())) != 0:
-                raise ValueError()
-            report = json.loads(pending)
-            if (
-                not isinstance(report, dict)
-                or report.get("schema_version") != 1
-                or not isinstance(report.get("items"), list)
-                or len(report["items"]) > maximum_items
-            ):
-                raise ValueError()
-            return report
-        finally:
-            if process is not None:
-                terminate(process)
-                if process.stdout is not None:
-                    process.stdout.close()
-                with self.lock:
-                    if self.guided_discovery_process is process:
-                        self.guided_discovery_process = None
-
-    def load_guided_models(self, task, preference, hardware, excluded, request_id, generation):
-        try:
-            discovery_task = "coding" if task in {"coding", "code"} else "general"
-            with self.lock:
-                cached = self.guided_catalog_cache.get(discovery_task)
-            if cached is not None and time.monotonic() - cached[0] < 600:
-                discovery = cached[1]
-            else:
-                discovery = self.run_guided_discovery(generation, discovery_task)
-                if discovery is None:
-                    return
-                with self.lock:
-                    if generation != self.guided_discovery_generation:
-                        return
-                    if discovery["items"] and not discovery.get("failed_families", 0):
-                        self.guided_catalog_cache[discovery_task] = (time.monotonic(), discovery)
-            self.publish_guided_models(task, preference, hardware, excluded, request_id, discovery, generation)
-        except Exception:
-            # Network/discovery failure keeps the exact qualified starters and
-            # reports the limited search; it never disturbs the loaded worker.
-            self.publish_guided_models(
-                task, preference, hardware, excluded, request_id, {"items": [], "incomplete": True}, generation
-            )
-
-    def publish_guided_models(self, task, preference, hardware, excluded, request_id, discovery=None, generation=None):
+    def publish_guided_models(self, task, preference, hardware, excluded, request_id):
         from .guided_models import RECIPES
 
         with self.lock:
-            if generation is not None and generation != self.guided_discovery_generation:
-                return
             models = [dict(model) for model in self.models]
         starters = (*RECIPES, *native_recipes()) if hardware is not None else RECIPES
         candidates = {recipe.id: recipe for recipe in starters}
-        sources = {(recipe.repo, recipe.revision) for recipe in starters}
-        if discovery is not None:
-            for item in discovery["items"]:
-                recipe = recipe_from_catalog(item)
-                if recipe is not None and (recipe.repo, recipe.revision) not in sources:
-                    candidates[recipe.id] = recipe
-                    sources.add((recipe.repo, recipe.revision))
         installed = {}
         excluded_recipes = set(excluded["excluded_recipe_ids"])
         valid_models = [
@@ -1422,32 +1315,11 @@ class Desktop:
             preference=preference,
             candidates=tuple(candidates.values()),
         )
-        if unassessed:
+        if unassessed and not report["items"]:
             report["message"] += (
-                f" {unassessed} installed model(s) could not be assessed by this guide; review them in Advanced."
+                f" {unassessed} installed model(s) are not part of this guide; open Advanced to use them."
             )
-        if discovery is not None:
-            report["catalog_search"] = {
-                "bounded": True,
-                "incomplete": bool(discovery.get("incomplete", True)),
-                "candidates_considered": len(candidates),
-            }
-            search_note = (
-                "The search checked a bounded window of the supported catalog. "
-                if discovery["items"]
-                else "Catalog discovery is unavailable; installed models and recorded starter choices were checked. "
-            )
-            if discovery.get("failed_families", 0):
-                search_note += "Some families could not be checked; Check again retries the search. "
-            report["message"] = search_note + report["message"]
-            for item in report["items"]:
-                item["caveats"].append(
-                    "Catalog discovery checks a bounded candidate window in each supported family; "
-                    "some models may not be included."
-                )
         with self.lock:
-            if generation is not None and generation != self.guided_discovery_generation:
-                return
             # An independent refresh never changes an installation already in
             # progress. Offers retain only immutable server-owned recipe IDs.
             self.guided_reports[request_id] = {item["id"]: candidates[item["id"]] for item in report["items"]}
@@ -1765,7 +1637,6 @@ class Desktop:
     def stop(self, quiet=False, *, preserve_catalog=False):
         if not preserve_catalog:
             self.cancel_catalog()
-        self.cancel_guided_discovery()
         with self.lock:
             cancelled = self.install_progress.copy() if self.install_epoch == self.epoch else {}
             if self.install_cancelled is not None:

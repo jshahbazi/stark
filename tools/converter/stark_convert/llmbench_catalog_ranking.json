@@ -1,516 +1,608 @@
 {
   "schema_version": 2,
-  "captured": "2026-11-17",
-  "generated_at": "2026-11-17T21:02:32Z",
+  "captured": "2026-12-14",
+  "generated_at": "2026-12-14T21:48:19Z",
   "source_url": "https://llmbench.site/",
   "data_url": "https://llmbench.site/data/",
   "summary_url": "https://llmbench.site/downloads/llmbench-summary-scores.csv",
   "method_url": "https://llmbench.site/summary/",
   "source_files_sha256": {
-    "llmbench-summary-scores.csv": "16f1757328eb8477daf2d81aa0e1ae78fc23a7e580df803ad6bae2420e512665",
-    "llmbench-models.csv": "9fa830d4ab41feab7721fb3258b53ec179962f6c21a3604a60dde4e3adcaa9ae"
+    "llmbench-summary-scores.csv": "84e1b03f40bc47f175c17da91c046163e3f78e907065becb80ddcef0bcd95188",
+    "llmbench-models.csv": "bbea07c649a1c237879c0f0699a1f0ef5f6a5dc276fe189dd0242e08f878f069"
   },
   "models": [
     {
+      "id": "amazon-ergo-1-0",
+      "repo": "Amazon-FMR/Ergo",
+      "coding": 62.68,
+      "noncoding": 57.18
+    },
+    {
       "id": "beam-1-0-501b-a23b",
       "repo": "reflection/Beam-1.0-501B-A23B",
-      "coding": 41.8
+      "coding": 41.26
     },
     {
       "id": "command-a-plus",
       "repo": "CohereLabs/command-a-plus-05-2026-bf16",
-      "coding": 13.25
+      "coding": 13.13
     },
     {
       "id": "deepseek-r1",
       "repo": "deepseek-ai/DeepSeek-R1",
-      "noncoding": 29.36
+      "noncoding": 29.55
     },
     {
       "id": "deepseek-v3-2",
       "repo": "deepseek-ai/DeepSeek-V3.2",
-      "coding": 28.54,
-      "noncoding": 35.16
+      "coding": 28.09,
+      "noncoding": 35.39
     },
     {
       "id": "deepseek-v4-1-flash",
       "repo": "deepseek-ai/DeepSeek-V4.1-Flash",
-      "coding": 55.95,
-      "noncoding": 55.7
+      "coding": 55.56,
+      "noncoding": 55.6
     },
     {
       "id": "deepseek-v4-1-flash-1017",
       "repo": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-      "coding": 64.06,
-      "noncoding": 61.48
+      "coding": 63.4,
+      "noncoding": 61.51
     },
     {
       "id": "deepseek-v4-flash",
       "repo": "deepseek-ai/DeepSeek-V4-Flash-0731",
-      "coding": 48.07,
-      "noncoding": 51.63
+      "coding": 47.72,
+      "noncoding": 51.85
     },
     {
       "id": "deepseek-v4-flash-preview",
       "repo": "deepseek-ai/DeepSeek-V4-Flash",
-      "coding": 36.5,
-      "noncoding": 41.05
+      "coding": 36.0,
+      "noncoding": 41.22
     },
     {
       "id": "deepseek-v4-flash-vision-exp",
       "repo": "deepseek-ai/DeepSeek-V4-Flash-Vision-Exp",
-      "coding": 56.2
+      "coding": 55.81
     },
     {
       "id": "deepseek-v4-pro",
       "repo": "deepseek-ai/DeepSeek-V4-Pro-0813",
-      "coding": 51.37,
-      "noncoding": 53.33
+      "coding": 51.0,
+      "noncoding": 53.49
     },
     {
       "id": "deepseek-v4-pro-preview",
       "repo": "deepseek-ai/DeepSeek-V4-Pro",
-      "coding": 37.79,
-      "noncoding": 45.32
+      "coding": 37.24,
+      "noncoding": 45.41
     },
     {
       "id": "devstral-2",
       "repo": "mistralai/Devstral-2-123B-Instruct-2512",
-      "coding": 22.16
+      "coding": 22.06
+    },
+    {
+      "id": "flint-1-1",
+      "repo": "RecursiveSI/flint-v1.1",
+      "coding": 39.69
     },
     {
       "id": "gemma-4-26b-a4b",
       "repo": "google/gemma-4-26B-A4B-it",
-      "coding": 17.03
+      "coding": 16.59
     },
     {
       "id": "gemma-4-31b",
       "repo": "google/gemma-4-31B-it",
-      "coding": 23.27,
-      "noncoding": 28.27
+      "coding": 22.88,
+      "noncoding": 28.77
     },
     {
       "id": "gemma-4-e2b",
       "repo": "google/gemma-4-E2B-it",
-      "coding": 8.14
+      "coding": 7.98
     },
     {
       "id": "gemma-4-e4b",
       "repo": "google/gemma-4-E4B-it",
-      "coding": 10.78
+      "coding": 10.63
+    },
+    {
+      "id": "glm-4-5",
+      "repo": "zai-org/GLM-4.5",
+      "coding": 22.1
+    },
+    {
+      "id": "glm-4-5-air",
+      "repo": "zai-org/GLM-4.5-Air",
+      "coding": 22.08
     },
     {
       "id": "glm-4-6",
       "repo": "zai-org/GLM-4.6",
-      "coding": 24.61,
-      "noncoding": 30.63
+      "coding": 24.13,
+      "noncoding": 30.71
     },
     {
       "id": "glm-4-7",
       "repo": "zai-org/GLM-4.7",
-      "coding": 33.57,
-      "noncoding": 35.35
+      "coding": 33.11,
+      "noncoding": 35.74
     },
     {
       "id": "glm-5",
       "repo": "zai-org/GLM-5",
-      "coding": 35.14,
-      "noncoding": 44.83
+      "coding": 34.68,
+      "noncoding": 45.05
     },
     {
       "id": "glm-5-1",
       "repo": "zai-org/GLM-5.1",
-      "coding": 41.16,
-      "noncoding": 44.36
+      "coding": 40.72,
+      "noncoding": 44.44
     },
     {
       "id": "glm-5-2",
       "repo": "zai-org/GLM-5.2",
-      "coding": 49.62,
-      "noncoding": 51.81
+      "coding": 49.28,
+      "noncoding": 51.9
     },
     {
       "id": "glm-5-3",
       "repo": "zai-org/GLM-5.3",
-      "coding": 60.87,
-      "noncoding": 56.47
+      "coding": 60.35,
+      "noncoding": 56.62
     },
     {
       "id": "glm-5-3-flash",
       "repo": "zai-org/GLM-5.3-Flash",
-      "coding": 55.54,
-      "noncoding": 48.35
+      "coding": 54.98,
+      "noncoding": 47.95
     },
     {
       "id": "gpt-oss-120b",
       "repo": "openai/gpt-oss-120b",
-      "noncoding": 18.83
+      "noncoding": 19.09
     },
     {
       "id": "granite-4-2-30b",
       "repo": "ibm-granite/granite-4.2-30b",
-      "coding": 20.45
+      "coding": 20.14
     },
     {
       "id": "granite-4-2-3b",
       "repo": "ibm-granite/granite-4.2-3b",
-      "coding": 12.84
+      "coding": 12.69
     },
     {
       "id": "granite-4-2-8b",
       "repo": "ibm-granite/granite-4.2-8b",
-      "coding": 16.3
+      "coding": 16.08
     },
     {
       "id": "hy3",
       "repo": "tencent/Hy3",
-      "coding": 43.18,
-      "noncoding": 44.67
+      "coding": 42.77,
+      "noncoding": 44.81
     },
     {
       "id": "hy3-preview",
       "repo": "tencent/Hy3-preview",
-      "coding": 31.54
+      "coding": 31.2
+    },
+    {
+      "id": "hy4",
+      "repo": "tencent/Hy4",
+      "coding": 62.21
     },
     {
       "id": "hy4-preview",
       "repo": "tencent/Hy4-preview",
-      "coding": 54.34,
-      "noncoding": 59.84
+      "coding": 53.98,
+      "noncoding": 59.36
     },
     {
       "id": "inkling",
       "repo": "thinkingmachines/Inkling",
-      "coding": 34.89,
-      "noncoding": 40.55
+      "coding": 34.52,
+      "noncoding": 40.59
+    },
+    {
+      "id": "inkling-2-mini",
+      "repo": "thinkingmachines/Inkling-2-Mini",
+      "coding": 41.5,
+      "noncoding": 40.21
     },
     {
       "id": "inkling-2-small",
       "repo": "thinkingmachines/Inkling-2-Small",
-      "coding": 53.43
+      "coding": 55.39
     },
     {
       "id": "inkling-small",
       "repo": "thinkingmachines/Inkling-Small",
-      "coding": 34.59,
-      "noncoding": 39.05
+      "coding": 34.32,
+      "noncoding": 39.02
+    },
+    {
+      "id": "k-exaone-2-0",
+      "repo": "LGAI-EXAONE/K-EXAONE-2.0-750B-A37B",
+      "coding": 28.12
+    },
+    {
+      "id": "k-exaone-236b-a23b",
+      "repo": "LGAI-EXAONE/K-EXAONE-236B-A23B",
+      "coding": 18.98
     },
     {
       "id": "k2-horizon-7b",
       "repo": "IFM/K2-Horizon-7B",
-      "coding": 25.93
+      "coding": 25.62
     },
     {
       "id": "kat-coder-v2-5-dev",
       "repo": "Kwaipilot/KAT-Coder-V2.5-Dev",
-      "coding": 28.48
+      "coding": 28.06
     },
     {
       "id": "kimi-k2-5",
       "repo": "moonshotai/Kimi-K2.5",
-      "coding": 32.58,
-      "noncoding": 39.34
+      "coding": 32.05,
+      "noncoding": 40.13
     },
     {
       "id": "kimi-k2-6",
       "repo": "moonshotai/Kimi-K2.6",
-      "coding": 44.23,
-      "noncoding": 48.93
+      "coding": 43.7,
+      "noncoding": 49.01
     },
     {
       "id": "kimi-k2-7-code",
       "repo": "moonshotai/Kimi-K2.7-Code",
-      "coding": 41.25
+      "coding": 40.73
     },
     {
       "id": "kimi-k2-thinking",
       "repo": "moonshotai/Kimi-K2-Thinking",
-      "noncoding": 37.0
+      "coding": 24.91,
+      "noncoding": 37.23
     },
     {
       "id": "kimi-k3",
       "repo": "moonshotai/Kimi-K3",
-      "coding": 54.19,
-      "noncoding": 61.54
+      "coding": 53.76,
+      "noncoding": 61.68
     },
     {
       "id": "kimi-k3-1-pro",
       "repo": "moonshotai/Kimi-K3.1-Pro",
-      "coding": 67.95,
-      "noncoding": 65.98
+      "coding": 66.02,
+      "noncoding": 66.12
     },
     {
       "id": "laguna-m-1",
       "repo": "poolside/Laguna-M.1",
-      "coding": 26.8
+      "coding": 26.37
     },
     {
       "id": "laguna-s-2-1",
       "repo": "poolside/Laguna-S-2.1",
-      "coding": 46.38
+      "coding": 45.81
     },
     {
       "id": "laguna-xs-2",
       "repo": "poolside/Laguna-XS.2",
-      "coding": 23.69
+      "coding": 23.34
+    },
+    {
+      "id": "lfm2-5-24b-a2b",
+      "repo": "LiquidAI/LFM2.5-24B-A2B",
+      "coding": 18.65
     },
     {
       "id": "lfm3-1-7b",
       "repo": "LiquidAI/LFM3-1.7B",
-      "coding": 14.2
+      "coding": 14.03
     },
     {
       "id": "ling-3-0-flash",
       "repo": "inclusionAI/Ling-3.0-flash",
-      "coding": 32.52,
-      "noncoding": 33.46
+      "coding": 32.05
+    },
+    {
+      "id": "ling-3-1-flash-1019",
+      "repo": "inclusionAI/Ling-3.1-flash-1019",
+      "coding": 59.99
     },
     {
       "id": "longcat-2-0",
       "repo": "meituan-longcat/LongCat-2.0",
-      "coding": 46.04
+      "coding": 45.47
     },
     {
       "id": "longcat-2-5",
       "repo": "meituan-longcat/LongCat-2.5",
-      "coding": 61.98
+      "coding": 61.54
     },
     {
       "id": "mellum2-1-12b-a2-5b-thinking",
       "repo": "JetBrains/Mellum2.1-12B-A2.5B-Thinking",
-      "coding": 16.92
+      "coding": 16.69
     },
     {
       "id": "mellum2-12b-a2-5b-thinking",
       "repo": "JetBrains/Mellum2-12B-A2.5B-Thinking",
-      "coding": 6.95
+      "coding": 6.85
     },
     {
       "id": "mimo-v2-5",
       "repo": "XiaomiMiMo/MiMo-V2.5",
-      "coding": 36.05,
-      "noncoding": 40.04
+      "coding": 35.54,
+      "noncoding": 40.94
     },
     {
       "id": "mimo-v2-5-pro",
       "repo": "XiaomiMiMo/MiMo-V2.5-Pro",
-      "coding": 35.71,
-      "noncoding": 41.15
+      "coding": 35.15,
+      "noncoding": 41.51
     },
     {
       "id": "mimo-v2-6-distill-qwen-9b",
       "repo": "XiaomiMiMo/MiMo-V2.6-Distill-Qwen-9B",
-      "coding": 25.36
+      "coding": 24.97
     },
     {
       "id": "mimo-v2-6-flash",
       "repo": "XiaomiMiMo/MiMo-V2.6-Flash-RL",
-      "coding": 54.88,
-      "noncoding": 59.47
+      "coding": 54.4,
+      "noncoding": 59.17
     },
     {
       "id": "mimo-v2-6-pro",
       "repo": "XiaomiMiMo/MiMo-V2.6-Pro-RL",
-      "coding": 54.39,
-      "noncoding": 63.36
+      "coding": 53.81,
+      "noncoding": 63.23
+    },
+    {
+      "id": "minicpm5-15b-a2-5b",
+      "repo": "openbmb/MiniCPM5-15B-A2.5B",
+      "coding": 29.57
+    },
+    {
+      "id": "minimax-m2",
+      "repo": "MiniMaxAI/MiniMax-M2",
+      "coding": 23.33
+    },
+    {
+      "id": "minimax-m2-1",
+      "repo": "MiniMaxAI/MiniMax-M2.1",
+      "coding": 30.87
     },
     {
       "id": "minimax-m2-5",
       "repo": "MiniMaxAI/MiniMax-M2.5",
-      "coding": 32.24
+      "coding": 31.81
     },
     {
       "id": "minimax-m2-7",
       "repo": "MiniMaxAI/MiniMax-M2.7",
-      "coding": 34.36,
-      "noncoding": 31.07
+      "coding": 33.93,
+      "noncoding": 31.52
     },
     {
       "id": "minimax-m3",
       "repo": "MiniMaxAI/MiniMax-M3",
-      "coding": 39.09,
-      "noncoding": 43.79
-    },
-    {
-      "id": "minimax-m3-1-flash",
-      "repo": "MiniMaxAI/MiniMax-M3.1-Flash",
-      "coding": 54.76
+      "coding": 38.44,
+      "noncoding": 43.43
     },
     {
       "id": "mistral-medium-3-5",
       "repo": "mistralai/Mistral-Medium-3.5-128B",
-      "coding": 23.94,
-      "noncoding": 26.19
+      "coding": 23.69,
+      "noncoding": 26.58
     },
     {
       "id": "muse-glimmer-30b",
       "repo": "meta-models/Muse-Glimmer-30B",
-      "coding": 30.99
+      "coding": 30.53
     },
     {
       "id": "muse-spark-open",
       "repo": "meta-models/Muse-Spark-Open-816B-A42B",
-      "coding": 46.65,
-      "noncoding": 57.11
+      "coding": 45.8,
+      "noncoding": 57.08
     },
     {
       "id": "nanbeige4-3-33b",
       "repo": "Nanbeige/Nanbeige4.3-33B",
-      "coding": 53.64
+      "coding": 53.16
+    },
+    {
+      "id": "nanbeige4-3-3b",
+      "repo": "Nanbeige/Nanbeige4.3-3B",
+      "coding": 43.41
+    },
+    {
+      "id": "nemotron-3-5-bolt-74b-a9b",
+      "repo": "nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-BF16",
+      "coding": 34.3
     },
     {
       "id": "nemotron-3-5-lightning",
       "repo": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
-      "coding": 18.27
+      "coding": 18.02
     },
     {
       "id": "nemotron-3-5-super-vl-120b-a12b",
       "repo": "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16",
-      "coding": 34.92
+      "coding": 34.43
     },
     {
       "id": "nemotron-3-super-120b-a12b",
       "repo": "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16",
-      "coding": 22.57
+      "coding": 22.27
     },
     {
       "id": "nemotron-3-ultra-550b-a55b",
       "repo": "nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16",
-      "coding": 30.31,
-      "noncoding": 36.37
+      "coding": 29.91,
+      "noncoding": 37.0
+    },
+    {
+      "id": "nemotron-cascade-2-30b-a3b",
+      "repo": "nvidia/Nemotron-Cascade-2-30B-A3B",
+      "coding": 19.22
     },
     {
       "id": "ornith-1-0-35b",
       "repo": "ornith-ai/Ornith-1.0-35B",
-      "coding": 22.35
+      "coding": 22.09
     },
     {
       "id": "ornith-1-0-397b",
       "repo": "deepreinforce-ai/Ornith-1.0-397B",
-      "coding": 48.66
+      "coding": 48.31
     },
     {
       "id": "ornith-1-0-9b",
       "repo": "deepreinforce-ai/Ornith-1.0-9B",
-      "coding": 26.49
+      "coding": 26.14
     },
     {
       "id": "ornith-1-5-35b-a3b",
       "repo": "ornith-ai/Ornith-1.5-35B-A3B",
-      "coding": 42.06
+      "coding": 41.65
     },
     {
       "id": "qwen3-5-122b-a10b",
       "repo": "Qwen/Qwen3.5-122B-A10B",
-      "noncoding": 40.58
+      "coding": 28.83,
+      "noncoding": 40.8
     },
     {
       "id": "qwen3-5-27b",
       "repo": "Qwen/Qwen3.5-27B",
-      "coding": 25.89,
-      "noncoding": 39.07
+      "coding": 25.49,
+      "noncoding": 39.24
     },
     {
       "id": "qwen3-5-2b",
       "repo": "Qwen/Qwen3.5-2B",
-      "coding": 6.97
+      "coding": 6.83
     },
     {
       "id": "qwen3-5-35b-a3b",
       "repo": "Qwen/Qwen3.5-35B-A3B",
-      "coding": 20.28,
-      "noncoding": 34.94
+      "coding": 20.0,
+      "noncoding": 35.09
     },
     {
       "id": "qwen3-5-397b-a17b",
       "repo": "Qwen/Qwen3.5-397B-A17B",
-      "coding": 32.43,
-      "noncoding": 39.17
+      "coding": 32.03,
+      "noncoding": 39.4
     },
     {
       "id": "qwen3-5-4b",
       "repo": "Qwen/Qwen3.5-4B",
-      "coding": 14.03
+      "coding": 13.85
     },
     {
       "id": "qwen3-5-9b",
       "repo": "Qwen/Qwen3.5-9B",
-      "coding": 20.93
+      "coding": 20.62
     },
     {
       "id": "qwen3-6-27b",
       "repo": "Qwen/Qwen3.6-27B",
-      "coding": 35.3,
-      "noncoding": 36.78
+      "coding": 34.9,
+      "noncoding": 36.99
     },
     {
       "id": "qwen3-6-35b-a3b",
       "repo": "Qwen/Qwen3.6-35B-A3B",
-      "coding": 25.31,
-      "noncoding": 36.42
+      "coding": 24.99,
+      "noncoding": 36.71
     },
     {
       "id": "qwen3-8-2-4t-a95b",
       "repo": "Qwen/Qwen3.8-2.4T-A95B",
-      "coding": 55.62,
-      "noncoding": 59.23
+      "coding": 55.22,
+      "noncoding": 58.98
     },
     {
       "id": "qwen3-8-27b",
       "repo": "Qwen/Qwen3.8-27B",
-      "coding": 46.67,
-      "noncoding": 45.96
+      "coding": 46.28,
+      "noncoding": 42.46
     },
     {
       "id": "qwen3-8-flash-next",
       "repo": "Qwen/Qwen3.8-Flash-Next",
-      "coding": 53.86
+      "coding": 53.66
     },
     {
       "id": "qwen3-coder-30b-a3b",
       "repo": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
-      "coding": 12.03
+      "coding": 11.9
     },
     {
       "id": "qwen3-coder-480b-a35b",
       "repo": "Qwen/Qwen3-Coder-480B-A35B-Instruct",
-      "coding": 22.27
+      "coding": 21.95
+    },
+    {
+      "id": "qwen4-35b-a3b",
+      "repo": "Qwen/Qwen4-35B-A3B",
+      "coding": 54.14
+    },
+    {
+      "id": "recursive-flint",
+      "repo": "RecursiveSI/flint",
+      "coding": 34.38
     },
     {
       "id": "ripple-65b-preview",
       "repo": "ricursiveAI/Ripple-65B-Preview",
-      "coding": 41.68
+      "coding": 41.23
     },
     {
       "id": "spark-x2-5-1-7b",
       "repo": "XHToken/Spark-X2.5-1.7B",
-      "coding": 11.36
+      "coding": 11.21
     },
     {
       "id": "spark-x2-5-4b",
       "repo": "XHToken/Spark-X2.5-4B",
-      "coding": 20.96
+      "coding": 20.65
     },
     {
       "id": "spark-x2-6-1-7b",
       "repo": "XHToken/Spark-X2.6-1.7B",
-      "coding": 19.97
+      "coding": 19.67
     },
     {
       "id": "spark-x2-6-4b",
       "repo": "XHToken/Spark-X2.6-4B",
-      "coding": 29.45
+      "coding": 29.06
     },
     {
       "id": "step-3-7-flash",
       "repo": "stepfun-ai/Step-3.7-Flash",
-      "coding": 38.57
+      "coding": 38.03
     },
     {
-      "id": "step-5-preview",
-      "repo": "stepfun-ai/Step-5-Preview",
-      "coding": 51.9,
-      "noncoding": 52.81
+      "id": "xing4-1-preview",
+      "repo": "XingChen-AGI/Xing4.1-Preview",
+      "coding": 57.62
+    },
+    {
+      "id": "zaya1-5-8b-diffusion",
+      "repo": "Zyphra/ZAYA1.5-8B-Diffusion",
+      "coding": 21.65
     }
   ]
 }

@@ -1427,11 +1427,11 @@ extension EngineController {
             raw["families"] = Array(families.reversed())
             guard let registry = ModelFamilyRegistry(raw),
                   let rows = ModelsInventory(models: [], loadedID: "", registry: registry).families else { return false }
-            guard TopModelRanking.entries.count == 10,
+            guard TopModelRanking.entries.count == 7,
                   TopModelRanking.entries.allSatisfy({ entry in rows.contains(where: { $0.id == entry.id }) }),
-                  TopModelRanking.matching("qwen").map(\.rank) == [1, 3, 4, 5],
+                  TopModelRanking.matching("qwen").map(\.rank) == [1, 2, 3, 5],
                   TopModelRanking.matching("no-such-family").isEmpty,
-                  TopModelRanking.matching("").map(\.rank) == Array(1...10),
+                  TopModelRanking.matching("").map(\.rank) == Array(1...7),
                   TopModelRanking.entries.first(where: { $0.id == "qwen3_5" })?.searchChoices.map(\.query) ==
                       ["Qwen3.5", "Qwen3.6-27B", "Qwen3.8-27B"] else { return false }
             return rows.map(\.name) == ["Decider Flash v1.3", "Decider v1.3", "Elephant 1", "Flint", "Gemma 2", "Gemma 3", "Gemma 3 images", "Gemma 4", "GLM-5.3 Flash", "Granite", "Hy4-flash", "Inkling 2 Mini", "LFM2", "Llama", "LLaMBA",

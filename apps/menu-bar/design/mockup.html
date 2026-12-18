@@ -1,0 +1,1425 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stark menu bar redesign mockup</title>
+<style>
+  /* ---------- tokens ---------- */
+  :root {
+    --bg: #f3f2eb;
+    --surface: #fbfaf5;
+    --raised: #ffffff;
+    --ink: #171b19;
+    --muted: #63675f;
+    --hairline: #dedfd4;
+    --hairline-strong: #c9cabd;
+    --accent: #efcc76;
+    --accent-ink: #171b19;
+    --accent-strong: #a87a14;
+    --accent-soft: #f5e8c2;
+    --success: #2f6b46;
+    --success-soft: #e0e9dd;
+    --warning: #8a5a12;
+    --warning-soft: #f1e3c6;
+    --danger: #9d3a30;
+    --danger-soft: #f2ddd8;
+    --ring: rgba(168, 122, 20, .28);
+    --shadow: 0 26px 80px rgba(23, 27, 25, .22), 0 3px 12px rgba(23, 27, 25, .08);
+    --shadow-sm: 0 1px 2px rgba(23, 27, 25, .07);
+    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  [data-theme="dark"] {
+    --bg: #141614;
+    --surface: #1b1e1b;
+    --raised: #242824;
+    --ink: #f1f0e7;
+    --muted: #a3a79c;
+    --hairline: #32362e;
+    --hairline-strong: #474c41;
+    --accent: #efcc76;
+    --accent-ink: #171b19;
+    --accent-strong: #efcc76;
+    --accent-soft: #3a3218;
+    --success: #7fc79a;
+    --success-soft: #21382a;
+    --warning: #e8b45f;
+    --warning-soft: #3a2f19;
+    --danger: #ef9a8d;
+    --danger-soft: #3c2420;
+    --ring: rgba(239, 204, 118, .32);
+    --shadow: 0 30px 90px rgba(0, 0, 0, .62), 0 3px 12px rgba(0, 0, 0, .42);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, .38);
+  }
+
+  /* ---------- base ---------- */
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; color: var(--ink); font-family: var(--sans); font-size: 13px; line-height: 1.45;
+    -webkit-font-smoothing: antialiased; overflow: hidden;
+    background:
+      radial-gradient(1100px 560px at 12% -12%, color-mix(in srgb, var(--accent) 20%, transparent), transparent 62%),
+      radial-gradient(900px 520px at 108% 112%, color-mix(in srgb, var(--ink) 7%, transparent), transparent 60%),
+      var(--bg);
+  }
+  button { font: inherit; color: inherit; }
+  input, textarea, select { font: inherit; }
+  ::selection { background: var(--accent); color: var(--accent-ink); }
+  .icon { width: 16px; height: 16px; flex: 0 0 auto; }
+  .mono { font-family: var(--mono); }
+  .muted { color: var(--muted); }
+  .spacer { flex: 1; }
+  [hidden] { display: none !important; }
+  body.embed .desktop-hint { display: none; }
+  ::-webkit-scrollbar { width: 11px; height: 11px; }
+  ::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--ink) 18%, transparent); border: 3px solid transparent; background-clip: content-box; border-radius: 8px; }
+  ::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--ink) 30%, transparent); border: 3px solid transparent; background-clip: content-box; }
+  ::-webkit-scrollbar-track { background: transparent; }
+
+  /* ---------- desktop / menu bar ---------- */
+  .menubar {
+    height: 30px; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 16px; font-size: 11.5px; color: var(--muted); user-select: none;
+  }
+  .menubar-left, .menubar-right { display: flex; align-items: center; gap: 12px; }
+  .menubar-left b { color: var(--ink); font-weight: 650; letter-spacing: -.01em; }
+  .mb-logo { height: 16px; width: auto; display: block; }
+  .mb-cat { border: 0; background: none; padding: 3px 5px; cursor: pointer; border-radius: 5px; display: grid; place-items: center; }
+  .mb-cat:hover { background: color-mix(in srgb, var(--ink) 8%, transparent); }
+  [data-theme="dark"] .mb-logo { filter: invert(1); }
+  .desktop { position: relative; height: calc(100vh - 30px); overflow: hidden; }
+  .desktop-hint {
+    position: absolute; left: 28px; bottom: 24px; font-size: 11px; color: color-mix(in srgb, var(--muted) 85%, transparent);
+    display: flex; align-items: center; gap: 7px; user-select: none;
+  }
+  .desktop-hint kbd { font: 10px var(--mono); border: 1px solid var(--hairline-strong); border-radius: 4px; padding: 2px 4px; }
+
+  /* ---------- dropdown ---------- */
+  .drop-scrim { position: fixed; inset: 30px 0 0; z-index: 20; display: none; }
+  .drop-scrim.open { display: block; }
+  .dropdown {
+    position: absolute; top: 7px; right: 16px; width: 358px; z-index: 25;
+    background: var(--raised); border: 1px solid var(--hairline); border-radius: 14px;
+    box-shadow: var(--shadow); padding: 13px; display: none;
+  }
+  .dropdown.open { display: block; animation: pop .15s cubic-bezier(.2, .8, .2, 1) both; }
+  .drop-head { display: flex; align-items: center; gap: 9px; margin-bottom: 11px; }
+  .logo { width: 30px; height: 30px; border-radius: 8px; object-fit: cover; border: 1px solid var(--hairline); background: #fff; }
+  .drop-title { min-width: 0; }
+  .drop-title b { display: block; font-size: 14px; letter-spacing: -.02em; }
+  .drop-title span { display: block; font-size: 10.5px; color: var(--muted); }
+  .status-chip {
+    margin-left: auto; display: inline-flex; align-items: center; gap: 5px;
+    font-size: 10.5px; font-weight: 620; color: var(--success);
+    background: var(--success-soft); border-radius: 999px; padding: 3px 8px;
+  }
+  .status-chip .dot, .harness-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--success); flex: 0 0 6px; }
+  .status-chip .dot.idle { background: var(--hairline-strong); }
+  .harness-dot.idle { background: var(--hairline-strong); }
+  .harness-dot.api { background: var(--accent-strong); }
+
+  .model-card {
+    border: 1px solid var(--hairline); background: var(--surface); border-radius: 10px;
+    padding: 9px 10px 8px; margin-bottom: 10px;
+  }
+  .model-card:hover { border-color: var(--hairline-strong); }
+  .model-card-main { display: block; width: 100%; border: 0; background: none; color: inherit; text-align: left; padding: 0; cursor: pointer; font: inherit; }
+  .model-card-top { display: flex; align-items: baseline; gap: 7px; }
+  .model-card-top b { font-size: 12.4px; font-weight: 620; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .model-card-top span { margin-left: auto; font: 10px var(--mono); color: var(--muted); white-space: nowrap; }
+  .model-card.idle .memory .track span { background: var(--hairline-strong); }
+  .model-card.idle .model-card-top b { color: var(--muted); }
+  .model-actions { display: flex; align-items: center; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--hairline); }
+  .model-actions .btn { height: 25px; }
+  .memory { display: flex; align-items: center; gap: 7px; margin-top: 7px; font-size: 10px; color: var(--muted); }
+  .memory .track { flex: 1; height: 4px; border-radius: 4px; background: color-mix(in srgb, var(--ink) 10%, transparent); overflow: hidden; }
+  .memory .track span { display: block; height: 100%; width: 62%; background: var(--success); border-radius: 4px; }
+  .model-metrics { display: flex; align-items: center; gap: 5px; margin-top: 4px; font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    border: 1px solid var(--hairline-strong); background: var(--raised); color: var(--ink);
+    padding: 6px 11px; border-radius: 8px; font-size: 12.5px; font-weight: 550; cursor: pointer;
+    transition: background .12s ease, border-color .12s ease, transform .1s ease;
+  }
+  .btn:hover { border-color: color-mix(in srgb, var(--ink) 28%, var(--hairline-strong)); }
+  .btn:active { transform: translateY(1px); }
+  .btn:disabled { opacity: .5; cursor: not-allowed; transform: none; }
+  .btn .icon { width: 14px; height: 14px; }
+  .btn.primary { background: var(--accent); border-color: transparent; color: var(--accent-ink); font-weight: 620; }
+  .btn.primary:hover { background: color-mix(in srgb, var(--accent) 88%, var(--ink)); }
+  .btn.ghost { background: none; border-color: transparent; color: var(--muted); }
+  .btn.ghost:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); color: var(--ink); }
+  .btn.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 30%, var(--hairline)); }
+  .btn.sm { padding: 4px 9px; font-size: 11.5px; border-radius: 7px; }
+
+  .drop-primary { width: 100%; height: 34px; margin-bottom: 7px; }
+  .drop-primary .kbd { margin-left: auto; font: 10px var(--mono); opacity: .6; }
+  .drop-secondary { display: flex; gap: 7px; margin-bottom: 12px; }
+  .drop-secondary .btn { flex: 1; font-size: 12px; height: 30px; }
+
+  .drop-section { border-top: 1px solid var(--hairline); padding-top: 9px; }
+  .drop-section-head { display: flex; align-items: center; gap: 8px; padding: 0 2px 5px; }
+  .drop-section-head span { font: 600 10px/1.4 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--muted); }
+  .harness-row {
+    display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none;
+    padding: 6px 8px; border-radius: 7px; cursor: pointer; font-size: 12px; text-align: left;
+  }
+  .harness-row:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); }
+  .harness-row .hname { font-weight: 540; }
+  .harness-row .hstate { margin-left: auto; color: var(--muted); font-size: 10.5px; }
+  .drop-foot { display: flex; align-items: center; gap: 3px; border-top: 1px solid var(--hairline); margin-top: 9px; padding-top: 8px; }
+  .icon-btn {
+    width: 28px; height: 28px; display: grid; place-items: center;
+    border: 1px solid transparent; background: none; border-radius: 7px; cursor: pointer; color: var(--muted);
+  }
+  .icon-btn:hover { background: color-mix(in srgb, var(--ink) 7%, transparent); color: var(--ink); }
+
+  /* ---------- windows ---------- */
+  .win-scrim {
+    position: absolute; inset: 0; z-index: 10; display: none;
+    background: color-mix(in srgb, #101210 20%, transparent);
+    backdrop-filter: blur(1px); -webkit-backdrop-filter: blur(1px);
+  }
+  .win-scrim.open { display: block; animation: fade .15s ease both; }
+  .app-window {
+    position: absolute; z-index: 15; left: 50%; top: 47%; transform: translate(-50%, -50%);
+    display: flex; flex-direction: column; overflow: hidden;
+    background: var(--surface); border: 1px solid var(--hairline); border-radius: 13px;
+    box-shadow: var(--shadow); max-width: calc(100% - 48px); max-height: calc(100% - 44px);
+    animation: winpop .17s cubic-bezier(.2, .8, .2, 1) both;
+  }
+  .win-playground { width: min(690px, calc(100% - 48px)); height: min(570px, calc(100% - 44px)); }
+  .win-models { width: min(820px, calc(100% - 48px)); height: min(610px, calc(100% - 44px)); }
+  .win-connections { width: min(720px, calc(100% - 48px)); height: min(580px, calc(100% - 44px)); }
+  .win-settings { width: min(690px, calc(100% - 48px)); height: min(570px, calc(100% - 44px)); }
+
+  .win-bar {
+    height: 38px; flex: 0 0 38px; display: flex; align-items: center; gap: 9px;
+    padding: 0 12px; border-bottom: 1px solid var(--hairline);
+    background: color-mix(in srgb, var(--surface) 72%, transparent);
+  }
+  .traffic { display: flex; gap: 6px; align-items: center; }
+  .tl { width: 11px; height: 11px; border-radius: 50%; border: 0; padding: 0; display: block; }
+  .tl.red { background: #e0655a; cursor: pointer; }
+  .tl.yellow { background: #e6b44c; }
+  .tl.green { background: #63b56f; }
+  .win-title { font-size: 12px; font-weight: 620; color: var(--ink); }
+  .win-sub { font-size: 10.5px; color: var(--muted); }
+  .win-body { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 20px 20px; }
+  .win-body.flush { padding: 0; overflow: hidden; display: flex; min-height: 0; }
+
+  h2 { margin: 0; font-size: 18px; letter-spacing: -.025em; font-weight: 680; }
+  h3 { margin: 0; font-weight: 620; }
+  .page-sub { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
+  .head-row { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 14px; }
+
+  .seg { display: inline-flex; background: color-mix(in srgb, var(--ink) 7%, transparent); border-radius: 8px; padding: 2px; gap: 2px; }
+  .seg button { border: 0; background: none; padding: 4px 10px; border-radius: 6px; font-size: 11.5px; color: var(--muted); cursor: pointer; }
+  .seg button.on { background: var(--raised); color: var(--ink); box-shadow: var(--shadow-sm); font-weight: 600; }
+
+  .field { display: flex; flex-direction: column; gap: 5px; font-size: 11.5px; color: var(--muted); }
+  .field > span { font-weight: 550; }
+  .input {
+    width: 100%; border: 1px solid var(--hairline-strong); background: var(--raised); color: var(--ink);
+    border-radius: 8px; padding: 7px 9px; font-size: 13px; outline: none; min-width: 0;
+  }
+  .input:focus { border-color: var(--accent-strong); box-shadow: 0 0 0 3px var(--ring); }
+  .input::placeholder { color: color-mix(in srgb, var(--muted) 75%, transparent); }
+  textarea.input { resize: vertical; min-height: 62px; line-height: 1.5; }
+  .input-row { display: flex; gap: 8px; align-items: center; }
+  .input-row .input { flex: 1; }
+
+  .card { background: var(--surface); border: 1px solid var(--hairline); border-radius: 12px; padding: 14px; }
+  .card.raised { background: var(--raised); }
+  .badge {
+    display: inline-flex; align-items: center; gap: 4px; font: 550 10px/1.3 var(--mono);
+    letter-spacing: .01em; padding: 3px 6px; border-radius: 999px;
+    border: 1px solid var(--hairline-strong); color: var(--muted); white-space: nowrap;
+  }
+  .badge.running { background: var(--success-soft); border-color: transparent; color: var(--success); }
+  .badge.gold { background: var(--accent-soft); border-color: transparent; color: var(--ink); }
+  .badges { display: flex; flex-wrap: wrap; gap: 5px; }
+  .callout {
+    display: flex; gap: 9px; padding: 10px 12px; border-radius: 10px;
+    background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent-strong) 18%, transparent);
+    font-size: 11.8px; color: var(--ink);
+  }
+  .callout .icon { color: var(--accent-strong); margin-top: 1px; }
+
+  /* playground */
+  .pg-head { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 13px; }
+  .pg-controls { display: flex; align-items: center; gap: 8px; margin-bottom: 11px; }
+  .pg-select { width: 230px; padding: 5px 8px; font-size: 12px; border-radius: 8px; }
+  .pg-row { display: flex; align-items: center; gap: 6px; margin: 7px 0 10px; }
+  .pg-output {
+    min-height: 150px; max-height: 210px; overflow-y: auto; border: 1px solid var(--hairline);
+    border-radius: 10px; background: var(--raised); padding: 12px 13px; font-size: 12.8px; line-height: 1.55;
+  }
+  .pg-placeholder { color: var(--muted); font-size: 12px; }
+  .pg-metrics {
+    display: flex; flex-wrap: wrap; gap: 14px; margin-top: 8px; font-size: 10.5px; color: var(--muted);
+    min-height: 15px;
+  }
+  .pg-metrics b { color: var(--ink); font-weight: 550; font-family: var(--mono); }
+  .pg-foot { display: flex; align-items: center; gap: 8px; margin-top: 13px; padding-top: 10px; border-top: 1px solid var(--hairline); font-size: 11px; color: var(--muted); }
+  .prose { font-size: 12.8px; line-height: 1.56; }
+  .prose p { margin: 0 0 8px; } .prose p:last-child { margin-bottom: 0; }
+  .prose ul { margin: 2px 0 8px; padding-left: 17px; } .prose li { margin: 2px 0; }
+  .prose strong { font-weight: 650; }
+  .prose pre { margin: 8px 0; padding: 10px 11px; overflow-x: auto; background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px; font: 11.5px/1.55 var(--mono); }
+  .prose code { font-family: var(--mono); font-size: .9em; background: color-mix(in srgb, var(--ink) 7%, transparent); padding: 1px 4px; border-radius: 4px; }
+  .prose pre code { background: none; padding: 0; font-size: inherit; }
+  .prose.streaming::after { content: "▌"; color: var(--accent-strong); margin-left: 1px; animation: blink 1s steps(1) infinite; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--hairline-strong); background: var(--raised); border-radius: 999px; padding: 4px 6px 4px 10px; font-size: 12px; }
+  .chip button { border: 0; background: none; padding: 0 2px; cursor: pointer; color: var(--muted); display: grid; place-items: center; }
+  .chip button:hover { color: var(--danger); }
+  .chip .icon { width: 12px; height: 12px; }
+  .rank-row { margin-bottom: 11px; }
+  .rank-top { display: flex; justify-content: space-between; font-size: 12.3px; margin-bottom: 4px; }
+  .rank-top b { font-family: var(--mono); font-weight: 560; font-variant-numeric: tabular-nums; }
+  .bar { height: 9px; border-radius: 6px; background: color-mix(in srgb, var(--ink) 8%, transparent); overflow: hidden; }
+  .bar span { display: block; height: 100%; width: 0; background: color-mix(in srgb, var(--accent-strong) 45%, var(--hairline-strong)); border-radius: 6px; transition: width .65s cubic-bezier(.2, .8, .2, 1); }
+  .rank-row.top .bar span { background: var(--accent-strong); }
+  .rank-row.top .rank-top { font-weight: 650; }
+  .result-note { color: var(--muted); font-size: 11px; margin-top: 3px; }
+  .pg-result { margin-top: 12px; }
+
+  /* models */
+  .models-layout { display: grid; grid-template-columns: minmax(0, 1fr) 318px; width: 100%; height: 100%; min-height: 0; }
+  .models-main { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+  .models-side { border-left: 1px solid var(--hairline); overflow-y: auto; min-height: 0; padding: 16px; }
+  .list-head { padding: 15px 16px 9px; display: flex; flex-direction: column; gap: 8px; }
+  .list-head .title-row { display: flex; align-items: center; gap: 8px; }
+  .list-head h2 { font-size: 16px; }
+  .search { display: flex; align-items: center; gap: 7px; border: 1px solid var(--hairline-strong); background: var(--raised); border-radius: 8px; padding: 5px 9px; }
+  .search .icon { width: 14px; height: 14px; color: var(--muted); }
+  .search input { flex: 1; border: 0; outline: 0; background: none; color: var(--ink); font-size: 12.5px; min-width: 0; }
+  .filter-row { display: flex; gap: 5px; flex-wrap: wrap; }
+  .filter { border: 1px solid var(--hairline); background: none; color: var(--muted); padding: 3px 8px; border-radius: 999px; font-size: 11px; cursor: pointer; }
+  .filter:hover { color: var(--ink); border-color: var(--hairline-strong); }
+  .filter.on { background: var(--ink); color: var(--surface); border-color: var(--ink); font-weight: 600; }
+  .model-list { padding: 2px 9px 16px; overflow-y: auto; flex: 1; min-height: 0; }
+  .model-row {
+    display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
+    border: 1px solid transparent; background: none; border-radius: 9px; padding: 8px 9px; cursor: pointer;
+  }
+  .model-row:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); }
+  .model-row.selected { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent-strong) 20%, transparent); }
+  .model-icon { width: 30px; height: 30px; flex: 0 0 30px; border-radius: 8px; background: color-mix(in srgb, var(--ink) 7%, transparent); display: grid; place-items: center; color: var(--muted); }
+  .model-row.selected .model-icon { background: color-mix(in srgb, var(--accent-strong) 16%, transparent); color: var(--accent-strong); }
+  .model-icon .icon { width: 15px; height: 15px; }
+  .model-main { min-width: 0; flex: 1; }
+  .model-name { display: block; font-size: 12.6px; font-weight: 580; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .model-sub { display: block; font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+  .empty-list { padding: 34px 16px; text-align: center; color: var(--muted); font-size: 12px; }
+  .model-picks { display: flex; flex-direction: column; gap: 6px; padding: 2px 0 10px; }
+  .pick-head { font: 600 10px/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); padding: 0 2px 2px; }
+  .pick-card {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; align-items: baseline;
+    width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer;
+    border: 1px solid var(--hairline); background: var(--raised); border-radius: 10px; padding: 8px 11px 9px;
+  }
+  .pick-card:hover { border-color: var(--accent-strong); }
+  .pick-card.running { border-color: var(--accent-strong); background: var(--accent-soft); }
+  .pick-label { grid-column: 1 / -1; font: 600 9.5px/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--accent-strong); }
+  .pick-name { font-size: 12.6px; font-weight: 620; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pick-why { grid-column: 1 / -1; color: var(--muted); font-size: 10.8px; line-height: 1.45; }
+  .pick-meta { font-size: 10px; color: var(--muted); white-space: nowrap; display: flex; gap: 8px; align-items: baseline; }
+  .pick-go { color: var(--accent-strong); font-weight: 620; }
+  .pick-sep { display: flex; align-items: center; gap: 8px; padding: 2px 2px 6px; font: 600 10px/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .pick-sep::after { content: ""; flex: 1; height: 1px; background: var(--hairline); }
+  #modelsWindow[data-mode="beginner"] .models-advanced,
+  #connectionsWindow[data-mode="beginner"] .conn-advanced { display: none !important; }
+  #modelsWindow[data-mode="advanced"] .models-beginner,
+  #connectionsWindow[data-mode="advanced"] .conn-beginner { display: none !important; }
+  .inspector h2 { margin: 3px 0 8px; font-size: 16px; letter-spacing: -.02em; font-weight: 680; }
+  .inspector .desc { font-size: 11.8px; color: var(--muted); line-height: 1.55; margin: 9px 0 12px; }
+  .kv { display: flex; justify-content: space-between; gap: 10px; font-size: 11.3px; padding: 5px 0; border-bottom: 1px solid var(--hairline); }
+  .kv:last-of-type { border-bottom: 0; }
+  .kv span { color: var(--muted); }
+  .kv b { font-weight: 550; text-align: right; }
+  .inspector-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+  .inspector-block { margin-top: 14px; }
+  .inspector-block h3 { margin: 0 0 6px; font-size: 10px; text-transform: uppercase; letter-spacing: .08em; font-family: var(--mono); color: var(--muted); font-weight: 600; }
+  .memory-box { background: color-mix(in srgb, var(--ink) 5%, transparent); border-radius: 8px; padding: 9px; font-size: 11px; }
+  .memory-box .memory-top { display: flex; justify-content: space-between; margin-bottom: 6px; }
+  .memory-box .memory-top b { font-family: var(--mono); font-weight: 560; }
+  .progress { height: 5px; border-radius: 5px; background: color-mix(in srgb, var(--ink) 9%, transparent); overflow: hidden; }
+  .progress span { display: block; height: 100%; width: 0; border-radius: 5px; background: var(--accent-strong); transition: width .3s ease; }
+  .add-form { margin: 2px 9px 8px; border: 1px solid var(--hairline); background: var(--surface); border-radius: 10px; padding: 11px; }
+  .add-form .field { margin-bottom: 8px; }
+  .add-row { display: flex; align-items: center; gap: 7px; }
+  .add-status { font-size: 10.5px; color: var(--muted); margin-top: 7px; min-height: 13px; }
+
+  /* connections */
+  .conn-layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; width: 100%; height: 100%; min-height: 0; }
+  .conn-main { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+  .conn-side { border-left: 1px solid var(--hairline); overflow-y: auto; min-height: 0; padding: 16px; }
+  .conn-list { padding: 0 16px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+  .conn-row {
+    display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
+    border: 1px solid var(--hairline); background: var(--surface); border-radius: 10px; padding: 10px 11px; cursor: pointer;
+  }
+  .conn-row:hover { border-color: var(--hairline-strong); }
+  .conn-row.selected { border-color: var(--accent-strong); box-shadow: 0 0 0 3px var(--ring); }
+  .conn-logo { width: 30px; height: 30px; flex: 0 0 30px; border-radius: 8px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent-strong); font-weight: 700; font-size: 11px; }
+  .conn-name { display: block; font-size: 12.6px; font-weight: 600; }
+  .conn-kind { display: block; font-size: 10.5px; color: var(--muted); margin-top: 1px; }
+  .conn-row .badge { margin-left: auto; }
+  .conn-guide { font-size: 11.5px; line-height: 1.5; color: var(--muted); padding: 0 2px 6px; }
+  .conn-guide b { color: var(--ink); font-weight: 620; }
+  .conn-rec { border: 1px solid var(--accent-strong); background: var(--accent-soft); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 9px; }
+  .conn-rec-top { display: flex; align-items: center; gap: 10px; }
+  .conn-rec-top .conn-logo { background: var(--surface); }
+  .conn-rec-top .badge { margin-left: auto; }
+  .conn-rec-why { font-size: 11px; line-height: 1.45; color: var(--muted); }
+  .conn-rec-actions { display: flex; gap: 7px; flex-wrap: wrap; }
+  .conn-steps { margin: 0; padding-left: 18px; font-size: 11.5px; line-height: 1.6; color: var(--muted); }
+  .conn-steps li::marker { color: var(--accent-strong); font-weight: 700; }
+  #connectionsWindow[data-mode="beginner"] .conn-layout { grid-template-columns: minmax(0, 1fr); }
+  #connectionsWindow[data-mode="beginner"] .conn-side { display: none; }
+  .conn-inline { border: 1px solid var(--hairline); border-radius: 10px; background: var(--surface); padding: 12px; display: flex; flex-direction: column; gap: 2px; }
+  .conn-inline .desc { font-size: 11.8px; color: var(--muted); line-height: 1.55; margin: 2px 0 10px; }
+  .conn-inline .inspector-block { margin-top: 12px; }
+  .conn-inline .inspector-actions { margin-top: 10px; }
+
+  /* settings */
+  .settings-body { overflow-y: auto; padding: 18px 22px 30px; }
+  .settings-section { max-width: 100%; }
+  .settings-section + .settings-section { margin-top: 20px; }
+  .settings-section h3 { margin: 0 0 7px; font-size: 10.5px; text-transform: uppercase; letter-spacing: .08em; font-family: var(--mono); color: var(--muted); font-weight: 600; }
+  .settings-card { border: 1px solid var(--hairline); border-radius: 11px; background: var(--surface); padding: 3px 13px; }
+  .setting-row { display: flex; align-items: center; gap: 14px; padding: 10px 0; border-bottom: 1px solid var(--hairline); }
+  .setting-row:last-child { border-bottom: 0; }
+  .setting-row .label { flex: 1; min-width: 0; }
+  .setting-row .label b { display: block; font-size: 12.5px; font-weight: 560; }
+  .setting-row .label small { display: block; color: var(--muted); font-size: 11px; margin-top: 1px; }
+  .switch { position: relative; width: 34px; height: 20px; flex: 0 0 34px; display: inline-block; }
+  .switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; z-index: 2; }
+  .switch span { position: absolute; inset: 0; border-radius: 999px; background: var(--hairline-strong); transition: background .15s ease; }
+  .switch span::after { content: ""; position: absolute; width: 16px; height: 16px; left: 2px; top: 2px; border-radius: 50%; background: var(--raised); box-shadow: var(--shadow-sm); transition: transform .15s ease; }
+  .switch input:checked + span { background: var(--accent-strong); }
+  .switch input:checked + span::after { transform: translateX(14px); }
+  .switch input:focus-visible + span { box-shadow: 0 0 0 3px var(--ring); }
+  .storage-bar { display: flex; height: 8px; border-radius: 6px; overflow: hidden; background: color-mix(in srgb, var(--ink) 8%, transparent); margin: 8px 0 6px; }
+  .storage-bar span { display: block; height: 100%; }
+  .storage-legend { display: flex; gap: 14px; font-size: 10.5px; color: var(--muted); flex-wrap: wrap; }
+  .legend-dot { width: 7px; height: 7px; border-radius: 2px; display: inline-block; margin-right: 4px; }
+
+  /* toast */
+  .toast {
+    position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 16px);
+    background: var(--ink); color: var(--surface); padding: 8px 15px; border-radius: 999px;
+    font-size: 12px; font-weight: 500; z-index: 90; opacity: 0; pointer-events: none;
+    transition: opacity .18s ease, transform .18s ease; box-shadow: var(--shadow-sm);
+    max-width: 80vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes pop { from { opacity: 0; transform: translateY(5px) scale(.995); } to { opacity: 1; transform: none; } }
+  @keyframes winpop { from { opacity: 0; transform: translate(-50%, -49%) scale(.995); } to { opacity: 1; transform: translate(-50%, -50%); } }
+  @keyframes blink { 50% { opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
+  }
+
+  @media (max-width: 760px) {
+    .dropdown { right: 8px; left: 8px; width: auto; }
+    .models-layout, .conn-layout { grid-template-columns: 1fr; }
+    .models-side, .conn-side { display: none; }
+    .win-playground, .win-models, .win-connections, .win-settings { height: calc(100% - 30px); }
+  }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-models" viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13.5a4.5 4.5 0 0 0 6.4.4l2.1-2.1a4.5 4.5 0 0 0-6.4-6.4l-1.2 1.2"/><path d="M14 10.5a4.5 4.5 0 0 0-6.4-.4l-2.1 2.1a4.5 4.5 0 0 0 6.4 6.4l1.2-1.2"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.64 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6h.09A1.7 1.7 0 0 0 10.1 3.05V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9v.09a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1Z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="9.5" r="1.6"/><path d="m4.5 17 4.7-4.4a2 2 0 0 1 2.7 0l2.4 2.2 1.7-1.5a2 2 0 0 1 2.6 0l2.4 2.1"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15 5.5A2 2 0 0 0 13 3.5H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 6.5h16M9 6.5V4.8A1.3 1.3 0 0 1 10.3 3.5h3.4A1.3 1.3 0 0 1 15 4.8v1.7M6.5 6.5l.8 13a1.5 1.5 0 0 0 1.5 1.4h6.4a1.5 1.5 0 0 0 1.5-1.4l.8-13"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10-6.5-10-6.5Z"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.4"/><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="12" r="4"/><path d="M12 12h9M18 12v3M15 12v2"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6.5h16M4 12h16M4 17.5h16"/></symbol>
+  </defs>
+</svg>
+
+<div class="menubar">
+  <div class="menubar-left">
+    <img class="mb-logo" src="../Resources/MenuBarTemplate.png" alt="">
+    <b>Stark</b>
+  </div>
+  <div class="menubar-right">
+    <span>Sun Dec 13</span>
+    <span>9:41</span>
+    <button class="mb-cat" id="mbButton" aria-label="Open Stark menu" title="Stark menu">
+      <img class="mb-logo" src="../Resources/MenuBarTemplate.png" alt="">
+    </button>
+  </div>
+</div>
+
+<div class="desktop">
+  <div class="drop-scrim open" id="dropScrim"></div>
+
+  <!-- dropdown home -->
+  <div class="dropdown open" id="dropdown" role="dialog" aria-label="Stark menu">
+    <div class="drop-head">
+      <img class="logo" src="../Resources/Stark.jpg" alt="">
+      <div class="drop-title"><b>Stark</b><span>Local inference</span></div>
+      <span class="status-chip" id="dropStatus"><span class="dot"></span> Running</span>
+    </div>
+
+    <div class="model-card">
+      <button class="model-card-main" data-open-window="models" title="Open Models">
+        <span class="model-card-top"><b id="dropModelName">Qwen3.8-27B</b><span id="dropModelMeta">4-bit · 15.2 GB</span></span>
+        <span class="memory"><span>Memory</span><span class="track"><span></span></span><span>58 / 96 GB</span></span>
+        <span class="model-metrics" id="dropMetrics"></span>
+      </button>
+      <div class="model-actions">
+        <button class="btn sm" id="dropStartStop"><svg class="icon"><use href="#i-stop"/></svg> Stop model</button>
+        <span class="spacer"></span>
+        <button class="btn ghost sm" data-open-window="models">Change…</button>
+      </div>
+    </div>
+
+    <button class="btn primary drop-primary" data-open-window="models">
+      <svg class="icon"><use href="#i-models"/></svg> Manage models <span class="kbd">⌘M</span>
+    </button>
+    <div class="drop-secondary">
+      <button class="btn" data-open-window="playground"><svg class="icon"><use href="#i-play"/></svg> Open Playground</button>
+      <button class="btn" data-open-window="connections"><svg class="icon"><use href="#i-link"/></svg> Connect a harness</button>
+    </div>
+
+    <div class="drop-section" id="harnessSection">
+      <div class="drop-section-head">
+        <span>Harnesses</span>
+        <span class="spacer"></span>
+        <button class="btn ghost sm" data-open-window="connections" style="padding:2px 6px">Manage</button>
+      </div>
+      <div id="harnessRows"></div>
+    </div>
+
+    <div class="drop-foot">
+      <button class="icon-btn" data-open-window="settings" aria-label="Settings" title="Settings (⌘,)"><svg class="icon"><use href="#i-gear"/></svg></button>
+      <button class="icon-btn" id="dropUpdate" aria-label="Check for updates" title="Check for updates"><svg class="icon"><use href="#i-arrow"/></svg></button>
+      <button class="icon-btn" id="dropTheme" aria-label="Toggle appearance" title="Toggle appearance"><svg class="icon"><use href="#i-moon"/></svg></button>
+      <span class="spacer"></span>
+      <button class="btn ghost sm" id="dropQuit">Quit</button>
+    </div>
+  </div>
+
+  <div class="desktop-hint">
+    <kbd>⌘P</kbd> Playground <kbd>⌘M</kbd> Models <kbd>⌘K</kbd> Connections <kbd>⌘,</kbd> Settings
+  </div>
+
+  <div class="win-scrim" id="winScrim"></div>
+
+  <!-- playground -->
+  <section class="app-window win-playground" id="playgroundWindow" data-window="playground" hidden aria-label="Playground">
+    <div class="win-bar">
+      <div class="traffic"><button class="tl red" data-close-window aria-label="Close Playground"></button><span class="tl yellow"></span><span class="tl green"></span></div>
+      <span class="win-title">Playground</span>
+      <span class="win-sub">Test bench, not a harness</span>
+      <span class="spacer"></span>
+      <button class="btn ghost sm" data-open-window="connections"><svg class="icon"><use href="#i-link"/></svg> Connect harness</button>
+    </div>
+    <div class="win-body">
+      <div class="pg-head">
+        <div>
+          <h2>Playground</h2>
+          <p class="page-sub">One prompt, one result. Nothing is saved to disk.</p>
+        </div>
+      </div>
+
+      <div class="pg-controls">
+        <select class="input pg-select" id="pgModel" aria-label="Model"></select>
+        <div class="seg" id="pgMode">
+          <button class="on" data-mode="chat">Chat</button>
+          <button data-mode="decide">Decide</button>
+        </div>
+        <span class="spacer"></span>
+        <button class="btn ghost sm" id="pgClear">Clear</button>
+      </div>
+
+      <div id="pgChatPane">
+        <textarea class="input" id="pgPrompt" placeholder="Ask the model something, or paste code…"></textarea>
+        <div class="pg-row">
+          <button class="btn ghost sm" id="pgImage"><svg class="icon"><use href="#i-image"/></svg> Attach image</button>
+          <span class="spacer"></span>
+          <button class="btn primary" id="pgRun"><svg class="icon"><use href="#i-play"/></svg> Run</button>
+        </div>
+        <div class="pg-output" id="pgOutput"><span class="pg-placeholder">Output appears here.</span></div>
+        <div class="pg-metrics" id="pgMetrics"></div>
+      </div>
+
+      <div id="pgDecidePane" hidden>
+        <div class="field" style="margin-bottom:9px">
+          <span>Question</span>
+          <input class="input" id="pgQuestion" value="Which language should the new microservice use?">
+        </div>
+        <div class="field" style="margin-bottom:8px">
+          <span>Choices</span>
+          <div class="chips" id="pgChoices"></div>
+        </div>
+        <div class="input-row" style="margin-bottom:9px">
+          <input class="input" id="pgChoiceInput" placeholder="Add a choice and press Return">
+          <button class="btn" id="pgAddChoice">Add</button>
+          <button class="btn primary" id="pgDecideRun"><svg class="icon"><use href="#i-spark"/></svg> Decide</button>
+        </div>
+        <div class="pg-output" id="pgDecideOutput"><span class="pg-placeholder">Ranked choices appear here.</span></div>
+      </div>
+
+      <div class="pg-foot">
+        <svg class="icon" style="color:var(--accent-strong)"><use href="#i-info"/></svg>
+        For real work, connect your harness.
+        <span class="spacer"></span>
+        <button class="btn ghost sm" data-open-window="connections">Open Connections</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- models -->
+  <section class="app-window win-models" id="modelsWindow" data-window="models" data-mode="beginner" hidden aria-label="Models">
+    <div class="win-bar">
+      <div class="traffic"><button class="tl red" data-close-window aria-label="Close Models"></button><span class="tl yellow"></span><span class="tl green"></span></div>
+      <span class="win-title">Models</span>
+      <span class="win-sub" id="installedCount">5 installed</span>
+    </div>
+    <div class="win-body flush">
+      <div class="models-layout">
+        <div class="models-main">
+          <div class="list-head">
+            <div class="title-row">
+              <h2>Models</h2>
+              <div class="seg" id="modelsMode">
+                <button class="on" data-model-mode="beginner">Beginner</button>
+                <button data-model-mode="advanced">Advanced</button>
+              </div>
+              <span class="spacer"></span>
+              <button class="btn primary sm models-advanced" id="addModelBtn"><svg class="icon"><use href="#i-plus"/></svg> Add model</button>
+            </div>
+            <p class="page-sub models-beginner">Pick a model. The recommendations work well for most people.</p>
+            <div class="search">
+              <svg class="icon"><use href="#i-search"/></svg>
+              <input id="modelSearch" placeholder="Search installed and available models…" aria-label="Search models">
+            </div>
+            <div class="filter-row" id="modelFilters">
+              <button class="filter on" data-filter="all">All</button>
+              <button class="filter" data-filter="installed">Installed</button>
+              <button class="filter models-advanced" data-filter="text">Text</button>
+              <button class="filter models-advanced" data-filter="vision">Vision</button>
+              <button class="filter models-advanced" data-filter="decision">Decision</button>
+              <button class="filter models-advanced" data-filter="tools">Tools</button>
+            </div>
+          </div>
+
+          <div class="add-form models-advanced" id="addForm" hidden>
+            <div class="field">
+              <span>Source</span>
+              <div class="input-row">
+                <input class="input" id="addSource" value="Qwen/Qwen3-0.6B" aria-label="Model source">
+                <button class="btn sm" id="addBrowse">Folder…</button>
+              </div>
+            </div>
+            <div class="add-row">
+              <div class="seg" id="addMode"><button class="on" data-mode="text">Text</button><button data-mode="vision">Text + Image</button></div>
+              <span class="spacer"></span>
+              <button class="btn sm" id="addCheck">Check</button>
+              <button class="btn primary sm" id="addInstall" disabled>Install</button>
+            </div>
+            <div class="add-status" id="addStatus">Check compatibility before downloading weights.</div>
+            <div class="progress" id="addProgressWrap" hidden><span id="addProgressBar"></span></div>
+          </div>
+
+          <div class="model-list" id="modelList"></div>
+        </div>
+        <aside class="models-side">
+          <div class="inspector" id="modelDetail"></div>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+  <!-- connections -->
+  <section class="app-window win-connections" id="connectionsWindow" data-window="connections" data-mode="beginner" hidden aria-label="Connections">
+    <div class="win-bar">
+      <div class="traffic"><button class="tl red" data-close-window aria-label="Close Connections"></button><span class="tl yellow"></span><span class="tl green"></span></div>
+      <span class="win-title">Connections</span>
+      <span class="win-sub">Bring your own harness</span>
+    </div>
+    <div class="win-body flush">
+      <div class="conn-layout">
+        <div class="conn-main">
+          <div class="list-head">
+            <div class="title-row">
+              <h2>Connections</h2>
+              <div class="seg" id="connMode">
+                <button class="on" data-conn-mode="beginner">Beginner</button>
+                <button data-conn-mode="advanced">Advanced</button>
+              </div>
+              <span class="spacer"></span>
+              <button class="btn sm" id="testAll"><svg class="icon"><use href="#i-check"/></svg> Test all</button>
+            </div>
+            <p class="page-sub conn-beginner">Stark runs the model on your Mac. Connect the app you use to chat or code with it.</p>
+            <p class="page-sub conn-advanced">Stark serves the model. Your harness owns tools, approvals and history.</p>
+          </div>
+          <div class="conn-list" id="connList"></div>
+        </div>
+        <aside class="conn-side">
+          <div class="inspector" id="connDetail"></div>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+  <!-- settings -->
+  <section class="app-window win-settings" id="settingsWindow" data-window="settings" hidden aria-label="Settings">
+    <div class="win-bar">
+      <div class="traffic"><button class="tl red" data-close-window aria-label="Close Settings"></button><span class="tl yellow"></span><span class="tl green"></span></div>
+      <span class="win-title">Settings</span>
+    </div>
+    <div class="win-body settings-body">
+      <div class="settings-section">
+        <h3>General</h3>
+        <div class="settings-card">
+          <div class="setting-row">
+            <div class="label"><b>Appearance</b><small>Follow the system or force a theme.</small></div>
+            <div class="seg" id="themeSeg">
+              <button data-theme-choice="system">System</button>
+              <button data-theme-choice="light">Light</button>
+              <button data-theme-choice="dark">Dark</button>
+            </div>
+          </div>
+          <div class="setting-row"><div class="label"><b>Open at login</b><small>Start Stark in the menu bar when you sign in.</small></div><label class="switch"><input type="checkbox" checked><span></span></label></div>
+          <div class="setting-row"><div class="label"><b>Show in menu bar</b><small>Keep the Stark icon visible at all times.</small></div><label class="switch"><input type="checkbox" checked><span></span></label></div>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <h3>Generation defaults</h3>
+        <div class="settings-card">
+          <div class="setting-row"><div class="label"><b>Thinking</b><small>Let reasoning models think before answering.</small></div><label class="switch"><input type="checkbox"><span></span></label></div>
+          <div class="setting-row"><div class="label"><b>Multi-token prediction</b><small>Use a draft head when the model supports it. Off for images.</small></div><label class="switch"><input type="checkbox" checked><span></span></label></div>
+          <div class="setting-row"><div class="label"><b>Context size</b><small>Follow the loaded model's maximum.</small></div><div class="seg"><button class="on">Model max</button><button>Custom</button></div></div>
+          <div class="setting-row"><div class="label"><b>Output limit</b><small>Stop long replies at a fixed token count.</small></div><div class="input-row" style="width:150px"><input class="input" type="number" value="1024" aria-label="Output limit"><label class="switch"><input type="checkbox"><span></span></label></div></div>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <h3>Storage</h3>
+        <div class="settings-card">
+          <div class="setting-row"><div class="label"><b>Library folder</b><small class="mono">~/Library/Application Support/Stark/Models</small></div><button class="btn sm" data-stub="Folder picker">Change…</button></div>
+          <div class="setting-row"><div class="label"><b>Download cache</b><small>Reusable source files are kept here.</small></div><button class="btn sm" data-stub="Cache cleared">Clear</button></div>
+        </div>
+        <div style="padding:10px 2px 0">
+          <div class="storage-bar"><span style="width:54%;background:var(--accent-strong)"></span><span style="width:18%;background:color-mix(in srgb,var(--accent-strong) 45%,var(--hairline-strong))"></span><span style="width:10%;background:var(--hairline-strong)"></span></div>
+          <div class="storage-legend">
+            <span><i class="legend-dot" style="background:var(--accent-strong)"></i>Models 184 GB</span>
+            <span><i class="legend-dot" style="background:color-mix(in srgb,var(--accent-strong) 45%,var(--hairline-strong))"></i>Cache 61 GB</span>
+            <span><i class="legend-dot" style="background:var(--hairline-strong)"></i>Free 34 GB</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <h3>Privacy</h3>
+        <div class="settings-card">
+          <div class="setting-row"><div class="label"><b>Playground output</b><small>Kept in memory until Clear or quit. Never written to disk.</small></div><button class="btn sm danger" id="clearPlayground">Clear</button></div>
+          <div class="setting-row"><div class="label"><b>Request content logging</b><small>Prompts, replies and images are not logged.</small></div><span class="badge">Off</span></div>
+          <div class="setting-row"><div class="label"><b>Analytics</b><small>No usage data is collected.</small></div><span class="badge">None</span></div>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <h3>Advanced</h3>
+        <div class="settings-card">
+          <div class="setting-row"><div class="label"><b>Developer mode</b><small>Show worker versions, slots and raw timings.</small></div><label class="switch"><input type="checkbox"><span></span></label></div>
+          <div class="setting-row"><div class="label"><b>Activity inspector</b><small>Live request metrics and generation slots.</small></div><button class="btn sm" data-stub="Activity inspector">Open</button></div>
+          <div class="setting-row"><div class="label"><b>Logs</b><small>Opens a separate window. No prompt or reply content.</small></div><button class="btn sm" data-stub="Logs">Open logs</button></div>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <h3>About</h3>
+        <div class="settings-card">
+          <div class="setting-row"><div class="label"><b>Stark 0.1.0</b><small>Development build · Apple silicon · macOS 26.4+</small></div><button class="btn sm" data-stub="Stark is up to date">Check for updates</button></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+"use strict";
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const icon = (name) => `<svg class="icon"><use href="#${name}"/></svg>`;
+
+const state = {
+  theme: "system",
+  modelsMode: "beginner",
+  connMode: "beginner",
+  runningModel: "qwen38-27b",
+  modelRunning: true,
+  selectedModel: "qwen38-27b",
+  modelFilter: "all",
+  modelQuery: "",
+  selectedConnection: "openwork",
+  expandedConnection: null,
+  pgMode: "chat",
+  pgStreaming: false,
+  pgTimer: null,
+  pgChoices: ["Rust", "TypeScript", "Go", "Python"],
+  pendingRemove: null,
+};
+
+const models = [
+  { id: "qwen38-27b", name: "Qwen3.8-27B", family: "Qwen", quant: "4-bit", size: "15.2 GB", caps: ["Text", "Vision", "Tools"], installed: true, context: "262K", score: 72.4, source: "Qwen/Qwen3.8-27B", desc: "Flagship dense Qwen model. Strong general reasoning and code, with image input and tool calling." },
+  { id: "qwen38-flash", name: "Qwen3.8-Flash-Next", family: "Qwen", quant: "Mixed 4/8-bit", size: "48.6 GB", caps: ["Text", "Vision", "Tools"], installed: true, context: "262K", score: 78.1, source: "pipenetwork/Qwen3.8-Flash-Next-MLX-mixed-4_8bit", desc: "Native hybrid path tuned for long context and high throughput. Large but fast on Apple silicon." },
+  { id: "glm53", name: "GLM-5.3-Flash", family: "GLM", quant: "UD-Q2_K_XL", size: "108.7 GB", caps: ["Text", "Tools"], installed: true, context: "200K", score: 74.9, source: "unsloth/GLM-5.3-Flash-GGUF", desc: "Native hybrid MoE model. Text and tools only; image input and Decision mode are unavailable." },
+  { id: "qwen3-4b", name: "Qwen3-4B-Instruct", family: "Qwen", quant: "BF16", size: "8.1 GB", caps: ["Text"], installed: true, context: "32K", score: 61.2, source: "Qwen/Qwen3-4B-Instruct", desc: "Small dense model for quick drafts and low memory. A good first download." },
+  { id: "decider", name: "Decider Flash v1.3", family: "Decider", quant: "BF16", size: "3.4 GB", caps: ["Decision", "Vision"], installed: true, context: "16K", score: null, source: "perplexity-ai/pplx-decider-flash-v1.3", desc: "Decision-only model. Returns a probability distribution over supplied options and supports one image." },
+  { id: "gemma3-4b", name: "Gemma 3 4B", family: "Gemma", quant: "4-bit", size: "2.9 GB", caps: ["Text", "Vision"], installed: false, context: "128K", score: 55.0, source: "google/gemma-3-4b-it", desc: "Compact multimodal model for light chat and image questions. Available to download." },
+  { id: "qwen06", name: "Qwen3-0.6B", family: "Qwen", quant: "BF16", size: "1.5 GB", caps: ["Text"], installed: false, context: "32K", score: 41.0, source: "Qwen/Qwen3-0.6B", desc: "Tiny model for testing a connection or trying the app with minimal memory." },
+];
+const runningModel = () => models.find((m) => m.id === state.runningModel) || models[0];
+const isRunning = (m) => state.modelRunning && m.id === state.runningModel;
+
+let toastTimer = null;
+function toast(message) {
+  const el = $("#toast");
+  el.textContent = message;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 2400);
+}
+
+/* theme */
+const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+function applyTheme() {
+  const resolved = state.theme === "system" ? (darkQuery.matches ? "dark" : "light") : state.theme;
+  document.documentElement.dataset.theme = resolved;
+  $$("[data-theme-choice]").forEach((b) => b.classList.toggle("on", b.dataset.themeChoice === state.theme));
+}
+darkQuery.addEventListener("change", () => { if (state.theme === "system") applyTheme(); });
+$$("[data-theme-choice]").forEach((b) => b.addEventListener("click", () => { state.theme = b.dataset.themeChoice; applyTheme(); }));
+$("#dropTheme").addEventListener("click", () => {
+  state.theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  applyTheme();
+  toast(`Appearance: ${state.theme === "dark" ? "Dark" : "Light"}`);
+});
+
+/* dropdown */
+function toggleDropdown(open) {
+  $("#dropdown").classList.toggle("open", open);
+  $("#dropScrim").classList.toggle("open", open);
+}
+$("#mbButton").addEventListener("click", () => toggleDropdown(!$("#dropdown").classList.contains("open")));
+$("#dropScrim").addEventListener("click", () => toggleDropdown(false));
+$("#dropStartStop").addEventListener("click", () => {
+  if (state.modelRunning) stopModel();
+  else runModel(state.runningModel);
+});
+
+/* windows */
+function openWindow(name) {
+  toggleDropdown(false);
+  $("#winScrim").classList.add("open");
+  $$(".app-window").forEach((w) => { w.hidden = w.dataset.window !== name; });
+  if (name === "models") renderModels();
+  if (name === "connections") renderConnections();
+  if (name === "playground") renderPlaygroundModel();
+}
+function closeWindows() {
+  $$(".app-window").forEach((w) => { w.hidden = true; });
+  $("#winScrim").classList.remove("open");
+}
+$$("[data-open-window]").forEach((b) => b.addEventListener("click", () => openWindow(b.dataset.openWindow)));
+document.addEventListener("click", (e) => {
+  if (e.target.closest("[data-close-window]")) closeWindows();
+});
+$("#winScrim").addEventListener("click", closeWindows);
+
+/* shared model actions */
+function renderDropdown() {
+  const m = runningModel();
+  $("#dropModelName").textContent = m.name;
+  $("#dropModelMeta").textContent = `${m.quant} · ${m.size}`;
+  $("#dropMetrics").textContent = state.modelRunning
+    ? "840 tok/s in · 42 tok/s out · 1.2 s of 12 s"
+    : "Stopped";
+  $("#dropStatus").innerHTML = state.modelRunning
+    ? `<span class="dot"></span> Running`
+    : `<span class="dot idle"></span> Idle`;
+  $(".model-card").classList.toggle("idle", !state.modelRunning);
+  $("#dropStartStop").innerHTML = state.modelRunning
+    ? `${icon("i-stop")} Stop model`
+    : `${icon("i-play")} Start model`;
+  const connected = connections.filter((c) => c.state === "connected");
+  $("#harnessSection").hidden = connected.length === 0;
+  $("#harnessRows").innerHTML = connected.map((c) => `
+    <button class="harness-row" data-harness="${c.id}">
+      <span class="harness-dot"></span>
+      <span class="hname">${esc(c.name)}</span>
+      <span class="hstate">Connected</span>
+    </button>`).join("");
+  $$("#harnessRows [data-harness]").forEach((b) => b.addEventListener("click", () => {
+    state.selectedConnection = b.dataset.harness;
+    openWindow("connections");
+  }));
+}
+function runModel(id) {
+  state.runningModel = id;
+  state.selectedModel = id;
+  state.modelRunning = true;
+  renderDropdown();
+  renderModels();
+  renderPlaygroundModel();
+  toast(`${runningModel().name} is running`);
+}
+function stopModel() {
+  if (!state.modelRunning) return;
+  state.modelRunning = false;
+  renderDropdown();
+  renderModels();
+  toast("Model stopped");
+}
+$("#dropUpdate").addEventListener("click", () => toast("Stark is up to date"));
+$("#dropQuit").addEventListener("click", () => { toggleDropdown(false); toast("Quit is disabled in the mockup"); });
+
+/* markdown for the playground */
+function md(src) {
+  let s = esc(src);
+  const blocks = [];
+  s = s.replace(/```(\w*)\n([\s\S]*?)```/g, (m, lang, code) => {
+    const i = blocks.length;
+    blocks.push(`<pre><code>${code.replace(/\n$/, "")}</code></pre>`);
+    return `\u0000${i}\u0000`;
+  });
+  s = s.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  const lines = s.split("\n");
+  let out = "";
+  let inList = false;
+  for (const line of lines) {
+    if (/^[-*] /.test(line)) {
+      if (!inList) { out += "<ul>"; inList = true; }
+      out += `<li>${line.slice(2)}</li>`;
+    } else {
+      if (inList) { out += "</ul>"; inList = false; }
+      if (line.trim() !== "") out += `${line}<br>`;
+    }
+  }
+  if (inList) out += "</ul>";
+  s = out.replace(/<br><\/ul>/g, "</ul>").replace(/<\/ul><br>/g, "</ul>");
+  return s.replace(/\u0000(\d+)\u0000/g, (m, i) => blocks[+i]);
+}
+
+/* playground */
+const pgReplies = {
+  code: "Here is the shape I would use:\n```swift\nstruct PrefixKey: Hashable {\n    let tokens: [Int]\n    let context: Int\n}\n```\nKeep the key tied to the exact token sequence and context size. Anything that changes either one should miss the cache.",
+  privacy: "Everything here is processed on your Mac. Stark does not send prompts, images or replies to us. Connected harnesses receive model responses and may handle them under their own policy.",
+  speed: "Three levers usually matter:\n- **Keep the model loaded.** Loading dominates the first request.\n- **Enable MTP where supported.** It drafts tokens and verifies them in one pass.\n- **Watch memory pressure.** Once Metal pages, throughput falls quickly.",
+  default: "Stark runs the model locally, so this reply never leaves the device. For longer work, connect your harness: it owns the agent loop, tools and history. The Playground is here for a quick check, not a full session.",
+};
+function pickReply(text) {
+  if (/\b(code|swift|rust|function|diff|struct)\b/i.test(text)) return pgReplies.code;
+  if (/\b(privacy|data|local|leave|send)\b/i.test(text)) return pgReplies.privacy;
+  if (/\b(slow|speed|fast|performance|token|tok)\b/i.test(text)) return pgReplies.speed;
+  return pgReplies.default;
+}
+function renderPlaygroundModel() {
+  const sel = $("#pgModel");
+  const installed = models.filter((m) => m.installed);
+  sel.innerHTML = installed.map((m) => `<option value="${m.id}" ${m.id === state.runningModel ? "selected" : ""}>${esc(m.name)}${m.caps.includes("Vision") ? " · vision" : ""}</option>`).join("");
+}
+function setPgRunLabel() {
+  const b = $("#pgRun");
+  b.classList.toggle("primary", !state.pgStreaming);
+  b.innerHTML = state.pgStreaming ? `${icon("i-stop")} Stop` : `${icon("i-play")} Run`;
+}
+function pgClear() {
+  clearInterval(state.pgTimer);
+  state.pgStreaming = false;
+  setPgRunLabel();
+  $("#pgOutput").innerHTML = `<span class="pg-placeholder">Output appears here.</span>`;
+  $("#pgMetrics").innerHTML = "";
+  $("#pgPrompt").value = "";
+  $("#pgDecideOutput").innerHTML = `<span class="pg-placeholder">Ranked choices appear here.</span>`;
+}
+$("#pgClear").addEventListener("click", pgClear);
+$("#pgModel").addEventListener("change", (e) => runModel(e.target.value));
+$$("#pgMode [data-mode]").forEach((b) => b.addEventListener("click", () => {
+  state.pgMode = b.dataset.mode;
+  $$("#pgMode [data-mode]").forEach((x) => x.classList.toggle("on", x === b));
+  $("#pgChatPane").hidden = state.pgMode !== "chat";
+  $("#pgDecidePane").hidden = state.pgMode !== "decide";
+}));
+$("#pgImage").addEventListener("click", () => toast("Image attached in the real app"));
+$("#pgRun").addEventListener("click", () => {
+  if (state.pgStreaming) {
+    clearInterval(state.pgTimer);
+    state.pgStreaming = false;
+    setPgRunLabel();
+    const prose = $("#pgOutput .prose");
+    if (prose) { prose.classList.remove("streaming"); prose.insertAdjacentHTML("afterend", `<div class="result-note">Stopped</div>`); }
+    return;
+  }
+  const prompt = $("#pgPrompt").value.trim();
+  if (!prompt) { $("#pgPrompt").focus(); return; }
+  if (!state.modelRunning) {
+    state.modelRunning = true;
+    renderDropdown();
+    toast(`Starting ${runningModel().name}`);
+  }
+  const full = pickReply(prompt);
+  const out = $("#pgOutput");
+  out.innerHTML = `<div class="prose streaming"></div>`;
+  const prose = out.querySelector(".prose");
+  const words = full.split(/(\s+)/);
+  let i = 0;
+  const started = performance.now();
+  state.pgStreaming = true;
+  setPgRunLabel();
+  $("#pgMetrics").innerHTML = `<span>Generating…</span>`;
+  state.pgTimer = setInterval(() => {
+    i += 3;
+    prose.innerHTML = md(words.slice(0, i).join(""));
+    if (i >= words.length) {
+      clearInterval(state.pgTimer);
+      state.pgStreaming = false;
+      setPgRunLabel();
+      prose.classList.remove("streaming");
+      prose.innerHTML = md(full);
+      const elapsed = ((performance.now() - started) / 1000).toFixed(1);
+      $("#pgMetrics").innerHTML = `<span>TTFT <b>0.24 s</b></span><span>Output <b>38.2 tok/s</b></span><span>Prompt <b>1,284 tokens</b></span><span>Elapsed <b>${elapsed} s</b></span><span>Model <b>${esc(runningModel().name)}</b></span>`;
+    }
+  }, 24);
+});
+
+/* decide inside playground */
+function renderPgChoices() {
+  $("#pgChoices").innerHTML = state.pgChoices.map((c, i) => `
+    <span class="chip">${esc(c)}<button data-remove-pg="${i}" aria-label="Remove ${esc(c)}">${icon("i-close")}</button></span>`).join("");
+  $$("#pgChoices [data-remove-pg]").forEach((b) => b.addEventListener("click", () => {
+    state.pgChoices.splice(Number(b.dataset.removePg), 1);
+    renderPgChoices();
+  }));
+}
+function addPgChoice() {
+  const el = $("#pgChoiceInput");
+  const v = el.value.trim();
+  if (!v || state.pgChoices.includes(v) || state.pgChoices.length >= 16) return;
+  state.pgChoices.push(v);
+  el.value = "";
+  renderPgChoices();
+}
+$("#pgAddChoice").addEventListener("click", addPgChoice);
+$("#pgChoiceInput").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addPgChoice(); } });
+$("#pgDecideRun").addEventListener("click", () => {
+  if (state.pgChoices.length < 2) { toast("Add at least two choices"); return; }
+  const raw = state.pgChoices.map((c, i) => 1 / Math.pow(i + 1.2, 1.25) + (hashStr(c) % 17) / 120);
+  const sum = raw.reduce((a, b) => a + b, 0);
+  const pairs = state.pgChoices.map((c, i) => ({ c, p: raw[i] / sum })).sort((a, b) => b.p - a.p);
+  $("#pgDecideOutput").innerHTML = pairs.map((x, i) => `
+    <div class="rank-row ${i === 0 ? "top" : ""}">
+      <div class="rank-top"><span>${esc(x.c)}</span><b>${(x.p * 100).toFixed(1)}%</b></div>
+      <div class="bar"><span data-w="${(x.p * 100).toFixed(1)}"></span></div>
+    </div>`).join("") + `<div class="result-note">A comparative readout, not calibrated confidence.</div>`;
+  requestAnimationFrame(() => $$("#pgDecideOutput .bar span").forEach((s) => { s.style.width = `${s.dataset.w}%`; }));
+});
+function hashStr(s) { let h = 0; for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) % 997; return h; }
+
+/* models */
+const modelPicks = [
+  { id: "qwen3-4b", label: "Best first model", why: "Fast and small. A good choice on almost any Mac." },
+  { id: "qwen38-27b", label: "Best quality", why: "Strong answers and code, if your Mac has the memory." },
+  { id: "qwen38-flash", label: "Long documents", why: "Handles very long inputs, but needs a lot of memory." },
+];
+function renderModels() {
+  const beginner = state.modelsMode === "beginner";
+  $("#modelsWindow").dataset.mode = state.modelsMode;
+  $$("#modelsMode [data-model-mode]").forEach((b) => b.classList.toggle("on", b.dataset.modelMode === state.modelsMode));
+  const q = state.modelQuery.toLowerCase();
+  const pool = beginner ? models.filter((m) => m.installed) : models;
+  const filtered = pool.filter((m) => {
+    const matchFilter = state.modelFilter === "all"
+      || (state.modelFilter === "installed" ? m.installed : m.caps.some((c) => c.toLowerCase() === state.modelFilter));
+    const hay = `${m.name} ${m.family} ${m.caps.join(" ")} ${m.quant}`.toLowerCase();
+    return matchFilter && (!q || hay.includes(q));
+  });
+  const picks = beginner && !q && state.modelFilter === "all"
+    ? modelPicks.map((p) => ({ ...p, m: models.find((m) => m.id === p.id) })).filter((p) => p.m && p.m.installed)
+    : [];
+  const picksHtml = picks.length ? `
+    <div class="pick-head">Recommended</div>
+    <div class="model-picks">
+      ${picks.map((p) => `
+        <button class="pick-card ${isRunning(p.m) ? "running" : ""}" data-pick="${p.m.id}">
+          <span class="pick-label">${esc(p.label)}</span>
+          <span class="pick-name">${esc(p.m.name)}</span>
+          <span class="pick-meta">${esc(p.m.size)}<span class="pick-go">${isRunning(p.m) ? "Running" : "Use this model"}</span></span>
+          <span class="pick-why">${esc(p.why)}</span>
+        </button>`).join("")}
+    </div>
+    <div class="pick-sep">All models</div>` : "";
+  const rows = filtered.map((m) => `
+      <button class="model-row ${m.id === state.selectedModel ? "selected" : ""}" data-model="${m.id}">
+        <span class="model-icon">${icon("i-models")}</span>
+        <span class="model-main">
+          <span class="model-name">${esc(m.name)}</span>
+          <span class="model-sub">${beginner
+            ? `${esc(m.size)}${m.caps.includes("Vision") ? " · reads images" : ""}`
+            : `${esc(m.family)} · ${esc(m.quant)} · ${esc(m.size)}`}</span>
+        </span>
+        <span class="badges">${isRunning(m) ? `<span class="badge running">Running</span>` : m.installed ? `<span class="badge">Installed</span>` : `<span class="badge gold">Available</span>`}</span>
+      </button>`).join("");
+  $("#modelList").innerHTML = picksHtml + (filtered.length ? rows : `<div class="empty-list">No models match this search.<br><span style="font-size:11px">Try a family name or clear the filters.</span></div>`);
+  $$("#modelList .model-row").forEach((b) => b.addEventListener("click", () => {
+    state.selectedModel = b.dataset.model;
+    renderModels();
+  }));
+  $$("#modelList [data-pick]").forEach((b) => b.addEventListener("click", () => {
+    state.selectedModel = b.dataset.pick;
+    runModel(b.dataset.pick);
+  }));
+  $("#installedCount").textContent = `${models.filter((m) => m.installed).length} installed`;
+  renderModelDetail();
+}
+function renderModelDetail() {
+  const m = models.find((x) => x.id === state.selectedModel) || models[0];
+  const run = isRunning(m);
+  const beginner = state.modelsMode === "beginner";
+  $("#modelDetail").innerHTML = `
+    <div class="eyebrow" style="font:600 10px var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--muted)">${beginner ? "Model" : esc(m.family)}</div>
+    <h2>${esc(m.name)}</h2>
+    <div class="badges">
+      ${m.caps.map((c) => `<span class="badge">${esc(c)}</span>`).join("")}
+      ${run ? `<span class="badge running">Running</span>` : m.installed ? `<span class="badge">Installed</span>` : `<span class="badge gold">Available</span>`}
+    </div>
+    <p class="desc">${esc(m.desc)}</p>
+    ${beginner
+      ? `<div class="kv"><span>Memory needed</span><b>${esc(m.size)}</b></div>
+         <div class="kv"><span>Reads images</span><b>${m.caps.includes("Vision") ? "Yes" : "No"}</b></div>`
+      : `<div class="kv"><span>Quantization</span><b>${esc(m.quant)}</b></div>
+         <div class="kv"><span>Weight size</span><b>${esc(m.size)}</b></div>
+         <div class="kv"><span>Context</span><b>${esc(m.context)}</b></div>
+         <div class="kv"><span>Coding score</span><b>${m.score == null ? "Not scored" : m.score.toFixed(1)}</b></div>
+         <div class="kv"><span>Source</span><b class="mono" style="font-size:10px">${esc(m.source)}</b></div>`}
+    <div class="inspector-actions">
+      ${run ? `<button class="btn" id="stopSelected">${icon("i-stop")} Stop</button>` : `<button class="btn primary" id="runSelected">${icon("i-play")} ${beginner ? (m.installed ? "Use this model" : "Get this model") : (m.installed ? "Run" : "Download and run")}</button>`}
+      ${beginner ? "" : `<button class="btn" id="copySource">${icon("i-copy")} Source</button>`}
+      ${m.installed && !beginner ? `<button class="btn danger" id="removeSelected">${icon("i-trash")} Remove</button>` : ""}
+    </div>
+    ${beginner
+      ? `<div class="callout" style="margin-top:12px">${icon("i-info")}<span>Runs on your Mac. Nothing is sent to the internet.</span></div>`
+      : `<div class="inspector-block">
+      <h3>Memory estimate</h3>
+      <div class="memory-box">
+        <div class="memory-top"><span>Weights and workspace</span><b>${esc(m.size)}</b></div>
+        <div class="progress"><span style="width:${m.size.includes("108") ? 88 : m.size.includes("48") ? 58 : 22}%"></span></div>
+        <div class="muted" style="margin-top:6px;font-size:10.5px">Plus KV cache for the context you use. Stark checks available memory before loading.</div>
+      </div>
+    </div>`}`;
+  $("#runSelected")?.addEventListener("click", () => runModel(m.id));
+  $("#stopSelected")?.addEventListener("click", stopModel);
+  $("#copySource")?.addEventListener("click", () => copyText(m.source));
+  $("#removeSelected")?.addEventListener("click", () => {
+    const btn = $("#removeSelected");
+    const now = Date.now();
+    if (state.pendingRemove && state.pendingRemove.id === m.id && now - state.pendingRemove.at < 4000) {
+      models.splice(models.findIndex((x) => x.id === m.id), 1);
+      state.pendingRemove = null;
+      if (state.runningModel === m.id) state.runningModel = models[0].id;
+      state.selectedModel = models[0].id;
+      renderModels();
+      renderDropdown();
+      renderPlaygroundModel();
+      toast(`${m.name} removed`);
+    } else {
+      state.pendingRemove = { id: m.id, at: now };
+      btn.textContent = "Confirm remove";
+      setTimeout(() => { if (state.pendingRemove && state.pendingRemove.id === m.id) { state.pendingRemove = null; renderModelDetail(); } }, 4000);
+    }
+  });
+}
+$("#modelSearch").addEventListener("input", (e) => { state.modelQuery = e.target.value; renderModels(); });
+$$("#modelsMode [data-model-mode]").forEach((b) => b.addEventListener("click", () => {
+  state.modelsMode = b.dataset.modelMode;
+  if (state.modelsMode === "beginner") {
+    if (!["all", "installed"].includes(state.modelFilter)) state.modelFilter = "all";
+    $("#addForm").hidden = true;
+    const selected = models.find((m) => m.id === state.selectedModel);
+    if (!selected || !selected.installed) {
+      const running = models.find((m) => m.id === state.runningModel && m.installed);
+      state.selectedModel = (running || models.find((m) => m.installed) || models[0]).id;
+    }
+  }
+  $$("#modelFilters .filter").forEach((x) => x.classList.toggle("on", x.dataset.filter === state.modelFilter));
+  renderModels();
+}));
+$$("#modelFilters .filter").forEach((b) => b.addEventListener("click", () => {
+  state.modelFilter = b.dataset.filter;
+  $$("#modelFilters .filter").forEach((x) => x.classList.toggle("on", x === b));
+  renderModels();
+}));
+
+/* add model */
+let addMode = "text";
+let addTimer = null;
+$("#addModelBtn").addEventListener("click", () => {
+  const form = $("#addForm");
+  form.hidden = !form.hidden;
+  if (!form.hidden) $("#addSource").focus();
+});
+$$("#addMode [data-mode]").forEach((b) => b.addEventListener("click", () => {
+  addMode = b.dataset.mode;
+  $$("#addMode [data-mode]").forEach((x) => x.classList.toggle("on", x === b));
+}));
+$("#addBrowse").addEventListener("click", () => toast("Folder picker opens in the real app"));
+$("#addCheck").addEventListener("click", () => {
+  $("#addStatus").textContent = "Checking metadata…";
+  setTimeout(() => {
+    $("#addStatus").textContent = `Compatible · Qwen3 dense · ${addMode === "vision" ? "text and image" : "text"} · about 1.5 GB`;
+    $("#addStatus").style.color = "var(--success)";
+    $("#addInstall").disabled = false;
+  }, 650);
+});
+$("#addInstall").addEventListener("click", () => {
+  $("#addInstall").disabled = true;
+  $("#addCheck").disabled = true;
+  $("#addProgressWrap").hidden = false;
+  let pct = 0;
+  addTimer = setInterval(() => {
+    pct = Math.min(100, pct + 5 + Math.random() * 7);
+    $("#addProgressBar").style.width = `${pct}%`;
+    $("#addStatus").textContent = pct < 100 ? `Downloading and preparing… ${Math.round(pct)}%` : "Verifying weights…";
+    if (pct >= 100) {
+      clearInterval(addTimer);
+      const src = $("#addSource").value.trim() || "Qwen/Qwen3-0.6B";
+      const name = src.split("/").pop() || "New model";
+      const id = `added-${Date.now()}`;
+      models.unshift({ id, name, family: name.split("-")[0] || "Local", quant: "BF16", size: "1.5 GB", caps: addMode === "vision" ? ["Text", "Vision"] : ["Text"], installed: true, context: "32K", score: null, source: src, desc: "Added in this mockup session. Ready to run." });
+      state.selectedModel = id;
+      state.runningModel = id;
+      state.modelRunning = true;
+      $("#addForm").hidden = true;
+      $("#addProgressWrap").hidden = true;
+      $("#addProgressBar").style.width = "0%";
+      $("#addStatus").textContent = "Check compatibility before downloading weights.";
+      $("#addStatus").style.color = "var(--muted)";
+      $("#addCheck").disabled = false;
+      $("#addInstall").disabled = true;
+      renderModels();
+      renderDropdown();
+      renderPlaygroundModel();
+      toast(`${name} installed`);
+    }
+  }, 110);
+});
+
+/* connections */
+const connections = [
+  { id: "openwork", name: "OpenWork", kind: "General work harness", plainKind: "General work app", initials: "OW", state: "connected", desc: "Use Stark models inside OpenWork tasks and agents.", what: "OpenWork is the easiest app to use with Stark. Chat, run tasks and use agents in one place.", url: "http://127.0.0.1:8080/v1", key: "sk-stark-9f2c…a41d", action: "Open" },
+  { id: "opencode", name: "OpenCode Desktop", kind: "Coding harness", plainKind: "Coding app", initials: "OC", state: "connected", desc: "Select Stark as the provider in your coding session.", what: "A coding app for writing, reviewing and running code with Stark.", url: "http://127.0.0.1:8080/v1", key: "sk-stark-9f2c…a41d", action: "Open" },
+  { id: "pi", name: "Pi", kind: "Terminal agent", plainKind: "Terminal app", initials: "Pi", state: "idle", desc: "Launch a guarded Pi session in Terminal or iTerm2.", what: "A terminal app for people who like working in the command line.", url: "http://127.0.0.1:8080/v1", key: "sk-stark-9f2c…a41d", action: "Connect" },
+  { id: "custom", name: "Custom app", kind: "OpenAI-compatible", plainKind: "Any compatible app", initials: "API", state: "api", desc: "Copy the base URL, key and model into any compatible client.", what: "Already have an app that speaks the OpenAI format? Connect it with the details below.", url: "http://127.0.0.1:8080/v1", key: "sk-stark-9f2c…a41d", action: "Copy details" },
+];
+function connBadge(s, beginner = state.connMode === "beginner") {
+  return s === "connected"
+    ? `<span class="badge running">${beginner ? "Ready" : "Connected"}</span>`
+    : s === "api"
+      ? `<span class="badge gold">${beginner ? "Details ready" : "API ready"}</span>`
+      : `<span class="badge">${beginner ? "Not connected" : "Not set up"}</span>`;
+}
+function connSteps(c) {
+  return c.id === "custom"
+    ? ["Copy the details below.", "Paste them into your app's provider settings.", "Choose the model and start chatting there."]
+    : c.state === "connected"
+      ? ["Open the app.", "Stark is already listed as a provider.", "Start a chat or task there."]
+      : ["Click Connect.", "Follow the short steps in the app.", "Start a chat or task there."];
+}
+function connDetailHtml(c, beginner, inline) {
+  const showEndpoint = !beginner || c.id === "custom";
+  return `
+    ${inline ? "" : `
+    <div style="font:600 10px var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--muted)">Connection</div>
+    <h2>${esc(c.name)}</h2>
+    <div class="badges">${connBadge(c.state, beginner)}<span class="badge">${esc(beginner ? c.plainKind : c.kind)}</span></div>`}
+    <p class="desc">${esc(beginner ? c.what : c.desc)}</p>
+    ${beginner ? `
+    <div class="inspector-block">
+      <h3>What to do</h3>
+      <ol class="conn-steps">${connSteps(c).map((s) => `<li>${esc(s)}</li>`).join("")}</ol>
+    </div>` : ""}
+    ${showEndpoint ? `
+    <div class="inspector-block">
+      <h3>Endpoint</h3>
+      <div class="kv"><span>Base URL</span><b class="mono" style="font-size:10px">${esc(c.url)}</b></div>
+      <div class="kv"><span>API key</span><b class="mono" style="font-size:10px">${esc(c.key)}</b></div>
+      <div class="kv"><span>Model ID</span><b class="mono" style="font-size:10px">${esc(runningModel().name)}</b></div>
+    </div>` : `
+    <div class="callout" style="margin-top:12px">${icon("i-info")}<span>Nothing to copy. Stark connects to ${esc(c.name)} for you.</span></div>`}
+    <div class="inspector-actions">
+      ${c.state === "idle" ? `<button class="btn primary" data-act="connect">Connect</button>` : ""}
+      ${c.state === "connected" ? `<button class="btn primary" data-act="open">Open app</button>` : ""}
+      <button class="btn" data-act="test">${icon("i-check")} ${beginner ? "Check it works" : "Test"}</button>
+      ${showEndpoint ? `<button class="btn" data-act="copy-url">${icon("i-copy")} Copy URL</button>
+      <button class="btn" data-act="copy-key">${icon("i-key")} Copy key</button>` : ""}
+    </div>
+    <div class="inspector-block">
+      <h3>Access</h3>
+      <div class="callout">${icon("i-lock")}<span>${beginner ? "Only apps on this Mac can connect. Nothing leaves your computer." : "Only apps on this Mac can connect. Requests from browser origins are rejected."}</span></div>
+    </div>`;
+}
+function wireConnDetail(root, c, beginner) {
+  root.querySelector('[data-act="copy-url"]')?.addEventListener("click", () => copyText(c.url));
+  root.querySelector('[data-act="copy-key"]')?.addEventListener("click", () => copyText(c.key));
+  root.querySelector('[data-act="open"]')?.addEventListener("click", () => toast(`Opening ${c.name}`));
+  root.querySelector('[data-act="test"]')?.addEventListener("click", (e) => {
+    const b = e.currentTarget;
+    const label = beginner ? "Check it works" : "Test";
+    b.disabled = true;
+    b.textContent = beginner ? "Checking…" : "Testing…";
+    setTimeout(() => { b.disabled = false; b.innerHTML = `${icon("i-check")} ${label}`; toast(`${c.name} responded in 12 ms`); }, 750);
+  });
+  root.querySelector('[data-act="connect"]')?.addEventListener("click", () => {
+    c.state = "connected";
+    renderConnections();
+    renderDropdown();
+    toast(`${c.name} connected`);
+  });
+}
+function renderConnections() {
+  const beginner = state.connMode === "beginner";
+  $("#connectionsWindow").dataset.mode = state.connMode;
+  $$("#connMode [data-conn-mode]").forEach((b) => b.classList.toggle("on", b.dataset.connMode === state.connMode));
+  $("#testAll").innerHTML = `${icon("i-check")} ${beginner ? "Check all" : "Test all"}`;
+  const rec = connections.find((c) => c.id === "openwork");
+  const others = connections.filter((c) => c.id !== "openwork");
+  const inline = (c) => beginner && state.expandedConnection === c.id
+    ? `<div class="conn-inline" data-inline="${c.id}">${connDetailHtml(c, true, true)}</div>`
+    : "";
+  const row = (c) => `
+    <button class="conn-row ${beginner ? (c.id === state.expandedConnection ? "selected" : "") : (c.id === state.selectedConnection ? "selected" : "")}" data-conn="${c.id}">
+      <span class="conn-logo">${esc(c.initials)}</span>
+      <span style="min-width:0"><span class="conn-name">${esc(c.name)}</span><span class="conn-kind">${beginner ? esc(c.plainKind) : esc(c.kind)}</span></span>
+      ${connBadge(c.state, beginner)}
+    </button>`;
+  $("#connList").innerHTML = beginner ? `
+    <div class="conn-guide"><b>Not sure what this is?</b> Stark runs the model on your Mac. An app you already use connects to it here. Pick an app, open it, and start typing there.</div>
+    <div class="pick-head">Start here</div>
+    <div class="conn-rec" data-rec="${rec.id}">
+      <span class="pick-label">Recommended for most people</span>
+      <div class="conn-rec-top">
+        <span class="conn-logo">${esc(rec.initials)}</span>
+        <span style="min-width:0"><span class="conn-name">${esc(rec.name)}</span><span class="conn-kind">${esc(rec.plainKind)}</span></span>
+        ${connBadge(rec.state, true)}
+      </div>
+      <div class="conn-rec-why">${esc(rec.what)} It works with Stark out of the box, so there is nothing to copy or configure.</div>
+      <div class="conn-rec-actions">
+        <button class="btn primary sm" data-rec-go>${rec.state === "connected" ? `Open ${esc(rec.name)}` : `Set up ${esc(rec.name)}`}</button>
+        <button class="btn sm" data-rec-details>${state.expandedConnection === rec.id ? "Hide details" : "See details"}</button>
+      </div>
+    </div>
+    ${inline(rec)}
+    <div class="pick-sep">Other apps you can use</div>
+    ${others.map((c) => row(c) + inline(c)).join("")}` : connections.map(row).join("");
+  $$("#connList .conn-row").forEach((b) => b.addEventListener("click", () => {
+    state.selectedConnection = b.dataset.conn;
+    if (beginner) state.expandedConnection = state.expandedConnection === b.dataset.conn ? null : b.dataset.conn;
+    renderConnections();
+  }));
+  $("[data-rec-details]")?.addEventListener("click", () => {
+    state.selectedConnection = rec.id;
+    state.expandedConnection = state.expandedConnection === rec.id ? null : rec.id;
+    renderConnections();
+  });
+  $("[data-rec-go]")?.addEventListener("click", () => {
+    state.selectedConnection = rec.id;
+    if (rec.state === "connected") toast(`Opening ${rec.name}`);
+    else { rec.state = "connected"; renderDropdown(); toast(`${rec.name} set up`); }
+    renderConnections();
+  });
+  $$("#connList .conn-inline").forEach((el) => {
+    const c = connections.find((x) => x.id === el.dataset.inline);
+    if (c) wireConnDetail(el, c, true);
+  });
+  renderConnDetail();
+}
+function renderConnDetail() {
+  if (state.connMode === "beginner") { $("#connDetail").innerHTML = ""; return; }
+  const c = connections.find((x) => x.id === state.selectedConnection) || connections[0];
+  $("#connDetail").innerHTML = connDetailHtml(c, false, false);
+  wireConnDetail($("#connDetail"), c, false);
+}
+$("#testAll").addEventListener("click", () => toast("All connections responded"));
+$$("#connMode [data-conn-mode]").forEach((b) => b.addEventListener("click", () => {
+  state.connMode = b.dataset.connMode;
+  if (state.connMode === "beginner") state.expandedConnection = null;
+  renderConnections();
+}));
+
+function copyText(text) {
+  const done = () => toast("Copied");
+  if (navigator.clipboard) navigator.clipboard.writeText(text).then(done).catch(done);
+  else done();
+}
+$$("[data-stub]").forEach((b) => b.addEventListener("click", () => toast(`${b.dataset.stub} opens in the real app`)));
+$("#clearPlayground")?.addEventListener("click", () => { pgClear(); toast("Playground output cleared"); });
+
+/* keyboard */
+document.addEventListener("keydown", (e) => {
+  const meta = e.metaKey || e.ctrlKey;
+  if (meta && e.key.toLowerCase() === "p") { e.preventDefault(); openWindow("playground"); }
+  else if (meta && e.key.toLowerCase() === "m") { e.preventDefault(); openWindow("models"); }
+  else if (meta && e.key.toLowerCase() === "k") { e.preventDefault(); openWindow("connections"); }
+  else if (meta && e.key === ",") { e.preventDefault(); openWindow("settings"); }
+  else if (e.key === "Escape") { closeWindows(); toggleDropdown(false); }
+});
+
+/* init */
+const params = new URLSearchParams(location.search);
+const startMode = params.get("mode");
+if (startMode === "beginner" || startMode === "advanced") {
+  state.modelsMode = startMode;
+  state.connMode = startMode;
+}
+if (["light", "dark", "system"].includes(params.get("theme"))) state.theme = params.get("theme");
+if (params.get("embed") === "1") document.body.classList.add("embed");
+applyTheme();
+renderDropdown();
+renderModels();
+renderConnections();
+renderPgChoices();
+renderPlaygroundModel();
+setPgRunLabel();
+const surface = params.get("surface");
+if (["playground", "models", "connections", "settings"].includes(surface)) openWindow(surface);
+</script>
+</body>
+</html>

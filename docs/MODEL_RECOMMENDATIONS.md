@@ -87,13 +87,14 @@ reuse and its artifact-specific qualification remain unchanged.
 ## Offline llmbench references
 
 `llmbench_catalog_ranking.json` bundles llmbench's published model-level coding
-and non-coding summary scores from the November 17, 2026
+and non-coding summary scores from the December 14, 2026
 [summary-score snapshot](https://llmbench.site/summary/). General Work uses the
 non-coding score; Coding uses the separate coding score.
 
-The recommendation path does not request llmbench at runtime. Hardware checks
-and supported-model discovery remain fresh; Hugging Face metadata lookups are
-separate. Clicking a source link intentionally opens the browser.
+The recommendation path does not request llmbench at runtime. It reads this
+Mac's hardware and ranks recorded starter recipes and installed models locally;
+it performs no Hugging Face metadata lookup. Clicking a source link intentionally
+opens the browser.
 
 ### Selection policy
 
@@ -101,7 +102,7 @@ separate. Clicking a source link intentionally opens the browser.
 2. Match exact parent repositories from the pinned source catalogue. Reviewed export-to-parent bindings also require the exact export repository and revision. No fuzzy names, quantization labels or mutable commands establish identity. Ambiguous parents receive no score. A changed export revision requires another review.
 3. **Quality** selects descending llmbench summary score for the selected task after admission. Alternatives must be within **10 points** of the best admitted model and each offer must represent a distinct parent. Unknown scores never fill alternatives behind a scored choice. With no comparable llmbench evidence, retain the direct benchmark/resource fallback.
 4. **General Work** uses llmbench's **non-coding** score. **Coding** uses its separate coding score; neither is substituted for the other.
-5. **Speed** requires the selected task's parent-model llmbench score to be at least **35** and exact export weights no larger than **25% of physical RAM**. It selects descending score, then smaller runtime and payload for ties. The same 10-point and distinct-parent rules apply.
+5. **Speed** requires the selected task's parent-model llmbench score to be at least **35** and exact export weights no larger than this Mac's Metal working-set budget (the physical-memory share when no GPU budget is reported). It selects descending score, then smaller runtime and payload for ties. The same 10-point and distinct-parent rules apply. When no scored model fits that budget, Speed keeps the budget and ranks admitted models by resource fit and capacity instead, without presenting a score as evidence.
 6. Offer one primary recommendation with up to two alternatives behind a disclosure. Every inherited score is labeled as parent-model reference evidence; its quantization is not claimed equivalent in quality.
 
 Stark's 32K model-specific plan, actual export weights and state remain
@@ -114,22 +115,15 @@ benchmark/resource fallback and Speed reports no qualifying recommendation.
 LiveCodeBench records. Former task/preference API values retain their legacy
 behavior for older clients.
 
-### Guided discovery coverage
+### Candidate coverage
 
-Guided discovery checks a bounded metadata window, not every repository. It
-prioritizes sources with the selected task's llmbench summary score before
-inspecting that window;
-popularity alone must not spend the candidate budget before scored models are
-checked. Registered seeds join the same priority ordering, and overlapping
-Hub queries contribute each repository once. Pinned seeds retain their source
-revision and are not screened using metadata from a different head revision.
-Only downloadable rows cross the subprocess boundary. Its row limit and
-timeout derive from the supported family count, page size, three lookup
-workers and per-family deadline; unavailable pages cannot exhaust the result
-budget. The serialized response retains its 2 MiB bound.
-Search priority does not grant a parent score or waive compatibility,
-template, parser, context or resource checks. In particular, an unreviewed
-quantized export may be discoverable without an admissible guide score.
+The guide considers only Stark's recorded starter recipes and installed models.
+It reads this Mac's hardware once and ranks those candidates locally; it does
+not scan the model catalog, spawn a lookup process or run a benchmark.
+Installed artifacts retain their own source revision, and recorded starters
+retain their pinned revision. Popularity never affects the ranking.
+Compatibility, template, parser, context and resource checks still decide
+admission.
 
 Backend support also does not establish a guided memory plan. Gemma 4 currently
 remains outside guided recommendations because its route-specific memory

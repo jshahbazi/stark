@@ -366,17 +366,10 @@ struct BeginnerChatView: View {
 struct AdvancedModelsHost: View {
     @ObservedObject var engine: EngineController
     @ObservedObject var navigation: ModelManagementState
-    @ObservedObject var interface: StarkInterfacePreferences
-    let selectInterface: (StarkInterfaceMode) -> Void
     let close: () -> Void
     let run: (String) -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack { Spacer(); StarkInterfacePicker(preferences: interface, selected: selectInterface); Spacer() }
-                .padding(.horizontal, 20).padding(.vertical, 12)
-            Divider()
-            ModelsView(engine: engine, navigation: navigation, onDone: close, onRun: run)
-        }
+        ModelsView(engine: engine, navigation: navigation, onDone: close, onRun: run)
     }
 }
