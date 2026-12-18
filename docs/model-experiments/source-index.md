@@ -387,6 +387,7 @@ For before/after results, use the [family speed histories](../MODEL_RESEARCH.md)
 - [ColGrep generation review](../archive/runs/COLGREP_GENERATION_REVIEW.md) · Archived run
 - [Cross-backend idle wake follow-up](../benchmarks/2026-11-08-cross-backend-idle-wake.md) · Benchmark, 2026-11-08
 - [Catalog coding ranking snapshot](../benchmarks/2026-11-14-catalog-coding-ranking.md) · Benchmark, 2026-11-14
+- [Top Models from the llmbench summary snapshot](../benchmarks/2026-12-18-top-models-summary-ranking.md) · Ranking method, 2026-12-18
 - [Stark comparisons: evidence inventory and future benchmark plan](../benchmarks/INFERENCE_COMPARISON_EVIDENCE.md) · Benchmark
 
 ## Shared runtime, catalog and image qualification
