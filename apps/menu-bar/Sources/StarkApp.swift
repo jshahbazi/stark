@@ -1221,21 +1221,18 @@ struct TopModelRanking: Identifiable {
     }
 
     static let entries: [Self] = [
-        .init(id: "qwen4_exp", name: "Qwen3.8 Flash Next", index: 100.0, modelCount: 1, benchmarkCount: 5),
-        .init(id: "glm5_next", name: "GLM-5.3 Flash", index: 97.3, modelCount: 1, benchmarkCount: 8),
-        .init(id: "qwen3_5", name: "Qwen3.5 / 3.8 dense", index: 61.1, modelCount: 6, benchmarkCount: 18,
+        .init(id: "qwen4_moe", name: "Qwen4", index: 100.9, modelCount: 1, benchmarkCount: 4),
+        .init(id: "qwen4_exp", name: "Qwen3.8 Flash Next", index: 100.0, modelCount: 4, benchmarkCount: 4),
+        .init(id: "qwen3_5_moe", name: "Qwen3.5 MoE", index: 77.6, modelCount: 1, benchmarkCount: 5),
+        .init(id: "inkling2_loop", name: "Inkling 2 Mini", index: 77.3, modelCount: 1, benchmarkCount: 6),
+        .init(id: "qwen3_5", name: "Qwen3.5 / 3.8 dense", index: 42.1, modelCount: 5, benchmarkCount: 10,
               searchChoices: [
                   .init(title: "Qwen3.5 dense", query: "Qwen3.5"),
                   .init(title: "Qwen3.6 dense", query: "Qwen3.6-27B"),
                   .init(title: "Qwen3.8 dense", query: "Qwen3.8-27B"),
               ]),
-        .init(id: "qwen3", name: "Qwen3 dense", index: 48.3, modelCount: 3, benchmarkCount: 6),
-        .init(id: "qwen2", name: "Qwen2 dense", index: 41.0, modelCount: 6, benchmarkCount: 17),
-        .init(id: "phi3", name: "Phi-3 dense", index: 34.9, modelCount: 1, benchmarkCount: 4),
-        .init(id: "gemma3_text", name: "Gemma 3 text", index: 25.2, modelCount: 3, benchmarkCount: 9),
-        .init(id: "mistral", name: "Mistral dense", index: 18.3, modelCount: 3, benchmarkCount: 5),
-        .init(id: "llama", name: "Llama dense", index: 13.3, modelCount: 3, benchmarkCount: 13),
-        .init(id: "gemma2", name: "Gemma 2 dense", index: 1.3, modelCount: 1, benchmarkCount: 3),
+        .init(id: "granite", name: "Granite", index: 30.4, modelCount: 3, benchmarkCount: 5),
+        .init(id: "gemma4_text", name: "Gemma 4", index: 27.1, modelCount: 4, benchmarkCount: 8),
     ]
 
     var rank: Int { (Self.entries.firstIndex(where: { $0.id == id }) ?? 0) + 1 }
@@ -4756,13 +4753,13 @@ struct ModelsView: View {
     private func topModelsContent(_ families: [ModelsInventory.Family]?) -> some View {
         LazyVStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Coding index · November 14, 2026").font(.caption.weight(.semibold))
+                Text("llmbench coding index · December 14, 2026").font(.caption.weight(.semibold))
                 Spacer()
                 Link("llmbench.site", destination: URL(string: "https://llmbench.site/data/")!).font(.caption)
             }
-            Text("Top 10 families by shared coding benchmarks. Family averages cover reference models; Flash Next = 100.")
+            Text("Families with published llmbench coding summary scores. Family averages; Flash Next = 100.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                .help("Experimental relative index, not a pass percentage. Coverage and evaluation settings vary. Publisher results do not qualify Stark's quantized models. Phi-3's scored model is Phi-4 Mini.")
+                .help("Relative index from llmbench's published coding summary scores, not a pass percentage. Coverage and evaluation settings vary. Publisher results do not qualify Stark's quantized models. Families without a published coding score are not listed.")
                 .padding(.bottom, 4)
             if TopModelRanking.matching("").isEmpty { noSearchResults("No matching top families") }
             ForEach(TopModelRanking.matching("")) { entry in
@@ -4776,13 +4773,13 @@ struct ModelsView: View {
                         topModelRow(entry)
                     }.buttonStyle(.plain).disabled(family == nil)
                         .help(family == nil ? "Family browsing will be available when Stark is ready." : "Choose which \(entry.name) models to search")
-                        .accessibilityLabel("Rank \(entry.rank), \(entry.name), coding index \(entry.index.formatted(.number.precision(.fractionLength(1)))), based on \(entry.modelCount) reference \(entry.modelCount == 1 ? "model" : "models"), \(entry.benchmarkCount) shared benchmarks, choose a search")
+                        .accessibilityLabel("Rank \(entry.rank), \(entry.name), coding index \(entry.index.formatted(.number.precision(.fractionLength(1)))), based on \(entry.modelCount) reference \(entry.modelCount == 1 ? "model" : "models"), \(entry.benchmarkCount) llmbench benchmarks, choose a search")
                 } else if let choice = entry.searchChoices.first {
                     Button { openTopModelSearch(choice) } label: {
                         topModelRow(entry)
                     }.buttonStyle(.plain).disabled(family == nil)
                         .help(family == nil ? "Family browsing will be available when Stark is ready." : "Browse \(entry.name) models")
-                        .accessibilityLabel("Rank \(entry.rank), \(entry.name), coding index \(entry.index.formatted(.number.precision(.fractionLength(1)))), based on \(entry.modelCount) reference \(entry.modelCount == 1 ? "model" : "models"), \(entry.benchmarkCount) shared benchmarks")
+                        .accessibilityLabel("Rank \(entry.rank), \(entry.name), coding index \(entry.index.formatted(.number.precision(.fractionLength(1)))), based on \(entry.modelCount) reference \(entry.modelCount == 1 ? "model" : "models"), \(entry.benchmarkCount) llmbench benchmarks")
                 }
             }
         }
@@ -4801,8 +4798,8 @@ struct ModelsView: View {
                 Text(entry.name).font(.callout.weight(.medium))
                 HStack(spacing: 10) {
                     Text("Based on \(entry.modelCount) reference \(entry.modelCount == 1 ? "model" : "models")")
-                    Text("\(entry.benchmarkCount) shared benchmarks")
-                        .help("Distinct benchmark results used in comparisons involving this family's reference models. Each benchmark counts once across the family; coverage varies by model.")
+                    Text("\(entry.benchmarkCount) llmbench benchmarks")
+                        .help("Benchmark results behind the best-scored reference model in this family. Each llmbench benchmark counts once; coverage varies by model.")
                 }.font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
