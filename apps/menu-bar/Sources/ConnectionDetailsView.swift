@@ -103,6 +103,10 @@ struct ConnectionDetailsView: View {
                 }
             } else {
                 advancedContent
+                if inspectedApp == .custom {
+                    Rectangle().fill(StarkTheme.hairline).frame(height: 1)
+                    apiKeyField.padding(.horizontal, 16).padding(.vertical, 10)
+                }
             }
             Rectangle().fill(StarkTheme.hairline).frame(height: 1)
             HStack {
@@ -695,8 +699,6 @@ struct ConnectionDetailsView: View {
                 field("Base URL", value: engine.apiBaseURL, placeholder: "Unavailable")
                 Divider()
                 modelSettings
-                Divider()
-                apiKeyField
             }
             .padding(14).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
             Label(hasKey ? "Saved securely. These settings stay the same when Stark restarts."
@@ -707,33 +709,29 @@ struct ConnectionDetailsView: View {
     }
 
     private var apiKeyField: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("API key").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button(revealKey ? "Hide" : "Show") { revealKey.toggle() }.disabled(!hasKey)
-                    .accessibilityLabel(revealKey ? "Hide API key" : "Show API key")
-                Button("Copy") { copy(engine.apiKey, label: "API key", sensitive: true) }.disabled(!hasKey)
-                    .accessibilityLabel("Copy API key")
-            }
+        // Use the full window width so all 64 characters fit without wrapping or scrolling.
+        HStack(spacing: 10) {
+            Text("API key").font(.system(size: 12, weight: .semibold)).foregroundStyle(StarkTheme.ink)
             Group {
                 if hasKey && revealKey {
-                    // Keep the 64 hex digits on two single-line rows so text layout cannot add hyphens.
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: String(engine.apiKey.prefix(32)))
-                        Text(verbatim: String(engine.apiKey.dropFirst(32)))
-                    }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Text(verbatim: engine.apiKey))
+                    Text(verbatim: engine.apiKey)
                 } else {
                     Text(hasKey ? String(repeating: "•", count: 24) : "Unavailable")
                         .accessibilityLabel(hasKey ? "API key hidden" : "Unavailable")
                 }
             }
             .font(.system(size: 12, design: .monospaced))
-            .lineLimit(1).minimumScaleFactor(0.75)
+            .lineLimit(1).fixedSize()
             .textSelection(.disabled).privacySensitive()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(StarkTheme.surface, in: RoundedRectangle(cornerRadius: 7))
+            Button(revealKey ? "Hide" : "Show") { revealKey.toggle() }.disabled(!hasKey)
+                .accessibilityLabel(revealKey ? "Hide API key" : "Show API key")
+            Button("Copy") { copy(engine.apiKey, label: "API key", sensitive: true) }.disabled(!hasKey)
+                .accessibilityLabel("Copy API key")
         }
+        .buttonStyle(StarkButtonStyle(small: true))
     }
 
     private var modelSettings: some View {

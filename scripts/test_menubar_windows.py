@@ -897,9 +897,9 @@ extension ConnectionDetailsView {
         !beginnerKeyField.selectable && (!hasKey || beginnerKeyField.value == String(repeating: "•", count: 16))
     }
     var windowFixtureKeyFits: Bool {
-        // The 300-point inspector has 16-point insets and 14-point card padding on each side.
-        let field = NSHostingView(rootView: apiKeyField.frame(width: 240))
-        return field.fittingSize.height <= (revealKey ? 68 : 52)
+        // Check the uncompressed row including both buttons against the 720-point window's insets.
+        let size = NSHostingView(rootView: apiKeyField.fixedSize()).fittingSize
+        return size.width <= 720 - 2 * 16 && size.height <= 32
     }
 
     func windowFixtureExportMatches(servesChat: Bool, selectedMatches: Bool) -> Bool {
