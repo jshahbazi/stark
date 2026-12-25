@@ -3,6 +3,8 @@ name = "stark-stock-vllm-comparison"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+  # GHSA-rr9w-vmjp-9cg9 is fixed upstream ahead of the 13.1.0 release.
+  "pillow @ https://github.com/python-pillow/Pillow/archive/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08.tar.gz",
   "vllm @ https://github.com/vllm-project/vllm/releases/download/v0.32.0/vllm-0.32.0%2Bcpu-cp38-abi3-macosx_11_0_arm64.whl",
   "vllm-metal @ https://github.com/vllm-project/vllm-metal/releases/download/v0.32.0/vllm_metal-0.32.0-cp312-cp312-macosx_15_0_arm64.whl",
 ]
@@ -12,5 +14,6 @@ environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'"]
 # GHSA-mf5v-w3w3-f6cg: bound traceparent parsing in the OpenTelemetry API.
 constraint-dependencies = ["certifi>=2026.10.19", "opentelemetry-api>=1.45.2"]
 # vLLM 0.32.0 pins setuptools 78.1.1, below the GHSA-h35f-9h28-mq5c fix.
-# The benchmark uses prebuilt wheels; see ../README.md for the scoped override.
-override-dependencies = ["setuptools==84.1.0"]
+# Both 0.32.0 wheels cap Transformers below the GHSA-p9cj-vqc4-6qf6 fix.
+# See ../README.md for the scope and verification limits of these overrides.
+override-dependencies = ["setuptools==84.1.0", "transformers==5.25.1"]

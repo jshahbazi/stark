@@ -1,9 +1,8 @@
 # Stock benchmark runtimes
 
-The `mlx` project preserves its exact dependency lock from the
+The current projects include dependency updates since the
 [2026-10-19 stock-engine pilot](../../docs/benchmarks/STOCK_ENGINE_BENCHMARK_2026_10_19.md).
-The `vllm` project contains the separately identified 2026-10-21 dependency
-refresh below. The pilot's original vLLM 0.31.0 recipe and lock remain available
+The pilot's original vLLM 0.31.0 recipe and lock remain available
 at packet commit
 [`4adfae080a2d32152bfb3f362b26e6ab49da02ce`](https://github.com/jshahbazi/stark/tree/4adfae080a2d32152bfb3f362b26e6ab49da02ce/tools/stock_benchmark/vllm).
 The original lock SHA-256 is
@@ -20,6 +19,28 @@ UV_PROJECT_ENVIRONMENT=/absolute/path/to/task-runtime/mlx/.venv uv run --project
 Set `UV_CACHE_DIR` to a task-owned cache path. Do not rely on globally
 installed modules. Serialize measured GPU work on the benchmark host and record
 background activity and timing exclusions.
+
+## Current security pins
+
+Both MLX locks, the Phi3 reference version check and the vLLM lock use
+Transformers 5.25.1 for
+[GHSA-p9cj-vqc4-6qf6](https://github.com/advisories/GHSA-p9cj-vqc4-6qf6).
+The vLLM and vLLM Metal 0.32.0 wheels declare a Transformers upper bound
+below 5.20.0. Only this benchmark overrides that bound. The matched 0.35.0
+wheels accept 5.25.1 but introduce a dependency on orjson 3.13.0 with
+blocking advisories. Revisit the override when a compatible pair clears
+the lockfile scan.
+
+The vLLM lock also pins the [Pillow ImageMath fix](https://github.com/python-pillow/Pillow/commit/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08)
+by revision and archive hash pending Pillow 13.1.0. Building Pillow from
+source requires a C compiler, JPEG and zlib development headers.
+
+Both MLX environments passed import checks. The vLLM environment passed
+imports and `vllm serve --help`. These checks cover startup only. Record
+the new lock hashes and qualify inference separately before comparing results.
+Earlier measurements retain their original environments.
+
+## Benchmark adapters
 
 The MLX runtime uses stock `mlx_lm.utils.load` and `stream_generate`; its
 worker keeps prompt and output payloads on a private pipe and writes only

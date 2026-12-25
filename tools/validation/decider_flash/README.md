@@ -7,12 +7,20 @@ not copy, patch, or install that source. It does not download checkpoints.
 
 The dependency versions follow the upstream `source/pyproject.toml` and
 `requirements.txt` at revision
-`d06fb3f2d97e0a52325a0d463c450cf0338f44fe`, with one security override:
-Pillow is pinned to **13.0.0** instead of upstream's vulnerable 12.3.0. The
-official model source and snapshot remain unchanged. Historical qualifications
-using 12.3.0 keep their original environment identity; new runs record the
-updated lockfile separately. Use the project environment with
-`uv sync --locked`. Start a child process with:
+`d06fb3f2d97e0a52325a0d463c450cf0338f44fe` with these security updates.
+
+- Transformers 5.25.1 includes the fix for
+  [GHSA-p9cj-vqc4-6qf6](https://github.com/advisories/GHSA-p9cj-vqc4-6qf6).
+  It requires Hugging Face Hub 2.4 or later in the 2.x series, pinned here to 2.8.0.
+- Pillow is built from the [upstream ImageMath fix](https://github.com/python-pillow/Pillow/commit/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08)
+  for [GHSA-rr9w-vmjp-9cg9](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9).
+  The lock pins the source archive hash. Building it requires a C compiler,
+  JPEG and zlib development headers. Revisit this pin when 13.1.0 ships.
+
+The official model source and snapshot remain unchanged. Historical
+qualifications keep their original environment identity. Record the new lock
+hash and revalidate before using new runs as reference evidence.
+Use `uv sync --locked` and start a child process with the following command.
 
 ```sh
 uv run --project tools/validation/decider_flash --locked \
