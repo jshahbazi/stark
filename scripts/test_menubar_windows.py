@@ -685,7 +685,8 @@ extension AppDelegate {
             for (otherApps, advanced, revealKey) in [(false, false, false), (true, false, false), (true, true, true)] {
                 let view = ConnectionDetailsView.windowFixture(engine: engine, otherApps: otherApps,
                                                                advanced: advanced, revealKey: revealKey)
-                guard view.windowFixtureServesChat == servesChat,
+                guard view.windowFixtureKeyIsProtected,
+                      view.windowFixtureServesChat == servesChat,
                       view.windowFixtureExportMatches(servesChat: servesChat, selectedMatches: servesChat),
                       view.windowFixtureInspectedID == (hasModels ? "fixture/chat-model" : "") else { return false }
                 let window = delegate.window(title: "Stark — Connections", view: view, resizable: false)
@@ -861,8 +862,12 @@ CONNECTION_FIXTURE = r"""
 extension ConnectionDetailsView {
     static func windowFixture(engine: EngineController, otherApps: Bool, advanced: Bool,
                               revealKey: Bool, inspectedModel: String = "") -> Self {
-        var result = Self(engine: engine, manage: {}, close: {})
+        var result = Self(engine: engine, manage: {}, close: {}, initialMode: advanced ? .advanced : .beginner)
         result._section = State(initialValue: otherApps ? .other : .apps)
+        if otherApps {
+            result._expandedApp = State(initialValue: "custom")
+            result._copyStatus = State(initialValue: "Copied API key")
+        }
         result._windowFixtureAdvancedExpanded = State(initialValue: advanced)
         result._revealKey = State(initialValue: revealKey)
         result._inspectedModelID = State(initialValue: inspectedModel)
@@ -871,6 +876,9 @@ extension ConnectionDetailsView {
 
     var windowFixtureServesChat: Bool { !modelID.isEmpty }
     var windowFixtureInspectedID: String { displayedModelID }
+    var windowFixtureKeyIsProtected: Bool {
+        !beginnerKeyField.selectable && (!hasKey || beginnerKeyField.value == String(repeating: "•", count: 16))
+    }
 
     func windowFixtureExportMatches(servesChat: Bool, selectedMatches: Bool) -> Bool {
         guard let data = connectionInfo.json?.data(using: .utf8),

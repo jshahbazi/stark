@@ -12,7 +12,7 @@ struct ConnectionDetailsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var section = Section.apps
     @State private var revealKey = false
-    @State private var copied = ""
+    @State private var copyStatus = ""
     @State private var inspectedModelID = ""
     @State private var portText = ""
     @State private var confirmRegeneration = false
@@ -109,7 +109,14 @@ struct ConnectionDetailsView: View {
                 Label("Only on this Mac · Keep Stark open", systemImage: "laptopcomputer")
                     .font(.caption).foregroundStyle(StarkTheme.muted)
                 Spacer()
-                if hasMoreBelow {
+                if !copyStatus.isEmpty {
+                    Text(copyStatus).font(.caption.weight(.medium)).foregroundStyle(StarkTheme.ink)
+                        .task(id: copyStatus) {
+                            try? await Task.sleep(for: .seconds(4))
+                            if !Task.isCancelled { copyStatus = "" }
+                        }
+                    Spacer()
+                } else if hasMoreBelow {
                     Label("Scroll for more", systemImage: "chevron.down")
                         .font(.caption.weight(.medium)).foregroundStyle(StarkTheme.muted)
                     Spacer()
@@ -121,13 +128,13 @@ struct ConnectionDetailsView: View {
         .background(StarkTheme.bg)
         .onAppear { portText = String(engine.apiPort) }
         .onChange(of: engine.apiPort) { _, port in portText = String(port) }
-        .onChange(of: engine.apiKey) { _, _ in revealKey = false }
+        .onChange(of: engine.apiKey) { _, _ in revealKey = false; copyStatus = "" }
         .onChange(of: engine.loadedID) { _, _ in inspectedModelID = "" }
-        .onChange(of: section) { _, _ in revealKey = false; copied = "" }
+        .onChange(of: section) { _, _ in revealKey = false; copyStatus = "" }
         .onChange(of: mode) { _, value in
             if value == .beginner { expandedApp = nil }
             hasMoreBelow = false
-            revealKey = false; copied = ""
+            revealKey = false; copyStatus = ""
         }
         .onDisappear { revealKey = false }
     }
@@ -139,10 +146,6 @@ struct ConnectionDetailsView: View {
                     modelSummary
                     if engine.apiMessage != "Local API is available on this Mac." { apiStatus }
                     ForEach(AdvancedApp.allCases) { app in advancedRow(app) }
-                    if !copied.isEmpty {
-                        Text("Copied \(copied)").font(.system(size: 11)).foregroundStyle(StarkTheme.muted)
-                            .padding(.horizontal, 2).padding(.top, 4)
-                    }
                 }
                 .padding(12)
             }
@@ -424,7 +427,7 @@ struct ConnectionDetailsView: View {
                     ? ["Click Open Pi.", "Start a session in your terminal.", "Stark is already the default provider."]
                     : ["Click Set up and open Pi.", "Choose your terminal if you want a different one.", "Start a session in Pi."]
             case .custom:
-                return ["Copy the details below.", "Paste them into your app’s provider settings.", "Choose the model and start chatting there."]
+                return ["Choose an OpenAI-compatible provider in your app.", "Copy and paste each setting separately. Use Copy key for the API key.", "Choose the model and start chatting there."]
             default:
                 return connected
                     ? ["Open the app.", "Stark is already listed as a provider.", "Start a chat or task there."]
@@ -569,9 +572,14 @@ struct ConnectionDetailsView: View {
         VStack(alignment: .leading, spacing: 0) {
             StarkEyebrow(text: "Endpoint").padding(.bottom, 2)
             StarkKeyValue(key: "Base URL", value: engine.apiBaseURL.isEmpty ? "Unavailable" : engine.apiBaseURL, mono: true)
-            StarkKeyValue(key: "API key", value: hasKey ? String(repeating: "•", count: 16) : "Unavailable", mono: true)
+            beginnerKeyField
             StarkKeyValue(key: "Model ID", value: displayedModelID.isEmpty ? "Install a model first" : displayedModelID, mono: true)
         }
+    }
+
+    private var beginnerKeyField: StarkKeyValue {
+        StarkKeyValue(key: "API key", value: hasKey ? String(repeating: "•", count: 16) : "Unavailable",
+                      mono: true, selectable: false)
     }
 
     private var beginnerAccess: some View {
@@ -802,7 +810,8 @@ struct ConnectionDetailsView: View {
     }
 
     private func copy(_ value: String, label: String, sensitive: Bool = false) {
-        copied = ConnectionClipboard.write(value, sensitive: sensitive) ? label : ""
+        copyStatus = ConnectionClipboard.write(value, sensitive: sensitive)
+            ? "Copied \(label)" : "Couldn’t copy \(label). Try again."
     }
 }
 

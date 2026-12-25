@@ -116,16 +116,21 @@ struct StarkKeyValue: View {
     let key: String
     let value: String
     var mono = false
+    var selectable = true
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text(key).font(.system(size: 11.3)).foregroundStyle(StarkTheme.muted)
             Spacer(minLength: 0)
-            Text(value)
+            let field = Text(value)
                 .font(mono ? .system(size: 10.5, design: .monospaced) : .system(size: 11.3))
                 .foregroundStyle(StarkTheme.ink)
                 .multilineTextAlignment(.trailing)
-                .textSelection(.enabled)
+            if selectable {
+                field.textSelection(.enabled)
+            } else {
+                field.textSelection(.disabled)
+            }
         }
         .padding(.vertical, 5)
         .overlay(alignment: .bottom) { Rectangle().fill(StarkTheme.hairline).frame(height: 1) }

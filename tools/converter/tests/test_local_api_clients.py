@@ -77,6 +77,37 @@ def test_managed_capability_authenticates_only_supported_routes(api):
     assert not value._client_requests
 
 
+def test_bearer_scheme_and_spacing_preserve_credential_and_scope(api):
+    value, _clock = api
+    grant(value)
+    for prefix in ("bearer ", "BEARER ", "Bearer  ", "bEaReR   "):
+        for key in (MASTER, CAP):
+            assert request(value, key, headers={"Authorization": prefix + key})[0] == 200
+    headers = {"Authorization": "bearer  " + CAP + " \t"}
+    assert request(value, CAP, headers=headers)[0] == 200
+    assert request(value, CAP, path="/v1/admin", headers=headers)[0] == 403
+    value.revoke_clients(value.api_session, "openwork-peer")
+    assert request(value, CAP, headers=headers)[0] == 401
+
+
+def test_bearer_requires_one_exact_case_sensitive_key(api):
+    value, _clock = api
+    grant(value)
+    for key in (MASTER, CAP):
+        for auth in (
+            key,
+            "Basic " + key,
+            "Bearer" + key,
+            "Bearer\t" + key,
+            "Bearer " + key.upper(),
+            "Bearer " + key[:32] + " " + key[32:],
+            "Bearer " + key + ", Bearer " + key,
+            "Bearer Bearer " + key,
+        ):
+            status, body = request(value, key, headers={"Authorization": auth})
+            assert status == 401 and json.loads(body)["error"]["code"] == "invalid_api_key"
+
+
 def test_managed_auth_keeps_host_origin_and_duplicate_header_protections(api):
     value, _clock = api
     grant(value)

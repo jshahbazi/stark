@@ -398,8 +398,13 @@ class LocalAPI:
                 hostname = urlsplit("//" + host).hostname
                 if hostname not in {"127.0.0.1", "localhost", "::1"}:
                     raise APIError(403, "Host is not allowed", "host_not_allowed")
-                actual = self.headers.get("Authorization", "")
-                encoded = actual.encode("utf-8", "replace")
+                # HTTP schemes are case-insensitive. Bearer permits one or more
+                # spaces before the token, whose bytes must match exactly.
+                actual = self.headers.get("Authorization", "").strip(" \t")
+                scheme, _, token = actual.partition(" ")
+                if scheme.lower() != "bearer":
+                    raise APIError(401, "Invalid API key", "invalid_api_key")
+                encoded = ("Bearer " + token.lstrip(" ")).encode("utf-8", "replace")
                 with api._lock:
                     expected = api._api_key
                     if expected and hmac.compare_digest(encoded, ("Bearer " + expected).encode("ascii")):
