@@ -696,25 +696,43 @@ struct ConnectionDetailsView: View {
                 Divider()
                 modelSettings
                 Divider()
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("API key").font(.caption).foregroundStyle(.secondary)
-                    HStack {
-                        Text(hasKey ? (revealKey ? engine.apiKey : String(repeating: "•", count: 24)) : "Unavailable")
-                            .font(.system(.callout, design: .monospaced)).textSelection(.disabled).privacySensitive()
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer()
-                        Button(revealKey ? "Hide" : "Show") { revealKey.toggle() }.disabled(!hasKey)
-                            .accessibilityLabel(revealKey ? "Hide API key" : "Show API key")
-                        Button("Copy") { copy(engine.apiKey, label: "API key", sensitive: true) }.disabled(!hasKey)
-                            .accessibilityLabel("Copy API key")
-                    }
-                }
+                apiKeyField
             }
             .padding(14).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
             Label(hasKey ? "Saved securely. These settings stay the same when Stark restarts."
                          : "Stark stores your API key in macOS Keychain. See the API recovery details above.", systemImage: "key")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             DisclosureGroup("Advanced settings") { advancedSettings.padding(.top, 12) }.font(.caption)
+        }
+    }
+
+    private var apiKeyField: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("API key").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button(revealKey ? "Hide" : "Show") { revealKey.toggle() }.disabled(!hasKey)
+                    .accessibilityLabel(revealKey ? "Hide API key" : "Show API key")
+                Button("Copy") { copy(engine.apiKey, label: "API key", sensitive: true) }.disabled(!hasKey)
+                    .accessibilityLabel("Copy API key")
+            }
+            Group {
+                if hasKey && revealKey {
+                    // Keep the 64 hex digits on two single-line rows so text layout cannot add hyphens.
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: String(engine.apiKey.prefix(32)))
+                        Text(verbatim: String(engine.apiKey.dropFirst(32)))
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: engine.apiKey))
+                } else {
+                    Text(hasKey ? String(repeating: "•", count: 24) : "Unavailable")
+                        .accessibilityLabel(hasKey ? "API key hidden" : "Unavailable")
+                }
+            }
+            .font(.system(size: 12, design: .monospaced))
+            .lineLimit(1).minimumScaleFactor(0.75)
+            .textSelection(.disabled).privacySensitive()
         }
     }
 

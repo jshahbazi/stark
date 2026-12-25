@@ -525,7 +525,7 @@ extension EngineController {
         state = nextState
         message = nextState.capitalized
         apiBaseURL = apiAvailable ? "http://127.0.0.1:8000/v1" : ""
-        apiKey = apiAvailable ? String(repeating: "a", count: 64) : ""
+        apiKey = apiAvailable ? String(repeating: "0123456789abcdef", count: 4) : ""
         apiMessage = apiAvailable ? "Local API is available on this Mac."
             : "The saved API port is occupied. Close the conflicting app or choose another port."
         supportsTools = nextMode != nil && !["idle", "error", "loading", "stopping"].contains(nextState)
@@ -659,6 +659,8 @@ extension AppDelegate {
 
     static func exerciseConnectionLayouts() -> Bool {
         _ = NSApplication.shared
+        let pasteboard = KeyCopyProbe.pasteboard
+        defer { pasteboard.releaseGlobally() }
         let suite = "stark.connection-layout-test." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -682,7 +684,9 @@ extension AppDelegate {
         for (state, mode, apiAvailable, hasModels, servesChat) in scenarios {
             engine.configureConnectionFixture(state: state, loadedMode: mode,
                                               apiAvailable: apiAvailable, hasModels: hasModels)
-            for (otherApps, advanced, revealKey) in [(false, false, false), (true, false, false), (true, true, true)] {
+            for (otherApps, advanced, revealKey) in [(false, false, false), (true, false, false),
+                                                    (true, true, false), (true, true, true)] {
+                pasteboard.clearContents()
                 let view = ConnectionDetailsView.windowFixture(engine: engine, otherApps: otherApps,
                                                                advanced: advanced, revealKey: revealKey)
                 guard view.windowFixtureKeyIsProtected,
@@ -696,6 +700,10 @@ extension AppDelegate {
                 content.layoutSubtreeIfNeeded()
                 let fitting = content.fittingSize
                 let size = content.frame.size
+                if advanced && apiAvailable {
+                    guard pasteboard.string(forType: .string) == engine.apiKey,
+                          view.windowFixtureKeyFits else { return false }
+                }
                 guard !window.isVisible, !window.isRestorable,
                       !window.styleMask.contains(.resizable),
                       fitting.width.isFinite, fitting.height.isFinite,
@@ -859,6 +867,15 @@ struct WindowChecks {
 
 CONNECTION_FIXTURE = r"""
 
+// Trigger the production Copy button on a private pasteboard in the hidden window.
+struct KeyCopyProbe: PrimitiveButtonStyle {
+    static let pasteboard = NSPasteboard.withUniqueName()
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button(configuration).buttonStyle(.automatic).onAppear { configuration.trigger() }
+    }
+}
+
 extension ConnectionDetailsView {
     static func windowFixture(engine: EngineController, otherApps: Bool, advanced: Bool,
                               revealKey: Bool, inspectedModel: String = "") -> Self {
@@ -878,6 +895,11 @@ extension ConnectionDetailsView {
     var windowFixtureInspectedID: String { displayedModelID }
     var windowFixtureKeyIsProtected: Bool {
         !beginnerKeyField.selectable && (!hasKey || beginnerKeyField.value == String(repeating: "•", count: 16))
+    }
+    var windowFixtureKeyFits: Bool {
+        // The 300-point inspector has 16-point insets and 14-point card padding on each side.
+        let field = NSHostingView(rootView: apiKeyField.frame(width: 240))
+        return field.fittingSize.height <= (revealKey ? 68 : 52)
     }
 
     func windowFixtureExportMatches(servesChat: Bool, selectedMatches: Bool) -> Bool {
@@ -1000,14 +1022,17 @@ class WindowLifecycleTests(unittest.TestCase):
                   + ".background(CatalogPickerBoundsProbe(view: option == .chat ? PlaygroundModeLayoutProbes.chat : PlaygroundModeLayoutProbes.decision))")
         main.write_text(source.split(BOUNDARY, 1)[0] + DRIVER)
 
-        # Bind the existing disclosure only in this disposable source copy, so
-        # tests can open Advanced settings without test APIs in the app or UI input.
+        # Instrument only this disposable copy, keeping the system clipboard untouched.
         connection_source = (sources / "ConnectionDetailsView.swift").read_text()
         declaration = "    @State private var section = Section.apps\n"
         disclosure = 'DisclosureGroup("Advanced settings") {'
+        copy_button = '.accessibilityLabel("Copy API key")'
+        clipboard_write = "ConnectionClipboard.write(value, sensitive: sensitive)"
         if (
             connection_source.count(declaration) != 1
             or connection_source.count(disclosure) != 1
+            or connection_source.count(copy_button) != 1
+            or connection_source.count(clipboard_write) != 1
         ):
             raise RuntimeError("connection_fixture_source_boundary_invalid")
         connection_source = connection_source.replace(
@@ -1017,6 +1042,11 @@ class WindowLifecycleTests(unittest.TestCase):
         ).replace(
             disclosure,
             'DisclosureGroup("Advanced settings", isExpanded: $windowFixtureAdvancedExpanded) {',
+        ).replace(
+            clipboard_write,
+            "ConnectionClipboard.write(value, sensitive: sensitive, to: KeyCopyProbe.pasteboard)",
+        ).replace(
+            copy_button, copy_button + ".buttonStyle(KeyCopyProbe())",
         )
         connection = directory / "ConnectionDetailsView.swift"
         connection.write_text(connection_source + CONNECTION_FIXTURE)
