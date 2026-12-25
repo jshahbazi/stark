@@ -4,12 +4,13 @@ version = "0.1.0"
 description = "Locked local reference runner for Perplexity Decider Flash v1.3"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "huggingface-hub==1.31.0",
-    "pillow==13.0.0",
+    "huggingface-hub==2.8.0",
+    # GHSA-rr9w-vmjp-9cg9 is fixed upstream ahead of the 13.1.0 release.
+    "pillow @ https://github.com/python-pillow/Pillow/archive/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08.tar.gz",
     "safetensors==0.8.0",
     "torch==2.14.0",
     "torchvision==0.29.0",
-    "transformers==5.17.0",
+    "transformers==5.25.1",
 ]
 
 [tool.uv]

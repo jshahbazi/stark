@@ -17,9 +17,9 @@ from macOS Keychain; no clipboard paste or hidden prompt is needed.
 ## Configure the provider
 
 1. Run a model in **Chat** mode in Stark.
-2. Open **Connections → Connect your own app**.
+2. Open **Connections → Beginner → Another app** or **Connections → Advanced → Custom app**.
 3. In your client, choose an OpenAI-compatible provider.
-4. Copy **Base URL**, **API key** and **Model ID** into the corresponding fields.
+4. Copy **Base URL**, **API key** and **Model ID** one at a time. Use **Copy key** in Beginner mode or **Copy** beside the API key in Advanced mode. Paste just the key into the API key field.
 5. Send a short message and confirm the client receives a response.
 
 Use the displayed Base URL. The default is `http://127.0.0.1:8000/v1`, but the port can be changed.

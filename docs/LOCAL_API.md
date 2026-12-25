@@ -29,11 +29,17 @@ arguments contain no key. Pi is excluded from
 Beginner setup and has no managed grant or scoped Disconnect. See
 [Pi setup](../apps/menu-bar/README.md#pi-in-connections).
 
-Select **Connect your own app** to see the base URL (for example `http://127.0.0.1:8000/v1`), the API key and the Model ID. The model picker inspects saved model IDs and the settings copied as JSON; it does not run a model or change the model published to managed apps. Use **Manage Models** and **Run** in Stark to serve a different model. **Advanced settings** contains the saved listening port, API retry, explicit key regeneration, JSON and curl export, and capability details. Manually configured native clients send the copied master key on every request, including health checks:
+For a native OpenAI-compatible client on this Mac, open **Connections → Beginner → Another app**. Use **Copy URL**, **Copy key** and **Copy model ID** one at a time, pasting each value into the matching field. Paste just the key in the API key field. Stark confirms each copy in the window footer. The default base URL is `http://127.0.0.1:8000/v1`.
+
+In **Connections → Advanced → Custom app**, use **Copy** next to each field. The model picker inspects saved model IDs and the settings copied as JSON; it does not run a model or change the model published to managed apps. Use **Manage Models** and **Run** in Stark to serve a different model. **Advanced settings** contains the saved listening port, API retry, explicit key regeneration, JSON and curl export, and capability details.
+
+The client sends the copied key on every request, including health checks, using this HTTP header.
 
 ```text
 Authorization: Bearer <key>
 ```
+
+Stark accepts any capitalization of the [HTTP authentication scheme](https://www.rfc-editor.org/rfc/rfc9110.html#section-11.1) and [one or more spaces](https://www.rfc-editor.org/rfc/rfc6750.html#section-2.1) between `Bearer` and the key. The key itself is case-sensitive. A client that sends only `x-api-key` will receive `401 invalid_api_key`.
 
 The Swift host loads a random 256-bit key from macOS Keychain and sends it to the backend through its private control pipe. It generates a key only when Keychain reports that the item is missing, and activates it only after storage succeeds. Concurrent first launches use the winning stored value. Relaunches, worker restarts, model changes and app upgrades reuse this credential. The host/backend bridge keeps secrets out of process arguments, environment, UserDefaults, configuration files and logs. Manual Pi setup deliberately supplies the key through its helper/client environment as described above.
 
